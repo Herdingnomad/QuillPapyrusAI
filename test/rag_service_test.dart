@@ -28,5 +28,27 @@ Detailed instructions go here.
       expect(context.contains('Active Document Context (GettingStarted.md)'), isTrue);
       expect(context.contains('This is the active document content'), isTrue);
     });
+
+    test('singleDocumentFocus dedicates full context to one document without workspace list', () async {
+      final rag = RagService();
+      final longChapter = List.generate(110, (i) => 'Beat $i: Mark tended the heirloom tomatoes and saw woodsmoke from the cabin.').join('\n');
+      expect(longChapter.length, greaterThan(7000));
+
+      final context = await rag.buildPromptContext(
+        query: 'Create a panel by panel outline of Chapter 1',
+        ragEnabled: true,
+        singleDocumentFocus: true,
+        currentDocUri: '/vault/Book/Chapter 1.md',
+        currentDocContent: longChapter,
+        parentFolder: 'Book',
+        directoryFiles: ['Book/Chapter 1.md', 'Book/Chapter 2.md', 'Book/Notes.md'],
+        contextSize: 8192,
+      );
+
+      expect(context, contains('Focused Single Document Context (Chapter 1.md)'));
+      expect(context, contains('Beat 109:'));
+      expect(context, isNot(contains('NOTES IN FOLDER')));
+      expect(context, isNot(contains('Chapter 2.md')));
+    });
   });
 }

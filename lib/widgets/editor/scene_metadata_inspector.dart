@@ -69,6 +69,7 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
       status: _status,
       targetWords: int.tryParse(_targetController.text.trim()),
       synopsis: _synopsisController.text.trim().isNotEmpty ? _synopsisController.text.trim() : null,
+      clearSynopsis: _synopsisController.text.trim().isEmpty,
     );
 
     final newContent = updated.applyToMarkdown(activeTab.content);

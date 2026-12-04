@@ -106,6 +106,10 @@ void main() {
         DiffService.repairMissingSpaces('trailing dual tag<<'),
         equals('trailing dual tag'),
       );
+      expect(
+        DiffService.repairMissingSpaces('Using Character Profile.md and Chapter 1.md'),
+        equals('Using Character Profile.md and Chapter 1.md'),
+      );
     });
   });
 }

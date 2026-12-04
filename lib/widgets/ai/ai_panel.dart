@@ -319,37 +319,74 @@ class _AiPanelState extends ConsumerState<AiPanel> {
               final selectedFolderNode = selectedFolderUri != null
                   ? workspaceState.fileTree?.findByUri(selectedFolderUri)
                   : null;
-              final isFolderScoped = selectedFolderNode != null && selectedFolderNode.isDirectory;
-              final folderDisplayName = isFolderScoped ? selectedFolderNode.name : 'All Folders';
+              final isSingleDocFocus = aiState.singleDocumentFocus && activeTab != null;
+              final isFolderScoped = !isSingleDocFocus && selectedFolderNode != null && selectedFolderNode.isDirectory;
+              final folderDisplayName = isSingleDocFocus
+                  ? '1 Doc Only'
+                  : (isFolderScoped ? selectedFolderNode.name : 'All Folders');
 
               return Container(
                 color: GruvboxColors.bg2,
                 padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 3.0),
                 child: Row(
                   children: [
-                    // Active Document indicator (if open)
+                    // Active Document indicator (tap to toggle 1-Document Full Context Focus)
                     if (activeTab != null) ...[
-                      Opacity(
-                        opacity: aiState.ragEnabled ? 1.0 : 0.45,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.description,
-                                color: aiState.ragEnabled ? GruvboxColors.blue : GruvboxColors.gray,
-                                size: 12),
-                            const SizedBox(width: 3),
-                            Flexible(
-                              child: Text(
-                                activeTab.fileName,
-                                style: TextStyle(
-                                  color: aiState.ragEnabled ? GruvboxColors.fg : GruvboxColors.gray,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w500,
+                      InkWell(
+                        onTap: aiState.ragEnabled
+                            ? () {
+                                final next = !aiState.singleDocumentFocus;
+                                ref.read(aiProvider.notifier).setSingleDocumentFocus(next);
+                                _showGruvboxToast(
+                                  context,
+                                  next
+                                      ? 'Focused RAG on "${activeTab.fileName}" only (full document context)'
+                                      : 'Expanded RAG scope back to ${isFolderScoped ? selectedFolderNode.name : "workspace"}',
+                                  color: next ? GruvboxColors.aqua : GruvboxColors.fg,
+                                  duration: const Duration(seconds: 2),
+                                );
+                              }
+                            : null,
+                        borderRadius: BorderRadius.circular(4.0),
+                        child: Opacity(
+                          opacity: aiState.ragEnabled ? 1.0 : 0.45,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 2.0),
+                            decoration: isSingleDocFocus && aiState.ragEnabled
+                                ? BoxDecoration(
+                                    color: GruvboxColors.aqua.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(4.0),
+                                    border: Border.all(color: GruvboxColors.aqua, width: 0.9),
+                                  )
+                                : null,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  isSingleDocFocus ? Icons.center_focus_strong : Icons.description,
+                                  color: aiState.ragEnabled
+                                      ? (isSingleDocFocus ? GruvboxColors.aqua : GruvboxColors.blue)
+                                      : GruvboxColors.gray,
+                                  size: 12,
                                 ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                                const SizedBox(width: 3),
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 115),
+                                  child: Text(
+                                    activeTab.fileName,
+                                    style: TextStyle(
+                                      color: aiState.ragEnabled
+                                          ? (isSingleDocFocus ? GruvboxColors.aqua : GruvboxColors.fg)
+                                          : GruvboxColors.gray,
+                                      fontSize: 11,
+                                      fontWeight: isSingleDocFocus ? FontWeight.bold : FontWeight.w500,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ],
+                          ),
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -1013,15 +1050,19 @@ class _AiPanelState extends ConsumerState<AiPanel> {
         collectFiles(rootScope);
       }
 
-      // On Android with workspace tools enabled, keep prompt lean (active tab only) so tools
-      // fetch other folder files on demand without overflowing the mobile KV cache.
+      // On Android with workspace tools enabled, OR when 1-Document Focus is active,
+      // keep prompt focused on the active tab so the full document is ingested without
+      // splitting its character budget across sibling folder files.
       docContent = activeTab?.content;
       docUri = activeTab?.uri;
 
-      final bool preloadFolderFiles = !Platform.isAndroid || workspaceState.rootUri == null;
-      final int maxChars = aiState.config.contextSize >= 8192
-          ? 14000
-          : (aiState.config.contextSize >= 4096 ? 6500 : 3000);
+      final bool isSingleDocFocus = aiState.singleDocumentFocus && activeTab != null;
+      final bool preloadFolderFiles = !isSingleDocFocus && (!Platform.isAndroid || workspaceState.rootUri == null);
+      final int maxChars = aiState.config.contextSize >= 16384
+          ? 24000
+          : (aiState.config.contextSize >= 8192
+              ? 14000
+              : (aiState.config.contextSize >= 4096 ? 6500 : 3000));
 
       if (preloadFolderFiles &&
           scopedMarkdownFiles.isNotEmpty &&
@@ -1089,7 +1130,38 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       onWorkspaceModified: () {
         if (mounted) {
           ref.read(workspaceProvider.notifier).refreshWorkspace();
+          ref.read(editorProvider.notifier).reloadModifiedTabsFromDisk();
         }
+      },
+      onProposedEdit: (edit) async {
+        if (!mounted) return;
+        final currentEditor = ref.read(editorProvider);
+        if (currentEditor.activeTab?.uri != edit.filePath) {
+          await ref.read(editorProvider.notifier).openFile(edit.filePath, edit.fileName);
+        }
+        if (!mounted) return;
+        final tabContent = ref.read(editorProvider).activeTab?.content ?? edit.originalFullText;
+        final start = edit.start.clamp(0, tabContent.length);
+        final end = edit.end.clamp(start, tabContent.length);
+        final proposal = DiffService.createProposal(
+          originalFullText: tabContent,
+          proposedReplacement: edit.replacementText,
+          selectionStart: start,
+          selectionEnd: end,
+          actionTitle: edit.actionTitle,
+        );
+        ref.read(diffProvider.notifier).showProposal(proposal);
+        ref.read(editorProvider.notifier).highlightRange(
+          offset: start,
+          length: (end - start).clamp(1, tabContent.length - start),
+          color: GruvboxColors.yellow,
+        );
+        _showGruvboxToast(
+          context,
+          'Review proposed edit to ${edit.fileName} (Accept / Reject)',
+          color: GruvboxColors.aqua,
+          duration: const Duration(seconds: 2),
+        );
       },
     );
   }
@@ -1162,6 +1234,10 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     collectDirs(root);
 
     final selectedFolderUri = workspaceState.selectedFolderUri;
+    final editorState = ref.read(editorProvider);
+    final activeTab = editorState.activeTab;
+    final aiState = ref.read(aiProvider);
+    final isSingleDocFocus = aiState.singleDocumentFocus && activeTab != null;
 
     showModalBottomSheet(
       context: context,
@@ -1190,7 +1266,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                             style: TextStyle(color: GruvboxColors.fg, fontSize: 14, fontWeight: FontWeight.bold),
                           ),
                           Text(
-                            'Choose which folder the AI references when answering questions',
+                            'Focus on 1 document for full ingestion, or pick a folder / entire workspace',
                             style: TextStyle(color: GruvboxColors.gray, fontSize: 10),
                           ),
                         ],
@@ -1206,31 +1282,69 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                 Divider(color: GruvboxColors.bg3),
                 const SizedBox(height: 4),
 
+                // Option 0: Active Document Only (Full Context Ingestion)
+                if (activeTab != null)
+                  ListTile(
+                    dense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 8.0),
+                    leading: Icon(
+                      Icons.center_focus_strong,
+                      color: isSingleDocFocus ? GruvboxColors.aqua : GruvboxColors.gray,
+                      size: 20,
+                    ),
+                    title: Text(
+                      'Active Document Only: ${activeTab.fileName}',
+                      style: TextStyle(
+                        color: isSingleDocFocus ? GruvboxColors.aqua : GruvboxColors.fg,
+                        fontSize: 12,
+                        fontWeight: isSingleDocFocus ? FontWeight.bold : FontWeight.normal,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Dedicates 100% of RAG context to this single file without folder splitting',
+                      style: TextStyle(color: GruvboxColors.gray, fontSize: 10),
+                    ),
+                    trailing: isSingleDocFocus
+                        ? Icon(Icons.check, color: GruvboxColors.aqua, size: 18)
+                        : null,
+                    onTap: () {
+                      ref.read(aiProvider.notifier).setSingleDocumentFocus(true);
+                      Navigator.pop(sheetCtx);
+                      _showGruvboxToast(
+                        context,
+                        'Focused AI on "${activeTab.fileName}" only (full context)',
+                        color: GruvboxColors.aqua,
+                        duration: const Duration(seconds: 2),
+                      );
+                    },
+                  ),
+
                 // Option 1: Entire Workspace (All Folders)
                 ListTile(
                   dense: true,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 8.0),
                   leading: Icon(
                     Icons.folder_copy,
-                    color: selectedFolderUri == null ? GruvboxColors.yellow : GruvboxColors.gray,
+                    color: (!isSingleDocFocus && selectedFolderUri == null) ? GruvboxColors.yellow : GruvboxColors.gray,
                     size: 20,
                   ),
                   title: Text(
                     'Entire Workspace (All Folders)',
                     style: TextStyle(
-                      color: selectedFolderUri == null ? GruvboxColors.yellow : GruvboxColors.fg,
+                      color: (!isSingleDocFocus && selectedFolderUri == null) ? GruvboxColors.yellow : GruvboxColors.fg,
                       fontSize: 12,
-                      fontWeight: selectedFolderUri == null ? FontWeight.bold : FontWeight.normal,
+                      fontWeight: (!isSingleDocFocus && selectedFolderUri == null) ? FontWeight.bold : FontWeight.normal,
                     ),
                   ),
                   subtitle: Text(
                     'AI references notes across all folders in the workspace',
                     style: TextStyle(color: GruvboxColors.gray, fontSize: 10),
                   ),
-                  trailing: selectedFolderUri == null
+                  trailing: (!isSingleDocFocus && selectedFolderUri == null)
                       ? Icon(Icons.check, color: GruvboxColors.yellow, size: 18)
                       : null,
                   onTap: () {
+                    ref.read(aiProvider.notifier).setSingleDocumentFocus(false);
                     ref.read(workspaceProvider.notifier).clearSelectedFolder();
                     Navigator.pop(sheetCtx);
                     _showGruvboxToast(
@@ -1285,6 +1399,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                               ? Icon(Icons.check, color: GruvboxColors.yellow, size: 18)
                               : null,
                           onTap: () {
+                            ref.read(aiProvider.notifier).setSingleDocumentFocus(false);
                             ref.read(workspaceProvider.notifier).selectFolder(dir.uri);
                             Navigator.pop(sheetCtx);
                             _showGruvboxToast(

@@ -176,10 +176,10 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
         tooltip: 'Undo (Ctrl+Z)',
         iconColor: canUndo ? GruvboxColors.fg2 : GruvboxColors.fgMuted.withValues(alpha: 0.45),
         onPressed: () {
-          if (widget.undoController != null && widget.undoController!.value.canUndo) {
-            widget.undoController!.undo();
-          } else {
+          if (activeTab?.canUndo == true) {
             ref.read(editorProvider.notifier).undo();
+          } else if (widget.undoController != null && widget.undoController!.value.canUndo) {
+            widget.undoController!.undo();
           }
         },
       ),
@@ -189,10 +189,10 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
         tooltip: 'Redo (Ctrl+Y)',
         iconColor: canRedo ? GruvboxColors.fg2 : GruvboxColors.fgMuted.withValues(alpha: 0.45),
         onPressed: () {
-          if (widget.undoController != null && widget.undoController!.value.canRedo) {
-            widget.undoController!.redo();
-          } else {
+          if (activeTab?.canRedo == true) {
             ref.read(editorProvider.notifier).redo();
+          } else if (widget.undoController != null && widget.undoController!.value.canRedo) {
+            widget.undoController!.redo();
           }
         },
       ),

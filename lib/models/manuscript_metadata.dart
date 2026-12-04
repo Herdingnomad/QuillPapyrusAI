@@ -75,6 +75,7 @@ class ManuscriptMetadata with Equatable {
     SceneDraftStatus? status,
     int? targetWords,
     String? synopsis,
+    bool clearSynopsis = false,
     List<String>? plotlines,
     List<String>? characters,
     List<String>? settings,
@@ -87,7 +88,7 @@ class ManuscriptMetadata with Equatable {
       timeline: timeline ?? this.timeline,
       status: status ?? this.status,
       targetWords: targetWords ?? this.targetWords,
-      synopsis: synopsis ?? this.synopsis,
+      synopsis: clearSynopsis ? null : (synopsis ?? this.synopsis),
       plotlines: plotlines ?? this.plotlines,
       characters: characters ?? this.characters,
       settings: settings ?? this.settings,
@@ -235,10 +236,21 @@ class ManuscriptMetadata with Equatable {
   }
 
   static String _escapeYaml(String str) {
-    if (str.contains(':') || str.contains('#') || str.contains('[') || str.contains(']') || str.contains('"')) {
-      return '"${str.replaceAll('"', r'\"')}"';
+    final normalized = str.replaceAll(RegExp(r'\r?\n+'), ' ').trim();
+    if (normalized.isEmpty) return '""';
+    final needsQuotes = normalized.contains(':') ||
+        normalized.contains('#') ||
+        normalized.contains('[') ||
+        normalized.contains(']') ||
+        normalized.contains('{') ||
+        normalized.contains('}') ||
+        normalized.contains('"') ||
+        normalized.contains("'") ||
+        RegExp(r'^[-*?@`!&%|>]').hasMatch(normalized);
+    if (needsQuotes) {
+      return '"${normalized.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
     }
-    return str;
+    return normalized;
   }
 
   @override

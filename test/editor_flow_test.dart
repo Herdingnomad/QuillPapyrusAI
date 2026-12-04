@@ -100,5 +100,22 @@ void main() {
       });
       await tester.pump();
     });
+
+    test('computeChangedSpan isolates exact in-place and appended AI edits', () {
+      const before = 'Mark is slightly hefty.\n\nLiam is lean.';
+      const afterInPlace = 'Mark is slightly overweight, giving him a welcoming appearance.\n\nLiam is lean.';
+      final span = EditorNotifier.computeChangedSpan(before, afterInPlace);
+      expect(
+        afterInPlace.substring(span.offset, span.offset + span.length),
+        equals('overweight, giving him a welcoming appearance'),
+      );
+
+      const afterAppend = '$before\n\n## Visual Notes\nWarm smile.';
+      final appendSpan = EditorNotifier.computeChangedSpan(before, afterAppend);
+      expect(
+        afterAppend.substring(appendSpan.offset, appendSpan.offset + appendSpan.length),
+        equals('\n\n## Visual Notes\nWarm smile.'),
+      );
+    });
   });
 }

@@ -18,3 +18,12 @@
 -keep class com.google.android.gms.common.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
+
+# LiteRT-LM & transitive WorkManager / Room / Startup keep rules (required for R8 release builds)
+-keep class com.google.ai.edge.litertlm.** { *; }
+-keep class androidx.work.** { *; }
+-keep class * extends androidx.work.Worker
+-keep class * extends androidx.work.InputMerger
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class androidx.room.** { *; }
+-keep class * implements androidx.startup.Initializer { *; }

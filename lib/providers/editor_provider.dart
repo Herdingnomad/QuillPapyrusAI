@@ -267,6 +267,76 @@ class EditorNotifier extends StateNotifier<EditorState> {
     }
   }
 
+  /// Computes the changed `(offset, length)` span in [next] relative to [previous].
+  static ({int offset, int length}) computeChangedSpan(String previous, String next) {
+    int prefix = 0;
+    final minLen = previous.length < next.length ? previous.length : next.length;
+    while (prefix < minLen && previous.codeUnitAt(prefix) == next.codeUnitAt(prefix)) {
+      prefix++;
+    }
+
+    int suffix = 0;
+    while (suffix < (previous.length - prefix) &&
+        suffix < (next.length - prefix) &&
+        previous.codeUnitAt(previous.length - 1 - suffix) ==
+            next.codeUnitAt(next.length - 1 - suffix)) {
+      suffix++;
+    }
+
+    final changedLength = (next.length - prefix - suffix).clamp(0, next.length - prefix);
+    return (offset: prefix, length: changedLength);
+  }
+
+  /// Reloads all open non-PDF tabs whose on-disk content changed externally (e.g. via AI tools).
+  /// Preserves the prior content on the tab's undo stack and highlights the changed span on the active tab.
+  Future<void> reloadModifiedTabsFromDisk() async {
+    bool changed = false;
+    TextRange? activeChangeRange;
+    final newTabs = List<EditorTab>.from(state.tabs);
+    for (int i = 0; i < newTabs.length; i++) {
+      final tab = newTabs[i];
+      if (tab.isPdf) continue;
+      try {
+        final diskContent = await _storage.readFile(tab.uri);
+        if (diskContent != tab.savedContent) {
+          var nextUndo = [...tab.undoStack, tab.content];
+          if (nextUndo.length > 50) {
+            nextUndo = nextUndo.sublist(nextUndo.length - 50);
+          }
+          newTabs[i] = tab.copyWith(
+            content: diskContent,
+            savedContent: diskContent,
+            undoStack: nextUndo,
+            redoStack: const [],
+          );
+          if (i == state.activeTabIndex) {
+            final span = computeChangedSpan(tab.content, diskContent);
+            if (span.length > 0) {
+              activeChangeRange = TextRange(
+                start: span.offset,
+                end: span.offset + span.length,
+              );
+            }
+          }
+          await DatabaseService.instance.deleteDraft(tab.uri);
+          changed = true;
+        }
+      } catch (_) {}
+    }
+    if (changed) {
+      if (activeChangeRange != null) {
+        state = state.copyWith(
+          tabs: newTabs,
+          activeHighlightRange: activeChangeRange,
+          isReplacementHighlight: true,
+          highlightVersion: state.highlightVersion + 1,
+        );
+      } else {
+        state = state.copyWith(tabs: newTabs);
+      }
+    }
+  }
+
   /// Convenience method for opening a FileNode
   Future<void> openFileNode(FileNode node) async {
     await openFile(node.uri, node.name);
@@ -441,7 +511,13 @@ class EditorNotifier extends StateNotifier<EditorState> {
       redoStack: newRedoStack,
     );
 
-    state = state.copyWith(tabs: newTabs);
+    state = state.copyWith(
+      tabs: newTabs,
+      activeHighlightRange: null,
+      activeHighlightColor: null,
+      isReplacementHighlight: false,
+    );
+    _scheduleDebouncedWriteBack(activeTab.uri);
   }
 
   /// Redoes the last undone change in the currently active tab
@@ -465,7 +541,13 @@ class EditorNotifier extends StateNotifier<EditorState> {
       redoStack: newRedoStack,
     );
 
-    state = state.copyWith(tabs: newTabs);
+    state = state.copyWith(
+      tabs: newTabs,
+      activeHighlightRange: null,
+      activeHighlightColor: null,
+      isReplacementHighlight: false,
+    );
+    _scheduleDebouncedWriteBack(activeTab.uri);
   }
 
   /// Updates cursor line and column

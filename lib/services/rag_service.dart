@@ -23,6 +23,7 @@ class RagService {
   Future<String> buildPromptContext({
     required String query,
     bool ragEnabled = true,
+    bool singleDocumentFocus = false,
     String? currentDocUri,
     String? currentDocContent,
     String? parentFolder,
@@ -33,10 +34,18 @@ class RagService {
     if (!ragEnabled) return '';
     final buffer = StringBuffer();
 
-    // Scale document & RAG snippet budgets proportionally to contextSize
-    final int docCharBudget = contextSize >= 8192
-        ? 14000
-        : (contextSize >= 4096 ? 6500 : 3000);
+    // Scale document & RAG snippet budgets proportionally to contextSize.
+    // When singleDocumentFocus is enabled, dedicate the full document budget
+    // to the active document and omit workspace file lists / cross-note snippets.
+    final int docCharBudget = singleDocumentFocus
+        ? (contextSize >= 16384
+            ? 26000
+            : (contextSize >= 8192 ? 14000 : 6000))
+        : (contextSize >= 16384
+            ? 22000
+            : (contextSize >= 8192
+                ? 14000
+                : (contextSize >= 4096 ? 6500 : 3000)));
     final int effectiveMaxBlocks = maxBlocks ??
         (contextSize >= 8192 ? 12 : (contextSize >= 4096 ? 8 : 4));
     final int snippetCharBudget = contextSize >= 8192
@@ -44,17 +53,25 @@ class RagService {
         : (contextSize >= 4096 ? 500 : 350);
 
     // 1. Document Context (active open document or scoped notes)
-    if (currentDocContent != null && currentDocContent.trim().isNotEmpty) {
+    final hasActiveDoc = currentDocContent != null && currentDocContent.trim().isNotEmpty;
+    if (hasActiveDoc) {
       final docTitle = currentDocUri != null
           ? p.basename(currentDocUri)
           : (parentFolder != null ? 'Scoped Folder Notes: $parentFolder' : 'Workspace Notes');
-      buffer.writeln('=== Active Document Context ($docTitle) ===');
+      final headerLabel = singleDocumentFocus
+          ? '=== Focused Single Document Context ($docTitle) ==='
+          : '=== Active Document Context ($docTitle) ===';
+      buffer.writeln(headerLabel);
       final safeContent = currentDocContent.length > docCharBudget
           ? '${currentDocContent.substring(0, docCharBudget)}\n...[truncated]'
           : currentDocContent;
       buffer.writeln(safeContent);
       buffer.writeln('==========================================');
       buffer.writeln();
+
+      if (singleDocumentFocus) {
+        return buffer.toString().trim();
+      }
     }
 
     // 2. Directory structure / files in workspace (exclude models & binary files, up to 150 files)

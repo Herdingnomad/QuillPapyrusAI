@@ -197,22 +197,44 @@ class AiService {
           cacheDir: cacheDir,
         );
       } catch (gpuMultiErr) {
-        debugPrint('LiteRT-LM GPU multimodal init failed, trying GPU text-only: $gpuMultiErr');
+        debugPrint('LiteRT-LM GPU+vision+audio init failed, trying GPU+vision(gpu): $gpuMultiErr');
         try {
           engineId = await _liteRtBridge.createEngine(
             modelPath: modelPath,
             backend: 'gpu',
+            visionBackend: 'gpu',
             maxNumTokens: contextSize,
             cacheDir: cacheDir,
           );
-        } catch (gpuErr) {
-          debugPrint('LiteRT-LM GPU init failed, falling back to CPU: $gpuErr');
-          engineId = await _liteRtBridge.createEngine(
-            modelPath: modelPath,
-            backend: 'cpu',
-            maxNumTokens: contextSize,
-            cacheDir: cacheDir,
-          );
+        } catch (gpuVisErr) {
+          debugPrint('LiteRT-LM GPU+vision(gpu) failed, trying GPU+vision(cpu): $gpuVisErr');
+          try {
+            engineId = await _liteRtBridge.createEngine(
+              modelPath: modelPath,
+              backend: 'gpu',
+              visionBackend: 'cpu',
+              maxNumTokens: contextSize,
+              cacheDir: cacheDir,
+            );
+          } catch (cpuVisErr) {
+            debugPrint('LiteRT-LM GPU+vision(cpu) failed, trying GPU text-only: $cpuVisErr');
+            try {
+              engineId = await _liteRtBridge.createEngine(
+                modelPath: modelPath,
+                backend: 'gpu',
+                maxNumTokens: contextSize,
+                cacheDir: cacheDir,
+              );
+            } catch (gpuErr) {
+              debugPrint('LiteRT-LM GPU init failed, falling back to CPU: $gpuErr');
+              engineId = await _liteRtBridge.createEngine(
+                modelPath: modelPath,
+                backend: 'cpu',
+                maxNumTokens: contextSize,
+                cacheDir: cacheDir,
+              );
+            }
+          }
         }
       }
 
@@ -362,18 +384,26 @@ class AiService {
     return (tokens: (text.length / 4).ceil(), isExact: false);
   }
 
-  /// Generates a compact 2-line semantic scene beat summary for a single file (used by SceneDigestService).
-  Future<String> summarizeFileScenes(String fileName, String plainContent) async {
+  /// Generates a compact 2-line semantic scene summary for a single file using the active local AI model.
+  /// Supports Android LiteRT-LM and Windows local llama-server / LM Studio.
+  /// Returns an empty string if no local AI model/server is available (never falls back to rule-based summaries).
+  Future<String> summarizeFileScenes(
+    String fileName,
+    String plainContent, {
+    AiModelConfig? config,
+  }) async {
+    final clipped = plainContent.length > 6000
+        ? '${plainContent.substring(0, 6000)}\n...[trimmed]'
+        : plainContent;
+    const systemPrompt =
+        'Summarize the 1–3 main scenes/events in this file in 1–2 concise sentences total (under 45 words). Mention key characters, setting, and what happens. Output ONLY the summary.';
+
     if (Platform.isAndroid && _nativeEngineId != null) {
       String? convId;
       try {
-        final clipped = plainContent.length > 6000
-            ? '${plainContent.substring(0, 6000)}\n...[trimmed]'
-            : plainContent;
         convId = await _liteRtBridge.createConversation(
           engineId: _nativeEngineId!,
-          systemInstruction:
-              'Summarize the 1–3 main scenes/events in this file in 1–2 concise sentences total (under 45 words). Mention key characters, setting, and what happens. Output ONLY the summary.',
+          systemInstruction: systemPrompt,
           temperature: 0.2,
           topP: 0.9,
         );
@@ -393,7 +423,71 @@ class AiService {
           } catch (_) {}
         }
       }
+      return '';
     }
+
+    if (Platform.isWindows) {
+      int? activePort;
+      if (_windowsServerProcess != null &&
+          await _checkPortResponding(_windowsServerPort, '/health')) {
+        activePort = _windowsServerPort;
+      } else if (await _checkPortResponding(1234, '/v1/models')) {
+        activePort = 1234;
+      } else if (config != null) {
+        final modelPath = _loadedModelPath ?? await resolveModelPath(config);
+        if (modelPath != null &&
+            modelPath.isNotEmpty &&
+            await File(modelPath).exists()) {
+          final loaded = await loadNativeModel(
+            modelPath,
+            contextSize: config.contextSize,
+          );
+          if (loaded) {
+            activePort = _windowsServerPort;
+          }
+        }
+      }
+
+      if (activePort != null) {
+        final client = HttpClient();
+        client.connectionTimeout = const Duration(seconds: 5);
+        try {
+          final request = await client.postUrl(
+            Uri.parse('http://127.0.0.1:$activePort/v1/chat/completions'),
+          );
+          request.headers.contentType = ContentType.json;
+          request.write(jsonEncode({
+            'model': 'local-model',
+            'stream': false,
+            'temperature': 0.2,
+            'top_p': 0.9,
+            'max_tokens': 120,
+            'messages': [
+              {'role': 'system', 'content': systemPrompt},
+              {'role': 'user', 'content': 'File: $fileName\n\n$clipped'},
+            ],
+          }));
+          final response = await request.close().timeout(const Duration(seconds: 60));
+          if (response.statusCode == 200) {
+            final body = await response.transform(utf8.decoder).join();
+            final decoded = jsonDecode(body);
+            final choices = decoded is Map ? decoded['choices'] : null;
+            if (choices is List && choices.isNotEmpty) {
+              final message = choices.first['message'];
+              final content = message is Map ? message['content']?.toString() : null;
+              if (content != null && content.trim().isNotEmpty) {
+                return DiffService.cleanSpecialTokens(content).trim();
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint('Windows scene summary failed for $fileName: $e');
+        } finally {
+          client.close(force: true);
+        }
+      }
+    }
+
     return '';
   }
 
@@ -571,6 +665,7 @@ class AiService {
     String? systemPrompt,
     AiModelConfig config = const AiModelConfig(),
     bool ragEnabled = true,
+    bool singleDocumentFocus = false,
     String? currentDocUri,
     String? currentDocContent,
     String? parentFolder,
@@ -581,6 +676,7 @@ class AiService {
     String? workspaceRoot,
     String? scopedFolderPath,
     VoidCallback? onWorkspaceModified,
+    OnProposedNoteEdit? onProposedEdit,
   }) async* {
     // 1. Build RAG & document context only when RAG is explicitly enabled
     _cancelRequested = false;
@@ -590,6 +686,7 @@ class AiService {
         ragContext = await _ragService.buildPromptContext(
           query: prompt,
           ragEnabled: true,
+          singleDocumentFocus: singleDocumentFocus,
           currentDocUri: currentDocUri,
           currentDocContent: currentDocContent,
           parentFolder: parentFolder,
@@ -638,14 +735,17 @@ class AiService {
             // Dynamically scale KV-cache budgets to the real allocated maxNumTokens (4K / 8K / 16K)
             final activeCtx = _loadedContextSize ?? config.contextSize;
             final maxSystemChars = activeCtx >= 16384
-                ? 11000
-                : (activeCtx >= 8192 ? 6000 : 3200);
+                ? 24000
+                : (activeCtx >= 8192 ? 13500 : 6000);
             final maxHistoryChars = activeCtx >= 16384
-                ? 4800
-                : (activeCtx >= 8192 ? 2800 : 1600);
+                ? 6000
+                : (activeCtx >= 8192 ? 3600 : 2000);
             final maxTotalConversationChars = activeCtx >= 16384
-                ? 36000
-                : (activeCtx >= 8192 ? 18500 : 9500);
+                ? 48000
+                : (activeCtx >= 8192 ? 26000 : 12500);
+            final maxToolReadChars = activeCtx >= 16384
+                ? 20000
+                : (activeCtx >= 8192 ? 12000 : 5000);
 
             var effectiveSystem = systemBuffer.toString().trim();
             if (effectiveSystem.length > maxSystemChars) {
@@ -681,6 +781,7 @@ class AiService {
             String? convId;
             bool receivedToken = false;
             String? generationError;
+            String? lastToolSummary;
             try {
               convId = await _liteRtBridge.createConversation(
                 engineId: _nativeEngineId!,
@@ -715,17 +816,45 @@ class AiService {
                   conversationId: convId,
                   contents: contents,
                 );
-                final text = DiffService.cleanSpecialTokens(responseText);
-                if (text.isNotEmpty) {
-                  receivedToken = true;
-                  yield text;
+                final rawCleaned = DiffService.cleanSpecialTokens(responseText);
+                final multimodalToolCall = toolsEnabled
+                    ? WorkspaceToolExecutor.extractToolCall(rawCleaned)
+                    : null;
+
+                if (multimodalToolCall != null) {
+                  final exec = await _toolExecutor.execute(
+                    call: multimodalToolCall,
+                    workspaceRoot: workspaceRoot,
+                    scopedFolderPath: scopedFolderPath,
+                    sceneSummarizer: summarizeFileScenes,
+                    onProposedEdit: onProposedEdit,
+                    maxReadChars: maxToolReadChars,
+                  );
+                  if (exec.didModifyFiles) {
+                    onWorkspaceModified?.call();
+                  }
+                  lastToolSummary = exec.result;
+                  final commentary = WorkspaceToolExecutor.stripToolCallBlocks(rawCleaned);
+                  final output = commentary.isNotEmpty
+                      ? '$commentary\n\n${exec.result}'
+                      : exec.result;
+                  if (output.isNotEmpty) {
+                    receivedToken = true;
+                    yield output;
+                  }
+                } else {
+                  final text = WorkspaceToolExecutor.stripToolCallBlocks(rawCleaned);
+                  if (text.isNotEmpty) {
+                    receivedToken = true;
+                    yield text;
+                  }
                 }
               } else {
                 // Bounded agentic tool-calling loop with KV-cache safety ceiling
                 var nextTurnPrompt = prompt.length > 2500
                     ? '${prompt.substring(0, 2500)}...[trimmed]'
                     : prompt;
-                const maxToolRounds = 3;
+                const maxToolRounds = 5;
 
                 for (int round = 0; round <= maxToolRounds; round++) {
                   cumulativeChars += nextTurnPrompt.length;
@@ -784,9 +913,23 @@ class AiService {
                           yield safeBefore;
                         }
                       }
-                      if (fromLt.startsWith('<tool_call') ||
-                          '<tool_call>'.startsWith(fromLt)) {
-                        if (fromLt.startsWith('<tool_call')) {
+                      final lowerFromLt = fromLt.toLowerCase();
+                      const toolTagNames = [
+                        '<tool_call',
+                        '<create_note',
+                        '<append_to_note',
+                        '<replace_in_note',
+                        '<read_file',
+                        '<list_files',
+                        '<search_notes',
+                        '<find_by_tag',
+                        '<get_current_datetime',
+                        '<analyze_folder',
+                      ];
+                      final isToolStart = toolTagNames.any(lowerFromLt.startsWith);
+                      final isToolPrefix = toolTagNames.any((t) => '$t>'.startsWith(lowerFromLt));
+                      if (isToolStart || isToolPrefix) {
+                        if (isToolStart) {
                           insideToolBlock = true;
                           pendingTagTail = '';
                         } else {
@@ -827,12 +970,15 @@ class AiService {
                       workspaceRoot: workspaceRoot,
                       scopedFolderPath: scopedFolderPath,
                       sceneSummarizer: summarizeFileScenes,
+                      onProposedEdit: onProposedEdit,
+                      maxReadChars: maxToolReadChars,
                     );
                     if (exec.didModifyFiles) {
                       onWorkspaceModified?.call();
                     }
+                    lastToolSummary = exec.result;
                     final remainingChars =
-                        (maxTotalConversationChars - cumulativeChars).clamp(600, 9000);
+                        (maxTotalConversationChars - cumulativeChars).clamp(600, maxToolReadChars);
                     final safeToolResult = exec.result.length > remainingChars
                         ? '${exec.result.substring(0, remainingChars)}\n...[trimmed to fit KV cache]'
                         : exec.result;
@@ -877,6 +1023,12 @@ class AiService {
               yield '⚠️ On-device LiteRT-LM error: $generationError\n\nTry starting a fresh chat or lowering the context size if RAM is tight.';
               return;
             }
+            if (lastToolSummary != null && lastToolSummary.isNotEmpty) {
+              yield lastToolSummary;
+              return;
+            }
+            yield 'The on-device model returned an empty or incomplete tool response. Please try rephrasing or resending your request.';
+            return;
           }
         }
       }

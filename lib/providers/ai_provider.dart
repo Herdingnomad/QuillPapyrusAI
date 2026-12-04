@@ -6,6 +6,7 @@ import 'package:quill_papyrus_ai/models/chat.dart';
 import 'package:quill_papyrus_ai/services/ai_service.dart';
 import 'package:quill_papyrus_ai/services/database_service.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
+import 'package:quill_papyrus_ai/services/workspace_tool_executor.dart';
 import 'package:uuid/uuid.dart';
 
 class AiState {
@@ -16,6 +17,7 @@ class AiState {
   final String streamingBuffer;
   final AiModelConfig config;
   final bool ragEnabled;
+  final bool singleDocumentFocus;
   final bool isModelLoaded;
   final GemmaModelType defaultModelType;
   final String? defaultModelPath;
@@ -29,6 +31,7 @@ class AiState {
     this.streamingBuffer = '',
     this.config = const AiModelConfig(),
     this.ragEnabled = true,
+    this.singleDocumentFocus = false,
     this.isModelLoaded = false,
     this.defaultModelType = GemmaModelType.gemma4E4B,
     this.defaultModelPath,
@@ -43,6 +46,7 @@ class AiState {
     String? streamingBuffer,
     AiModelConfig? config,
     bool? ragEnabled,
+    bool? singleDocumentFocus,
     bool? isModelLoaded,
     GemmaModelType? defaultModelType,
     String? defaultModelPath,
@@ -57,6 +61,7 @@ class AiState {
       streamingBuffer: streamingBuffer ?? this.streamingBuffer,
       config: config ?? this.config,
       ragEnabled: ragEnabled ?? this.ragEnabled,
+      singleDocumentFocus: singleDocumentFocus ?? this.singleDocumentFocus,
       isModelLoaded: isModelLoaded ?? this.isModelLoaded,
       defaultModelType: defaultModelType ?? this.defaultModelType,
       defaultModelPath: clearDefaultModelPath ? null : (defaultModelPath ?? this.defaultModelPath),
@@ -324,6 +329,16 @@ class AiNotifier extends StateNotifier<AiState> {
     refreshContextUsage();
   }
 
+  void setSingleDocumentFocus(bool focused) {
+    state = state.copyWith(singleDocumentFocus: focused);
+    refreshContextUsage();
+  }
+
+  void toggleSingleDocumentFocus() {
+    state = state.copyWith(singleDocumentFocus: !state.singleDocumentFocus);
+    refreshContextUsage();
+  }
+
   void stopGeneration() {
     _aiService.requestCancelGeneration();
   }
@@ -350,14 +365,20 @@ class AiNotifier extends StateNotifier<AiState> {
       } else {
         final buf = StringBuffer();
         if (activeDocContent != null && activeDocContent.isNotEmpty) {
-          final docBudget = state.config.contextSize >= 8192
-              ? 14000
-              : (state.config.contextSize >= 4096 ? 6500 : 3000);
+          final docBudget = state.singleDocumentFocus
+              ? (state.config.contextSize >= 16384
+                  ? 26000
+                  : (state.config.contextSize >= 8192 ? 14000 : 6000))
+              : (state.config.contextSize >= 8192
+                  ? 14000
+                  : (state.config.contextSize >= 4096 ? 6500 : 3000));
           buf.writeln(activeDocContent.length > docBudget
               ? activeDocContent.substring(0, docBudget)
               : activeDocContent);
         }
-        if (directoryFiles != null && directoryFiles.isNotEmpty) {
+        if (!state.singleDocumentFocus &&
+            directoryFiles != null &&
+            directoryFiles.isNotEmpty) {
           for (final f in directoryFiles.take(150)) {
             buf.writeln('- $f');
           }
@@ -400,6 +421,7 @@ class AiNotifier extends StateNotifier<AiState> {
     String? workspaceRoot,
     String? scopedFolderPath,
     void Function()? onWorkspaceModified,
+    OnProposedNoteEdit? onProposedEdit,
   }) async {
     final cleanText = text.trim();
     final hasAttachments =
@@ -474,16 +496,18 @@ class AiNotifier extends StateNotifier<AiState> {
       systemPrompt: systemPrompt,
       config: state.config,
       ragEnabled: state.ragEnabled,
+      singleDocumentFocus: state.singleDocumentFocus,
       currentDocUri: state.ragEnabled ? currentDocUri : null,
       currentDocContent: state.ragEnabled ? currentDocContent : null,
       parentFolder: state.ragEnabled ? parentFolder : null,
-      directoryFiles: state.ragEnabled ? directoryFiles : null,
+      directoryFiles: (state.ragEnabled && !state.singleDocumentFocus) ? directoryFiles : null,
       conversationHistory: previousMessages,
       imagePaths: imagePaths,
       audioPath: audioPath,
       workspaceRoot: state.ragEnabled ? workspaceRoot : null,
       scopedFolderPath: state.ragEnabled ? scopedFolderPath : null,
       onWorkspaceModified: onWorkspaceModified,
+      onProposedEdit: onProposedEdit,
     );
 
     final buffer = StringBuffer();

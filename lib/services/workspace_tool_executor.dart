@@ -18,6 +18,30 @@ class ParsedToolCall {
   });
 }
 
+/// Surgical in-place edit proposed by `replace_in_note` for interactive Inline Diff review.
+class ProposedNoteEdit {
+  final String filePath;
+  final String fileName;
+  final String originalFullText;
+  final int start;
+  final int end;
+  final String replacementText;
+  final String actionTitle;
+
+  const ProposedNoteEdit({
+    required this.filePath,
+    required this.fileName,
+    required this.originalFullText,
+    required this.start,
+    required this.end,
+    required this.replacementText,
+    required this.actionTitle,
+  });
+}
+
+/// Callback invoked when `replace_in_note` prepares an inline diff for user Accept/Reject review.
+typedef OnProposedNoteEdit = Future<void> Function(ProposedNoteEdit edit);
+
 /// Executes the 7 local, air-gapped workspace tools on behalf of the on-device AI:
 /// 1. `list_files`
 /// 2. `search_notes`
@@ -36,8 +60,23 @@ class WorkspaceToolExecutor {
         ? 'Active folder scope: "$scopedFolderName".'
         : 'Active scope: entire workspace.';
     return '''You have local workspace tools to inspect, search, read, and safely create/append notes. $scopeHint
-When you need information from files or want to create/append a note, output ONLY a tool call block in this exact format:
+When calling a read/search tool, output ONLY a tool call block in this exact format:
 <tool_call>{"name": "TOOL_NAME", "arguments": {...}}</tool_call>
+
+When creating or appending a note (especially long/detailed markdown), prefer the block format with NO JSON escaping:
+<create_note path="folder/note.md">
+# Markdown content here
+</create_note>
+or:
+<append_to_note path="folder/note.md">
+Additional markdown content here
+</append_to_note>
+
+When updating or editing a specific section inside an existing note (opens an inline diff for the user to Accept/Reject):
+<replace_in_note path="folder/note.md">
+<find>exact existing line or paragraph to change</find>
+<replace>updated line or paragraph</replace>
+</replace_in_note>
 
 Available tools:
 1. list_files: {"folder": "optional subfolder name"} — Lists markdown files in the folder/workspace.
@@ -45,28 +84,130 @@ Available tools:
 3. read_file: {"path": "relative path or filename.md"} — Reads the full contents of one specific note.
 4. find_by_tag: {"tag": "tag_without_hash"} — Finds notes matching a #tag or frontmatter tag/topic.
 5. get_current_datetime: {} — Returns today's exact local date, day of week, and time.
-6. create_note: {"path": "folder/note.md", "content": "markdown text"} — Creates a NEW note (never overwrites).
-7. append_to_note: {"path": "relative path or filename.md", "content": "markdown text"} — Appends text to an existing note.
-8. analyze_folder: {"folder": "optional subfolder", "mode": "scenes|duplicates|overview"} — Scans EVERY file in a folder at once!
+6. create_note: Creates a NEW note (never overwrites). Prefer <create_note path="note.md">...markdown...</create_note>.
+7. append_to_note: Appends text to the end of an existing note. Prefer <append_to_note path="note.md">...markdown...</append_to_note>.
+8. replace_in_note: Proposes a targeted in-place edit to a specific section of an existing note (opens inline diff for review). Use <replace_in_note path="note.md"><find>...</find><replace>...</replace></replace_in_note>.
+9. analyze_folder: {"folder": "optional subfolder", "mode": "scenes|duplicates|overview"} — Scans EVERY file in a folder at once!
    - mode="scenes": Builds/reads cached AI scene beat summaries for ALL files in the folder so you can find semantically similar or repeated scenes/events (even when worded differently) across every chapter!
    - mode="duplicates": Detects exact or heavily word-overlapping passages across all files.
    - mode="overview": Returns word counts and headings for all files.
 
 Rules:
 - For requests asking about similar scenes, repeated events, continuity, or comparing ALL files in a folder, ALWAYS call analyze_folder with mode="scenes" first (never read 20+ files one by one).
-- Output ONLY the <tool_call>...</tool_call> block when calling a tool (no extra commentary before it).
+- To modify an existing section or character description in place (instead of adding a duplicate section at the bottom), ALWAYS use <replace_in_note> with a short exact <find> snippet from the note.
+- Output ONLY the tool call block when calling a tool (no extra commentary before it).
+- For very long documents, you may create the first part with <create_note> and add remaining sections with <append_to_note>.
 - After receiving a tool result, give a clear, complete final answer to the user.''';
   }
 
-  /// Extracts the first valid `<tool_call>{...}</tool_call>` block from model output.
+  /// Extracts the first valid tool invocation from model output.
+  /// Supports:
+  /// 1. Non-JSON block tags: `<create_note path="...">...</create_note>` / `<append_to_note path="...">...</append_to_note>` (including unclosed trailing blocks)
+  /// 2. Standard `<tool_call>{...}</tool_call>` JSON blocks
+  /// 3. Resilient recovery for malformed/truncated `<tool_call>{...` emitted by small on-device models (e.g. missing `</tool_call>`, `"}]` instead of `"}}`, or raw newlines inside `"content"`).
   static ParsedToolCall? extractToolCall(String text) {
-    final match = RegExp(
+    // 0. Non-JSON block format for replace_in_note (<replace_in_note path="..."><find>...</find><replace>...</replace></replace_in_note>)
+    final replaceBlockMatch = RegExp(
+      r'''<replace_in_note\s+[^>]*path\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>\s*<find>([\s\S]*?)(?:</find>\s*)?<replace>([\s\S]*?)(?:</replace>\s*(?:</replace_in_note>)?|$)''',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (replaceBlockMatch != null) {
+      final rawPath = (replaceBlockMatch.group(1) ?? replaceBlockMatch.group(2) ?? '').trim();
+      final pathArg = normalizeNotePath(rawPath);
+      final findText = replaceBlockMatch.group(3)!.trim();
+      final replaceText = replaceBlockMatch.group(4)!.trim();
+      if (pathArg.isNotEmpty && findText.isNotEmpty) {
+        return ParsedToolCall(
+          name: 'replace_in_note',
+          arguments: {
+            'path': pathArg,
+            'find': findText,
+            'replace': replaceText,
+          },
+          rawMatch: replaceBlockMatch.group(0)!,
+        );
+      }
+    }
+
+    // 1. Non-JSON block format for create_note / append_to_note (immune to JSON escaping errors)
+    final blockMatch = RegExp(
+      r'''<(create_note|append_to_note)\s+[^>]*path\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)(?:</\1>|$)''',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (blockMatch != null) {
+      final toolName = blockMatch.group(1)!.toLowerCase();
+      final rawPath = (blockMatch.group(2) ?? blockMatch.group(3) ?? '').trim();
+      final pathArg = normalizeNotePath(rawPath);
+      final body = blockMatch.group(4)!.trim();
+      if (pathArg.isNotEmpty && body.isNotEmpty) {
+        return ParsedToolCall(
+          name: toolName,
+          arguments: {'path': pathArg, 'content': body},
+          rawMatch: blockMatch.group(0)!,
+        );
+      }
+    }
+
+    // 1b. XML attribute tag format for read/search tools (e.g. `<read_file path="Character Profiles. md">`)
+    final simpleTagMatch = RegExp(
+      r'<(read_file|list_files|search_notes|find_by_tag|get_current_datetime|analyze_folder)\b([^>]*)/?>(?:[\s\S]*?</\1>)?',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (simpleTagMatch != null) {
+      final toolName = simpleTagMatch.group(1)!.toLowerCase();
+      final attrStr = simpleTagMatch.group(2) ?? '';
+      final args = <String, dynamic>{};
+      for (final attr in RegExp(r'''(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')''').allMatches(attrStr)) {
+        final key = attr.group(1)!.toLowerCase();
+        final rawVal = (attr.group(2) ?? attr.group(3) ?? '').trim();
+        args[key] = key == 'path' ? normalizeNotePath(rawVal) : rawVal;
+      }
+      return ParsedToolCall(
+        name: toolName,
+        arguments: args,
+        rawMatch: simpleTagMatch.group(0)!,
+      );
+    }
+
+    // 2. Closed <tool_call>{...}</tool_call> or unclosed trailing <tool_call>{...
+    final closedMatch = RegExp(
       r'<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>',
       multiLine: true,
     ).firstMatch(text);
-    if (match == null) return null;
 
-    final jsonStr = match.group(1)!.trim();
+    String? rawMatch;
+    String? jsonCandidate;
+    if (closedMatch != null) {
+      rawMatch = closedMatch.group(0)!;
+      jsonCandidate = closedMatch.group(1)!.trim();
+    } else {
+      final openMatch = RegExp(
+        r'<tool_call>\s*(\{[\s\S]*)$',
+      ).firstMatch(text);
+      if (openMatch != null) {
+        rawMatch = openMatch.group(0)!;
+        jsonCandidate = openMatch.group(1)!.trim();
+      }
+    }
+
+    if (jsonCandidate == null || rawMatch == null) return null;
+
+    // 2a. Strict JSON decode
+    final strict = _decodeToolCallJson(jsonCandidate, rawMatch);
+    if (strict != null) return strict;
+
+    // 2b. Attempt lightweight JSON structural repair (e.g. `"}]` -> `"}}`, missing closing braces, raw newlines)
+    final repaired = _tryRepairToolCallJson(jsonCandidate);
+    if (repaired != null) {
+      final decoded = _decodeToolCallJson(repaired, rawMatch);
+      if (decoded != null) return decoded;
+    }
+
+    // 2c. Targeted fallback extraction for create_note / append_to_note when content has unescaped quotes
+    return _extractWriteToolFallback(jsonCandidate, rawMatch);
+  }
+
+  static ParsedToolCall? _decodeToolCallJson(String jsonStr, String rawMatch) {
     try {
       final decoded = jsonDecode(jsonStr);
       if (decoded is Map<String, dynamic>) {
@@ -76,10 +217,13 @@ Rules:
             ? Map<String, dynamic>.from(rawArgs)
             : <String, dynamic>{};
         if (name.isNotEmpty) {
+          if (args['path'] is String) {
+            args['path'] = normalizeNotePath(args['path'] as String);
+          }
           return ParsedToolCall(
             name: name,
             arguments: args,
-            rawMatch: match.group(0)!,
+            rawMatch: rawMatch,
           );
         }
       }
@@ -87,10 +231,146 @@ Rules:
     return null;
   }
 
-  /// Removes any `<tool_call>...</tool_call>` blocks from text shown to the user.
+  /// Repairs common small-LLM JSON slips at the end of a `<tool_call>` block.
+  static String? _tryRepairToolCallJson(String raw) {
+    var s = raw.trim();
+    // Strip any accidental trailing closing tag fragment
+    s = s.replaceFirst(RegExp(r'</tool_call\s*>?\s*$'), '').trim();
+    if (!s.startsWith('{')) return null;
+
+    // Escape literal newlines/tabs inside JSON string literals
+    final escapedBuf = StringBuffer();
+    bool inString = false;
+    bool escaped = false;
+    for (int i = 0; i < s.length; i++) {
+      final ch = s[i];
+      if (escaped) {
+        escapedBuf.write(ch);
+        escaped = false;
+        continue;
+      }
+      if (ch == r'\') {
+        escapedBuf.write(ch);
+        if (inString) escaped = true;
+        continue;
+      }
+      if (ch == '"') {
+        inString = !inString;
+        escapedBuf.write(ch);
+        continue;
+      }
+      if (inString && ch == '\n') {
+        escapedBuf.write(r'\n');
+        continue;
+      }
+      if (inString && ch == '\r') {
+        continue;
+      }
+      if (inString && ch == '\t') {
+        escapedBuf.write(r'\t');
+        continue;
+      }
+      escapedBuf.write(ch);
+    }
+    s = escapedBuf.toString();
+
+    // Fix common mismatched closing brackets like `"}]` or `"]` instead of `"}}`
+    if (s.endsWith('"}]')) {
+      s = '${s.substring(0, s.length - 1)}}';
+    } else if (s.endsWith('"]')) {
+      s = '${s.substring(0, s.length - 1)}}}';
+    } else if (s.endsWith(']')) {
+      s = '${s.substring(0, s.length - 1)}}';
+    }
+
+    // Balance unclosed quotes and curly braces
+    int openBraces = 0;
+    inString = false;
+    escaped = false;
+    for (int i = 0; i < s.length; i++) {
+      final ch = s[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch == r'\') {
+        if (inString) escaped = true;
+        continue;
+      }
+      if (ch == '"') {
+        inString = !inString;
+      } else if (!inString) {
+        if (ch == '{') openBraces++;
+        if (ch == '}') openBraces--;
+      }
+    }
+    if (inString) {
+      s = '$s"';
+    }
+    if (openBraces > 0) {
+      s = '$s${'}' * openBraces}';
+    }
+    return s;
+  }
+
+  /// Last-resort extractor for `create_note` / `append_to_note` when JSON fails due to
+  /// unescaped quotes inside a long markdown `"content"` value.
+  static ParsedToolCall? _extractWriteToolFallback(String jsonCandidate, String rawMatch) {
+    final nameMatch = RegExp(r'"name"\s*:\s*"(create_note|append_to_note)"').firstMatch(jsonCandidate);
+    final pathMatch = RegExp(r'"path"\s*:\s*"([^"]+)"').firstMatch(jsonCandidate);
+    final contentKeyMatch = RegExp(r'"content"\s*:\s*"').firstMatch(jsonCandidate);
+    if (nameMatch == null || pathMatch == null || contentKeyMatch == null) {
+      return null;
+    }
+
+    final toolName = nameMatch.group(1)!;
+    final pathArg = normalizeNotePath(pathMatch.group(1)!.trim());
+    var contentRaw = jsonCandidate.substring(contentKeyMatch.end);
+    // Strip common trailing JSON closers (`"}}`, `"}]`, `"}`, `"`)
+    contentRaw = contentRaw
+        .replaceFirst(RegExp(r'"\s*[\}\]]+\s*(?:</tool_call>)?\s*$'), '')
+        .replaceFirst(RegExp(r'"\s*$'), '');
+
+    final unescaped = contentRaw
+        .replaceAll(r'\n', '\n')
+        .replaceAll(r'\r', '')
+        .replaceAll(r'\t', '\t')
+        .replaceAll(r'\"', '"')
+        .replaceAll(r'\\', r'\')
+        .trim();
+
+    if (pathArg.isEmpty || unescaped.isEmpty) return null;
+    return ParsedToolCall(
+      name: toolName,
+      arguments: {'path': pathArg, 'content': unescaped},
+      rawMatch: rawMatch,
+    );
+  }
+
+  /// Normalizes minor LLM filename typos like `"Chapter 1 Panel Outline. md"` -> `"Chapter 1 Panel Outline.md"`.
+  static String normalizeNotePath(String pathArg) {
+    var cleaned = pathArg.trim().replaceAll(r'\', '/');
+    cleaned = cleaned.replaceAllMapped(
+      RegExp(r'\.\s+(md|txt|markdown)$', caseSensitive: false),
+      (m) => '.${m.group(1)!.toLowerCase()}',
+    );
+    return cleaned;
+  }
+
+  /// Removes any tool-call blocks (closed or unclosed/truncated) from text shown to the user.
   static String stripToolCallBlocks(String text) {
     return text
-        .replaceAll(RegExp(r'<tool_call>[\s\S]*?</tool_call>', multiLine: true), '')
+        .replaceAll(RegExp(r'<tool_call>[\s\S]*?</tool_call>'), '')
+        .replaceAll(RegExp(r'<(create_note|append_to_note|replace_in_note)\b[^>]*>[\s\S]*?</\1>', caseSensitive: false), '')
+        .replaceAll(
+          RegExp(
+            r'<(read_file|list_files|search_notes|find_by_tag|get_current_datetime|analyze_folder)\b[^>]*/?>(?:[\s\S]*?</\1>)?',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(RegExp(r'<tool_call>[\s\S]*$'), '')
+        .replaceAll(RegExp(r'<(create_note|append_to_note|replace_in_note)\b[^>]*>[\s\S]*$', caseSensitive: false), '')
         .trim();
   }
 
@@ -101,6 +381,8 @@ Rules:
     String? workspaceRoot,
     String? scopedFolderPath,
     SceneSummarizer? sceneSummarizer,
+    OnProposedNoteEdit? onProposedEdit,
+    int maxReadChars = 12000,
   }) async {
     switch (call.name) {
       case 'get_current_datetime':
@@ -132,6 +414,7 @@ Rules:
           pathArg: pathArg,
           workspaceRoot: workspaceRoot,
           scopedFolderPath: scopedFolderPath,
+          maxChars: maxReadChars,
         );
         return (result: res, didModifyFiles: false);
 
@@ -162,6 +445,19 @@ Rules:
           content: content,
           workspaceRoot: workspaceRoot,
           scopedFolderPath: scopedFolderPath,
+        );
+
+      case 'replace_in_note':
+        final pathArg = call.arguments['path']?.toString().trim() ?? '';
+        final findText = call.arguments['find']?.toString() ?? '';
+        final replaceText = call.arguments['replace']?.toString() ?? '';
+        return await _replaceInNote(
+          pathArg: pathArg,
+          findText: findText,
+          replaceText: replaceText,
+          workspaceRoot: workspaceRoot,
+          scopedFolderPath: scopedFolderPath,
+          onProposedEdit: onProposedEdit,
         );
 
       case 'analyze_folder':
@@ -384,6 +680,7 @@ Rules:
     required String pathArg,
     String? workspaceRoot,
     String? scopedFolderPath,
+    int maxChars = 12000,
   }) async {
     if (pathArg.isEmpty) return 'Error: path parameter is required.';
     if (workspaceRoot == null || workspaceRoot.isEmpty) {
@@ -402,7 +699,6 @@ Rules:
     try {
       final content = await file.readAsString();
       final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
-      const maxChars = 3200;
       if (content.length > maxChars) {
         return '=== $rel (showing first $maxChars of ${content.length} chars) ===\n'
             '${content.substring(0, maxChars)}\n...[truncated to fit context window]';
@@ -469,7 +765,7 @@ Rules:
       return (result: 'No workspace folder is currently open.', didModifyFiles: false);
     }
 
-    var normalizedRel = pathArg.replaceAll(r'\', '/').replaceFirst(RegExp(r'^/+'), '');
+    var normalizedRel = normalizeNotePath(pathArg).replaceFirst(RegExp(r'^/+'), '');
     if (!normalizedRel.toLowerCase().endsWith('.md') &&
         !normalizedRel.toLowerCase().endsWith('.txt')) {
       normalizedRel = '$normalizedRel.md';
@@ -556,12 +852,115 @@ Rules:
     }
   }
 
+  Future<({String result, bool didModifyFiles})> _replaceInNote({
+    required String pathArg,
+    required String findText,
+    required String replaceText,
+    String? workspaceRoot,
+    String? scopedFolderPath,
+    OnProposedNoteEdit? onProposedEdit,
+  }) async {
+    if (pathArg.isEmpty || findText.trim().isEmpty) {
+      return (
+        result: 'Error: path and non-empty find text are required for replace_in_note.',
+        didModifyFiles: false,
+      );
+    }
+    if (workspaceRoot == null || workspaceRoot.isEmpty) {
+      return (result: 'No workspace folder is currently open.', didModifyFiles: false);
+    }
+
+    final file = _resolveExistingFile(
+      pathArg: pathArg,
+      workspaceRoot: workspaceRoot,
+      scopedFolderPath: scopedFolderPath,
+    );
+    if (file == null) {
+      return (
+        result: 'Error: File "$pathArg" not found.',
+        didModifyFiles: false,
+      );
+    }
+
+    try {
+      final existing = await file.readAsString();
+      final span = _findTargetSpan(existing, findText);
+      if (span == null) {
+        return (
+          result:
+              'Error: Could not find the exact <find> snippet in "${p.basename(file.path)}". Call read_file first and copy an exact line or paragraph.',
+          didModifyFiles: false,
+        );
+      }
+
+      final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
+      if (onProposedEdit != null) {
+        await onProposedEdit(
+          ProposedNoteEdit(
+            filePath: file.path,
+            fileName: p.basename(file.path),
+            originalFullText: existing,
+            start: span.start,
+            end: span.end,
+            replacementText: replaceText,
+            actionTitle: 'AI Section Edit (${p.basename(file.path)})',
+          ),
+        );
+        return (
+          result:
+              'Opened Inline Diff review for "$rel" so the user can inspect the highlighted changes and tap Accept or Reject.',
+          didModifyFiles: false,
+        );
+      }
+
+      // Headless fallback when no interactive diff UI is attached
+      final updated = existing.replaceRange(span.start, span.end, replaceText);
+      await file.writeAsString(updated);
+      try {
+        final parentFolder = p.basename(file.parent.path);
+        await _indexer.indexFile(file.path, p.basename(file.path), parentFolder, updated);
+      } catch (_) {}
+      return (result: 'Updated "$rel" successfully.', didModifyFiles: true);
+    } catch (e) {
+      return (result: 'Error editing note: $e', didModifyFiles: false);
+    }
+  }
+
+  /// Finds [needle] inside [haystack], tolerating CRLF vs LF and non-breaking spaces (`\u00A0`).
+  static ({int start, int end})? _findTargetSpan(String haystack, String needle) {
+    final exactIdx = haystack.indexOf(needle);
+    if (exactIdx != -1) {
+      return (start: exactIdx, end: exactIdx + needle.length);
+    }
+
+    final trimmed = needle.trim();
+    if (trimmed.isEmpty) return null;
+    final trimmedIdx = haystack.indexOf(trimmed);
+    if (trimmedIdx != -1) {
+      return (start: trimmedIdx, end: trimmedIdx + trimmed.length);
+    }
+
+    // Flexible whitespace/NBSP match so `\u00A0` or `\r\n` differences don't break section edits
+    final tokens = trimmed
+        .split(RegExp(r'[\s\u00A0]+'))
+        .where((t) => t.isNotEmpty)
+        .map(RegExp.escape)
+        .toList();
+    if (tokens.isEmpty) return null;
+    final pattern = RegExp(tokens.join(r'[\s\u00A0]+'));
+    final match = pattern.firstMatch(haystack);
+    if (match != null) {
+      return (start: match.start, end: match.end);
+    }
+    return null;
+  }
+
   File? _resolveExistingFile({
     required String pathArg,
     required String workspaceRoot,
     String? scopedFolderPath,
   }) {
-    final cleaned = pathArg.replaceAll(r'\', '/').replaceFirst(RegExp(r'^/+'), '');
+    final cleaned = normalizeNotePath(pathArg).replaceFirst(RegExp(r'^/+'), '');
 
     // 1. Direct relative path from scoped folder or workspace root
     final candidates = <String?>[
@@ -590,6 +989,32 @@ Rules:
         final base = p.basename(f.path).toLowerCase();
         if (base == targetLower || base == targetWithMd) {
           return f;
+        }
+      }
+    }
+
+    // 3. Singular/plural & punctuation-insensitive fallback (e.g. "Character Profile.md" -> "Character Profiles.md")
+    String stem(String name) => name
+        .toLowerCase()
+        .replaceFirst(RegExp(r'\.(md|txt|markdown)$'), '')
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .trim();
+    final targetStem = stem(targetLower);
+    if (targetStem.length >= 3) {
+      final fuzzyMatches = <File>[];
+      for (final dir in searchDirs) {
+        for (final f in _collectMarkdownFiles(dir)) {
+          final fStem = stem(p.basename(f.path));
+          if (fStem == targetStem ||
+              fStem == '${targetStem}s' ||
+              '${fStem}s' == targetStem) {
+            if (!fuzzyMatches.any((m) => m.path == f.path)) {
+              fuzzyMatches.add(f);
+            }
+          }
+        }
+        if (fuzzyMatches.length == 1) {
+          return fuzzyMatches.first;
         }
       }
     }

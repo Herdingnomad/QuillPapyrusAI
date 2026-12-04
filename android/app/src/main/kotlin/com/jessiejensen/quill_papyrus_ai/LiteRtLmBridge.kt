@@ -1,6 +1,8 @@
 package com.jessiejensen.quill_papyrus_ai
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -20,6 +22,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -42,6 +46,8 @@ class LiteRtLmBridge(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val engines = ConcurrentHashMap<String, Engine>()
+    private val engineHasVision = ConcurrentHashMap<String, Boolean>()
+    private val engineHasAudio = ConcurrentHashMap<String, Boolean>()
     private val conversations = ConcurrentHashMap<String, Conversation>()
     private val conversationEngineMap = ConcurrentHashMap<String, String>()
     private var eventSink: EventChannel.EventSink? = null
@@ -95,6 +101,8 @@ class LiteRtLmBridge(
 
                 val engineId = UUID.randomUUID().toString()
                 engines[engineId] = engine
+                engineHasVision[engineId] = !visionBackendName.isNullOrBlank()
+                engineHasAudio[engineId] = !audioBackendName.isNullOrBlank()
 
                 withContext(Dispatchers.Main) {
                     result.success(engineId)
@@ -120,6 +128,8 @@ class LiteRtLmBridge(
         try {
             engines.remove(engineId)?.close()
         } catch (_: Exception) {}
+        engineHasVision.remove(engineId)
+        engineHasAudio.remove(engineId)
         result.success(null)
     }
 
@@ -170,6 +180,8 @@ class LiteRtLmBridge(
                 val contentsList = call.argument<List<Map<String, Any>>>("contents")!!
                 val conversation = conversations[convId]
                     ?: throw IllegalStateException("Conversation not found: $convId")
+                val engineId = conversationEngineMap[convId]
+                validateModalitiesForEngine(engineId, contentsList)
 
                 val contents = parseContents(contentsList)
                 val response = conversation.sendMessage(contents)
@@ -268,12 +280,80 @@ class LiteRtLmBridge(
         return config
     }
 
+    private fun validateModalitiesForEngine(engineId: String?, contentsList: List<Map<String, Any>>) {
+        val hasImage = contentsList.any { it["type"] == "imageFile" }
+        val hasAudio = contentsList.any { it["type"] == "audioFile" }
+        if (hasImage && engineHasVision[engineId] != true) {
+            throw IllegalStateException(
+                "Vision is not enabled on the currently loaded model (it initialized in text-only mode). Load a multimodal .litertlm model (e.g. Gemma 4 E2B/E4B) to analyze images."
+            )
+        }
+        if (hasAudio && engineHasAudio[engineId] != true) {
+            throw IllegalStateException(
+                "Audio input is not enabled on the currently loaded model."
+            )
+        }
+    }
+
+    /**
+     * Downscales oversized screenshots and normalizes to a clean RGB JPEG in cacheDir
+     * so native LiteRT-LM vision encoders never crash on huge or alpha-channel screenshots.
+     */
+    private fun prepareImageForLiteRt(rawPath: String): String {
+        val srcFile = File(rawPath)
+        if (!srcFile.exists() || srcFile.length() == 0L) {
+            throw IllegalArgumentException("Image file not found or empty: $rawPath")
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(rawPath, bounds)
+        val origW = bounds.outWidth
+        val origH = bounds.outHeight
+        if (origW <= 0 || origH <= 0) {
+            throw IllegalArgumentException("Could not decode image: $rawPath")
+        }
+
+        val maxDim = 1024
+        var sampleSize = 1
+        while ((origW / sampleSize) > maxDim * 2 || (origH / sampleSize) > maxDim * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeFile(rawPath, decodeOpts)
+            ?: throw IllegalArgumentException("Failed to decode bitmap: $rawPath")
+
+        val finalBitmap = if (decoded.width > maxDim || decoded.height > maxDim) {
+            val scale = maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+            val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            if (scaled !== decoded) decoded.recycle()
+            scaled
+        } else {
+            decoded
+        }
+
+        val outFile = File(context.cacheDir, "litert_img_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outFile).use { fos ->
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+        }
+        finalBitmap.recycle()
+        return outFile.absolutePath
+    }
+
     private fun parseContents(contentsList: List<Map<String, Any>>): Contents {
         val parts = mutableListOf<Content>()
         for (content in contentsList) {
             when (content["type"]) {
                 "text" -> parts.add(Content.Text(content["text"] as String))
-                "imageFile" -> parts.add(Content.ImageFile(content["path"] as String))
+                "imageFile" -> {
+                    val safePath = prepareImageForLiteRt(content["path"] as String)
+                    parts.add(Content.ImageFile(safePath))
+                }
                 "audioFile" -> parts.add(Content.AudioFile(content["path"] as String))
             }
         }

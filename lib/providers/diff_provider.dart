@@ -57,10 +57,25 @@ class DiffNotifier extends StateNotifier<DiffState> {
         proposal.proposedText,
       );
       _ref.read(editorProvider.notifier).updateContent(updatedContent);
+      if (proposal.proposedText.isNotEmpty) {
+        _ref.read(editorProvider.notifier).highlightRange(
+          offset: proposal.selectionStart,
+          length: proposal.proposedText.length,
+          isReplacement: true,
+        );
+      }
     } else {
       // Fallback: replace target substring if range shifted
+      final fallbackIdx = content.indexOf(proposal.originalText);
       final updatedContent = content.replaceFirst(proposal.originalText, proposal.proposedText);
       _ref.read(editorProvider.notifier).updateContent(updatedContent);
+      if (fallbackIdx != -1 && proposal.proposedText.isNotEmpty) {
+        _ref.read(editorProvider.notifier).highlightRange(
+          offset: fallbackIdx,
+          length: proposal.proposedText.length,
+          isReplacement: true,
+        );
+      }
     }
 
     clearProposal();

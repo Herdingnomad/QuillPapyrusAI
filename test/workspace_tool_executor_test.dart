@@ -215,5 +215,122 @@ Checked hooves and minerals #livestock #farm
       expect(summarizerCalls, equals(beforeSecond));
       expect(scenes2.result, contains('0 freshly summarized'));
     });
+
+    test('recovers malformed/unclosed <tool_call> JSON with "}]" and normalizes ". md" filename', () async {
+      const malformed = '<tool_call>{"name": "create_note", "arguments": {"path": "Chapter 1 Panel Outline. md", "content": "# Chapter 1: The Coffee Ritual\\n\\n## Panel 1\\nPre-dawn farmhouse.\\n\\n"}]';
+      final call = WorkspaceToolExecutor.extractToolCall(malformed);
+      expect(call, isNotNull);
+      expect(call!.name, equals('create_note'));
+      expect(call.arguments['path'], equals('Chapter 1 Panel Outline.md'));
+      expect(call.arguments['content'], contains('# Chapter 1: The Coffee Ritual'));
+      expect(WorkspaceToolExecutor.stripToolCallBlocks(malformed), isEmpty);
+
+      final exec = await executor.execute(
+        call: call,
+        workspaceRoot: tempRoot.path,
+        scopedFolderPath: farmFolder.path,
+      );
+      expect(exec.didModifyFiles, isTrue);
+      final createdFile = File(p.join(farmFolder.path, 'Chapter 1 Panel Outline.md'));
+      expect(createdFile.existsSync(), isTrue);
+      expect(await createdFile.readAsString(), contains('Pre-dawn farmhouse.'));
+    });
+
+    test('parses non-JSON <create_note> and <append_to_note> block tags (closed and unclosed)', () {
+      const closedBlock = '''<create_note path="Outlines/Panel Outline. md">
+# Chapter 1 Outline
+"Quoted dialogue" and raw
+multi-line markdown without JSON escaping!
+</create_note>''';
+      final parsed = WorkspaceToolExecutor.extractToolCall(closedBlock);
+      expect(parsed, isNotNull);
+      expect(parsed!.name, equals('create_note'));
+      expect(parsed.arguments['path'], equals('Outlines/Panel Outline.md'));
+      expect(parsed.arguments['content'], contains('"Quoted dialogue"'));
+      expect(WorkspaceToolExecutor.stripToolCallBlocks(closedBlock), isEmpty);
+
+      const unclosedAppend = '<append_to_note path="Outlines/Panel Outline.md">\n## Panel 8: The Tomatoes\nMark kneels.';
+      final parsedAppend = WorkspaceToolExecutor.extractToolCall(unclosedAppend);
+      expect(parsedAppend, isNotNull);
+      expect(parsedAppend!.name, equals('append_to_note'));
+      expect(parsedAppend.arguments['content'], contains('## Panel 8: The Tomatoes'));
+      expect(WorkspaceToolExecutor.stripToolCallBlocks(unclosedAppend), isEmpty);
+    });
+
+    test('read_file returns full long chapter (>6500 chars) without truncating at 3200 chars', () async {
+      final longChapter = List.generate(120, (i) => 'Paragraph $i: Mark walked across Green Hollow toward the old cabin.').join('\n');
+      expect(longChapter.length, greaterThan(6500));
+      await File(p.join(farmFolder.path, 'Chapter 1.md')).writeAsString(longChapter);
+
+      final res = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'read_file',
+          arguments: {'path': 'Chapter 1. md'},
+          rawMatch: '',
+        ),
+        workspaceRoot: tempRoot.path,
+        scopedFolderPath: farmFolder.path,
+        maxReadChars: 12000,
+      );
+      expect(res.result, contains('Paragraph 119:'));
+      expect(res.result, isNot(contains('truncated')));
+    });
+
+    test('parses XML attribute-style read_file tag like <read_file path="Character Profiles. md">', () {
+      const xmlTag = '<read_file path="Character Profiles. md">';
+      final parsed = WorkspaceToolExecutor.extractToolCall(xmlTag);
+      expect(parsed, isNotNull);
+      expect(parsed!.name, equals('read_file'));
+      expect(parsed.arguments['path'], equals('Character Profiles.md'));
+      expect(WorkspaceToolExecutor.stripToolCallBlocks(xmlTag), isEmpty);
+    });
+
+    test('replace_in_note proposes inline diff with NBSP-tolerant matching without overwriting disk', () async {
+      final profileFile = File(p.join(farmFolder.path, 'Character Profiles.md'));
+      const original = '### **Character Profile: Mark (The Druid)**\n\n- **Appearance:**\u00A0Slightly hefty with a soft, inviting build.\n\n### **Character Profile: Liam (The Werewolf)**\n';
+      await profileFile.writeAsString(original);
+
+      const block = '''<replace_in_note path="Character Profiles. md">
+<find>- **Appearance:** Slightly hefty with a soft, inviting build.</find>
+<replace>- **Appearance:** Slightly overweight with a soft, welcoming build and warm, earthy presence.</replace>
+</replace_in_note>''';
+
+      final parsed = WorkspaceToolExecutor.extractToolCall(block);
+      expect(parsed, isNotNull);
+      expect(parsed!.name, equals('replace_in_note'));
+      expect(parsed.arguments['path'], equals('Character Profiles.md'));
+      expect(WorkspaceToolExecutor.stripToolCallBlocks(block), isEmpty);
+
+      ProposedNoteEdit? captured;
+      final res = await executor.execute(
+        call: parsed,
+        workspaceRoot: tempRoot.path,
+        scopedFolderPath: farmFolder.path,
+        onProposedEdit: (edit) async {
+          captured = edit;
+        },
+      );
+
+      expect(res.didModifyFiles, isFalse);
+      expect(res.result, contains('Inline Diff'));
+      expect(captured, isNotNull);
+      expect(captured!.fileName, equalsIgnoringCase('Character Profiles.md'));
+      expect(captured!.originalFullText.substring(captured!.start, captured!.end), contains('Slightly hefty'));
+      expect(captured!.replacementText, contains('Slightly overweight'));
+      // File on disk must remain untouched until the user accepts the diff
+      expect(await profileFile.readAsString(), equals(original));
+
+      // Singular filename ("Character Profile.md") resolves to plural ("Character Profiles.md")
+      final fuzzyRead = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'read_file',
+          arguments: {'path': 'Character Profile.md'},
+          rawMatch: '',
+        ),
+        workspaceRoot: tempRoot.path,
+        scopedFolderPath: farmFolder.path,
+      );
+      expect(fuzzyRead.result, contains('Mark (The Druid)'));
+    });
   });
 }

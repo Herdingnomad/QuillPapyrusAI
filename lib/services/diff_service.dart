@@ -102,10 +102,11 @@ class DiffService {
     s = s.replaceAll('Hello!HowcanIhelpyoutoday?', 'Hello! How can I help you today?');
     s = s.replaceAll('Hello!HowcanIhelpyoutoday', 'Hello! How can I help you today?');
 
-    // 3. Insert space after sentence punctuation if immediately followed by an uppercase letter or word
+    // 3. Insert space after sentence punctuation ONLY if immediately followed by an uppercase letter
     // e.g. "well.How" -> "well. How", "today?How" -> "today? How", "Hello!How" -> "Hello! How"
+    // Never insert spaces before lowercase extensions like ".md", ".txt", ".jpg", or ".com".
     s = s.replaceAllMapped(
-      RegExp(r'([.!?])([A-Za-z])'),
+      RegExp(r'([.!?])([A-Z])'),
       (m) => '${m[1]} ${m[2]}',
     );
 

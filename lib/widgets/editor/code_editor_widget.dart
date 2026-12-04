@@ -77,8 +77,37 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
     );
   }
 
+  void _applyActiveHighlight(EditorState editorState) {
+    final range = editorState.activeHighlightRange;
+    if (range == null) {
+      _controller.updateActiveHighlight(null, null);
+      return;
+    }
+    if (range.isValid && range.start <= _controller.text.length) {
+      final clampedStart = range.start.clamp(0, _controller.text.length);
+      final clampedEnd = range.end.clamp(clampedStart, _controller.text.length);
+      _controller.selection = TextSelection(
+        baseOffset: clampedStart,
+        extentOffset: clampedEnd,
+      );
+      _scrollToOffset(clampedStart);
+    }
+    _controller.updateActiveHighlight(range, editorState.activeHighlightColor);
+
+    if (editorState.isReplacementHighlight) {
+      _highlightTimer?.cancel();
+      _highlightTimer = Timer(const Duration(milliseconds: 6000), () {
+        if (mounted) {
+          _controller.updateActiveHighlight(null, null);
+          ref.read(editorProvider.notifier).clearHighlight();
+        }
+      });
+    }
+  }
+
   void _syncFromProvider() {
-    final activeTab = ref.read(editorProvider).activeTab;
+    final editorState = ref.read(editorProvider);
+    final activeTab = editorState.activeTab;
     if (activeTab != null && activeTab.uri != _lastLoadedUri) {
       _lastLoadedUri = activeTab.uri;
       if (_controller.text != activeTab.content) {
@@ -88,6 +117,9 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
         _lastWordCount = activeTab.content.trim().isEmpty ? 0 : activeTab.content.trim().split(RegExp(r'\s+')).length;
         _isUpdatingFromProvider = false;
       }
+    }
+    if (editorState.activeHighlightRange != null) {
+      _applyActiveHighlight(editorState);
     }
   }
 
@@ -318,27 +350,10 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
 
       // Highlight and jump to target issue/change range
       if (next.highlightVersion != previous?.highlightVersion && next.activeHighlightRange != null) {
-        final range = next.activeHighlightRange!;
-        if (range.isValid && range.start <= _controller.text.length) {
-          final clampedStart = range.start.clamp(0, _controller.text.length);
-          final clampedEnd = range.end.clamp(0, _controller.text.length);
-          _controller.selection = TextSelection(
-            baseOffset: clampedStart,
-            extentOffset: clampedEnd,
-          );
-          _scrollToOffset(clampedStart);
-        }
-        _controller.updateActiveHighlight(range, next.activeHighlightColor);
-
-        if (next.isReplacementHighlight) {
-          _highlightTimer?.cancel();
-          _highlightTimer = Timer(const Duration(milliseconds: 2500), () {
-            if (mounted) {
-              _controller.updateActiveHighlight(null, null);
-              ref.read(editorProvider.notifier).clearHighlight();
-            }
-          });
-        }
+        _applyActiveHighlight(next);
+      } else if (next.activeHighlightRange == null && previous?.activeHighlightRange != null) {
+        _highlightTimer?.cancel();
+        _controller.updateActiveHighlight(null, null);
       }
     });
 
@@ -367,24 +382,24 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () {
-          if (_undoController.value.canUndo) {
-            _undoController.undo();
-          } else {
+          if (ref.read(editorProvider).activeTab?.canUndo == true) {
             ref.read(editorProvider.notifier).undo();
+          } else if (_undoController.value.canUndo) {
+            _undoController.undo();
           }
         },
         const SingleActivator(LogicalKeyboardKey.keyY, control: true): () {
-          if (_undoController.value.canRedo) {
-            _undoController.redo();
-          } else {
+          if (ref.read(editorProvider).activeTab?.canRedo == true) {
             ref.read(editorProvider.notifier).redo();
+          } else if (_undoController.value.canRedo) {
+            _undoController.redo();
           }
         },
         const SingleActivator(LogicalKeyboardKey.keyZ, control: true, shift: true): () {
-          if (_undoController.value.canRedo) {
-            _undoController.redo();
-          } else {
+          if (ref.read(editorProvider).activeTab?.canRedo == true) {
             ref.read(editorProvider.notifier).redo();
+          } else if (_undoController.value.canRedo) {
+            _undoController.redo();
           }
         },
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
