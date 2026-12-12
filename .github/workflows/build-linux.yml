@@ -11,8 +11,8 @@ on:
 jobs:
   build-linux:
     name: Build Linux x64 Release Bundle
-    # ubuntu-22.04 ensures glibc compatibility across both Linux Mint 21.x and Linux Mint 22.x
-    runs-on: ubuntu-22.04
+    # ubuntu-24.04 matches Linux Mint 22.x and avoids the ubuntu-22.04 libunwind-dev conflict with GStreamer
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
 
