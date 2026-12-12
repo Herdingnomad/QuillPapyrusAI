@@ -11,7 +11,6 @@ import 'package:quill_papyrus_ai/providers/find_replace_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/quick_note_service.dart';
-import 'package:quill_papyrus_ai/services/widget_service.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
 import 'package:quill_papyrus_ai/theme/app_motion.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
@@ -25,6 +24,7 @@ import 'package:quill_papyrus_ai/services/document_scanner_service.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/quick_open_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/snapshot_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/theme_manager_dialog.dart';
+import 'package:quill_papyrus_ai/widgets/editor/archive_viewer_widget.dart';
 import 'package:quill_papyrus_ai/widgets/editor/code_editor_widget.dart';
 import 'package:quill_papyrus_ai/widgets/editor/inline_diff_widget.dart';
 import 'package:quill_papyrus_ai/widgets/editor/pacing_status_widget.dart';
@@ -305,9 +305,14 @@ class EditorPane extends ConsumerWidget {
                                           filePath: activeTab.uri,
                                           fileName: activeTab.fileName,
                                         )
-                                      : ((editorState.viewMode == EditorViewMode.preview)
-                                          ? const MarkdownPreview()
-                                          : const CodeEditorWidget()),
+                                      : ((activeTab != null && activeTab.isArchive)
+                                          ? ArchiveViewerWidget(
+                                              filePath: activeTab.uri,
+                                              documentName: activeTab.fileName,
+                                            )
+                                          : ((editorState.viewMode == EditorViewMode.preview)
+                                              ? const MarkdownPreview()
+                                              : const CodeEditorWidget())),
                                 ),
                               ],
                             ),
@@ -332,10 +337,6 @@ class EditorPane extends ConsumerWidget {
                       await ref.read(editorProvider.notifier).saveActiveFile();
                       final tab = ref.read(editorProvider).activeTab;
                       if (context.mounted && tab != null) {
-                        ref.read(widgetServiceProvider).updateWidgetData(
-                              title: tab.fileName,
-                              snippet: tab.content.trim().split('\n').take(2).join(' '),
-                            );
                         ScaffoldMessenger.of(context).hideCurrentSnackBar();
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
@@ -423,12 +424,20 @@ class EditorPane extends ConsumerWidget {
                                   Icon(
                                     tab.isPdf
                                         ? Icons.picture_as_pdf_outlined
-                                        : (tab.fileName.endsWith('.md')
-                                            ? Icons.article_outlined
-                                            : Icons.insert_drive_file_outlined),
+                                        : (tab.isArchive
+                                            ? Icons.folder_zip_outlined
+                                            : (tab.fileName.toLowerCase().endsWith('.textbundle')
+                                                ? Icons.inventory_2_outlined
+                                                : (tab.fileName.endsWith('.md')
+                                                    ? Icons.article_outlined
+                                                    : Icons.insert_drive_file_outlined))),
                                     color: tab.isPdf
                                         ? GruvboxColors.red
-                                        : (isActive ? GruvboxColors.accent : GruvboxColors.fgMuted),
+                                        : (tab.isArchive
+                                            ? GruvboxColors.orange
+                                            : (tab.fileName.toLowerCase().endsWith('.textbundle')
+                                                ? GruvboxColors.purple
+                                                : (isActive ? GruvboxColors.accent : GruvboxColors.fgMuted))),
                                     size: 13.5,
                                   ),
                                   const SizedBox(width: 6),
@@ -548,11 +557,19 @@ class EditorPane extends ConsumerWidget {
                                         ? Icons.check_rounded
                                         : (t.isPdf
                                             ? Icons.picture_as_pdf_outlined
-                                            : Icons.article_outlined),
+                                            : (t.isArchive
+                                                ? Icons.folder_zip_outlined
+                                                : (t.fileName.toLowerCase().endsWith('.textbundle')
+                                                    ? Icons.inventory_2_outlined
+                                                    : Icons.article_outlined))),
                                     size: 14,
                                     color: isCurrent
                                         ? GruvboxColors.accent
-                                        : (t.isPdf ? GruvboxColors.red : GruvboxColors.fgMuted),
+                                        : (t.isPdf
+                                            ? GruvboxColors.red
+                                            : (t.isArchive
+                                                ? GruvboxColors.orange
+                                                : GruvboxColors.fgMuted)),
                                   ),
                                   const SizedBox(width: 8),
                                   Expanded(
@@ -907,6 +924,13 @@ class EditorPane extends ConsumerWidget {
                     filePath: activeTab.uri,
                     fileName: activeTab.fileName,
                     showAppBar: false,
+                  );
+                }
+
+                if (activeTab != null && activeTab.isArchive) {
+                  return ArchiveViewerWidget(
+                    filePath: activeTab.uri,
+                    documentName: activeTab.fileName,
                   );
                 }
 

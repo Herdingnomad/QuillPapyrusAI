@@ -11,6 +11,7 @@ import 'package:quill_papyrus_ai/models/workspace_state.dart';
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/device_mode_service.dart';
 import 'package:quill_papyrus_ai/services/quick_note_service.dart';
@@ -54,11 +55,12 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> with WidgetsBindi
         _handleActionUri(initialAction);
       }
 
-      // Sync workspace root and initialize quick note notification
+      // Sync workspace root, active Atelier theme, and initialize quick note notification
       final wsRoot = ref.read(workspaceProvider).rootUri;
       if (wsRoot != null) {
         ref.read(widgetServiceProvider).updateWorkspaceRoot(wsRoot);
       }
+      ref.read(widgetServiceProvider).updateWidgetTheme(ref.read(themeProvider).activeTheme);
       ref.read(widgetServiceProvider).showQuickNoteNotification();
     });
 
@@ -81,6 +83,9 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> with WidgetsBindi
           VoiceRecorderSheet.show(context);
         }
         return;
+      } else if (host == 'ai-chat' || path == '/ai-chat') {
+        ref.read(layoutProvider.notifier).setRightPaneVisible(true);
+        return;
       }
     }
     await ref.read(quickNoteServiceProvider).handleActionUri(action);
@@ -100,6 +105,10 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> with WidgetsBindi
       // User returned / focused app - cancel any pending model unload timer
       _inactivityUnloadTimer?.cancel();
       _inactivityUnloadTimer = null;
+      // Refresh workspace so notes captured via widget or notification appear immediately
+      if (ref.read(workspaceProvider).rootUri != null) {
+        ref.read(workspaceProvider.notifier).refreshWorkspace();
+      }
     } else if (state == AppLifecycleState.detached) {
       // Process is terminating - immediately flush unwritten editor drafts to disk & unload native model
       ref.read(editorProvider.notifier).flushPendingWrites();
@@ -120,6 +129,12 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> with WidgetsBindi
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<ThemeState>(themeProvider, (previous, next) {
+      if (previous?.activeTheme != next.activeTheme) {
+        ref.read(widgetServiceProvider).updateWidgetTheme(next.activeTheme);
+      }
+    });
+
     return LayoutBuilder(
       builder: (context, constraints) {
         // Material 3 compact breakpoint is 600dp.

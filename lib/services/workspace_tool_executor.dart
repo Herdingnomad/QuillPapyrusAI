@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/indexer_service.dart';
+import 'package:quill_papyrus_ai/services/pdf_service.dart';
 import 'package:quill_papyrus_ai/services/scene_digest_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 
 /// Parsed tool invocation emitted by the LLM inside `<tool_call>{...}</tool_call>`.
 class ParsedToolCall {
@@ -79,9 +81,9 @@ When updating or editing a specific section inside an existing note (opens an in
 </replace_in_note>
 
 Available tools:
-1. list_files: {"folder": "optional subfolder name"} — Lists markdown files in the folder/workspace.
+1. list_files: {"folder": "optional subfolder name"} — Lists markdown, text, and PDF files in the folder/workspace.
 2. search_notes: {"query": "keywords", "folder": "optional subfolder"} — Searches all notes for matching text.
-3. read_file: {"path": "relative path or filename.md"} — Reads the full contents of one specific note.
+3. read_file: {"path": "relative path or filename.md/filename.pdf"} — Reads the full contents of one specific note or extracts text from a PDF file.
 4. find_by_tag: {"tag": "tag_without_hash"} — Finds notes matching a #tag or frontmatter tag/topic.
 5. get_current_datetime: {} — Returns today's exact local date, day of week, and time.
 6. create_note: Creates a NEW note (never overwrites). Prefer <create_note path="note.md">...markdown...</create_note>.
@@ -540,7 +542,7 @@ Rules:
     return null;
   }
 
-  List<File> _collectMarkdownFiles(Directory dir) {
+  List<File> _collectMarkdownFiles(Directory dir, {bool includePdf = false}) {
     final files = <File>[];
     try {
       void walk(Directory current) {
@@ -553,7 +555,8 @@ Rules:
           } else if (entity is File &&
               (lower.endsWith('.md') ||
                   lower.endsWith('.markdown') ||
-                  lower.endsWith('.txt'))) {
+                  lower.endsWith('.txt') ||
+                  (includePdf && lower.endsWith('.pdf')))) {
             files.add(entity);
           }
         }
@@ -579,9 +582,9 @@ Rules:
       return 'No workspace folder is currently open.';
     }
 
-    final files = _collectMarkdownFiles(baseDir);
+    final files = _collectMarkdownFiles(baseDir, includePdf: true);
     if (files.isEmpty) {
-      return 'No markdown or text files found in ${p.basename(baseDir.path)}.';
+      return 'No markdown, text, or PDF files found in ${p.basename(baseDir.path)}.';
     }
 
     final buf = StringBuffer();
@@ -691,14 +694,28 @@ Rules:
       pathArg: pathArg,
       workspaceRoot: workspaceRoot,
       scopedFolderPath: scopedFolderPath,
+      includePdf: true,
     );
     if (file == null) {
       return 'File not found: "$pathArg". Call list_files to see exact file paths.';
     }
 
     try {
-      final content = await file.readAsString();
       final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
+      if (file.path.toLowerCase().endsWith('.pdf')) {
+        final pdfBytes = await file.readAsBytes();
+        final extracted = PdfService.instance.extractTextFromPdf(pdfBytes);
+        if (extracted.trim().isEmpty) {
+          return '=== $rel (PDF) ===\nNo selectable text layer was found in this PDF (it may be a scanned or image-only document). Open or attach this PDF directly in AI Chat to analyze its pages visually.';
+        }
+        if (extracted.length > maxChars) {
+          return '=== $rel (PDF text, showing first $maxChars of ${extracted.length} chars) ===\n'
+              '${extracted.substring(0, maxChars)}\n...[truncated to fit context window]';
+        }
+        return '=== $rel (PDF text) ===\n$extracted';
+      }
+
+      final content = await file.readAsString();
       if (content.length > maxChars) {
         return '=== $rel (showing first $maxChars of ${content.length} chars) ===\n'
             '${content.substring(0, maxChars)}\n...[truncated to fit context window]';
@@ -959,6 +976,7 @@ Rules:
     required String pathArg,
     required String workspaceRoot,
     String? scopedFolderPath,
+    bool includePdf = false,
   }) {
     final cleaned = normalizeNotePath(pathArg).replaceFirst(RegExp(r'^/+'), '');
 
@@ -967,27 +985,36 @@ Rules:
       if (scopedFolderPath != null && scopedFolderPath.isNotEmpty)
         _safeJoin(scopedFolderPath, cleaned, confineTo: workspaceRoot),
       _safeJoin(workspaceRoot, cleaned, confineTo: workspaceRoot),
-      if (!cleaned.toLowerCase().endsWith('.md'))
+      if (!cleaned.toLowerCase().endsWith('.md') && !cleaned.toLowerCase().endsWith('.pdf'))
         _safeJoin(workspaceRoot, '$cleaned.md', confineTo: workspaceRoot),
+      if (includePdf && !cleaned.toLowerCase().endsWith('.pdf') && !cleaned.toLowerCase().endsWith('.md'))
+        _safeJoin(workspaceRoot, '$cleaned.pdf', confineTo: workspaceRoot),
     ];
     for (final c in candidates) {
-      if (c != null && File(c).existsSync()) {
-        return File(c);
+      if (c != null) {
+        if (File(c).existsSync()) {
+          return File(c);
+        }
+        if (TextBundleService.isTextBundlePath(c) && Directory(c).existsSync()) {
+          final mdFile = TextBundleService.findMarkdownFileSync(c);
+          if (mdFile != null) return mdFile;
+        }
       }
     }
 
     // 2. Basename match inside scoped folder, then workspace root
     final targetLower = p.basename(cleaned).toLowerCase();
     final targetWithMd = targetLower.endsWith('.md') ? targetLower : '$targetLower.md';
+    final targetWithPdf = targetLower.endsWith('.pdf') ? targetLower : '$targetLower.pdf';
     final searchDirs = [
       if (scopedFolderPath != null && scopedFolderPath.isNotEmpty && Directory(scopedFolderPath).existsSync())
         Directory(scopedFolderPath),
       Directory(workspaceRoot),
     ];
     for (final dir in searchDirs) {
-      for (final f in _collectMarkdownFiles(dir)) {
+      for (final f in _collectMarkdownFiles(dir, includePdf: includePdf)) {
         final base = p.basename(f.path).toLowerCase();
-        if (base == targetLower || base == targetWithMd) {
+        if (base == targetLower || base == targetWithMd || (includePdf && base == targetWithPdf)) {
           return f;
         }
       }
@@ -996,14 +1023,14 @@ Rules:
     // 3. Singular/plural & punctuation-insensitive fallback (e.g. "Character Profile.md" -> "Character Profiles.md")
     String stem(String name) => name
         .toLowerCase()
-        .replaceFirst(RegExp(r'\.(md|txt|markdown)$'), '')
+        .replaceFirst(RegExp(r'\.(md|txt|markdown|pdf)$'), '')
         .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
         .trim();
     final targetStem = stem(targetLower);
     if (targetStem.length >= 3) {
       final fuzzyMatches = <File>[];
       for (final dir in searchDirs) {
-        for (final f in _collectMarkdownFiles(dir)) {
+        for (final f in _collectMarkdownFiles(dir, includePdf: includePdf)) {
           final fStem = stem(p.basename(f.path));
           if (fStem == targetStem ||
               fStem == '${targetStem}s' ||

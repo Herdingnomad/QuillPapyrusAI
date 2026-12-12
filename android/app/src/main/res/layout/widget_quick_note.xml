@@ -27,97 +27,136 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="8dp"
+            android:layout_marginEnd="6dp"
             android:text="@string/app_name"
-            android:textColor="#EBDBB2"
+            android:textColor="@color/widget_fg"
             android:textSize="13sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end" />
 
         <!-- Daily Note Action Button -->
-        <TextView
+        <LinearLayout
             android:id="@+id/btn_widget_daily_note"
             android:layout_width="wrap_content"
-            android:layout_height="28dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="6dp"
             android:background="@drawable/bg_widget_button"
-            android:gravity="center"
-            android:paddingStart="9dp"
-            android:paddingEnd="9dp"
-            android:text="Daily"
-            android:textColor="#FABD2F"
-            android:textSize="11sp"
-            android:textStyle="bold"
-            android:layout_marginEnd="6dp" />
+            android:contentDescription="@string/widget_daily_desc"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp">
+
+            <ImageView
+                android:id="@+id/iv_widget_daily_icon"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_calendar_today" />
+
+            <TextView
+                android:id="@+id/tv_widget_daily_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:text="@string/widget_daily"
+                android:textColor="@color/widget_accent_secondary"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <!-- Voice Note Action Button -->
-        <TextView
+        <LinearLayout
             android:id="@+id/btn_widget_voice_note"
             android:layout_width="wrap_content"
-            android:layout_height="28dp"
+            android:layout_height="36dp"
             android:background="@drawable/bg_widget_button"
-            android:gravity="center"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
-            android:text="🎙️ Voice"
-            android:textColor="#B8BB26"
-            android:textSize="11sp"
-            android:textStyle="bold"
-            android:layout_marginEnd="6dp" />
-
-        <!-- Quick Note Action Button -->
-        <TextView
-            android:id="@+id/btn_widget_quick_note"
-            android:layout_width="wrap_content"
-            android:layout_height="28dp"
-            android:background="@drawable/bg_widget_action_btn"
-            android:gravity="center"
+            android:contentDescription="@string/widget_voice_desc"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
             android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="+ Note"
-            android:textColor="#1D2021"
-            android:textSize="11sp"
-            android:textStyle="bold" />
+            android:paddingEnd="10dp">
+
+            <ImageView
+                android:id="@+id/iv_widget_voice_icon"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_mic" />
+
+            <TextView
+                android:id="@+id/tv_widget_voice_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:text="@string/widget_voice"
+                android:textColor="@color/widget_accent_primary"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- Tap to Type Bar (Opens QuickCaptureActivity over home screen) -->
     <LinearLayout
         android:id="@+id/widget_tap_to_type_bar"
         android:layout_width="match_parent"
-        android:layout_height="34dp"
+        android:layout_height="40dp"
         android:layout_marginTop="8dp"
-        android:background="@drawable/bg_input_field"
+        android:background="@drawable/bg_widget_input_bar"
+        android:contentDescription="@string/widget_type_desc"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="10dp"
         android:paddingEnd="8dp">
 
         <ImageView
+            android:id="@+id/iv_widget_type_icon"
             android:layout_width="16dp"
             android:layout_height="16dp"
-            android:src="@drawable/ic_note_add"
-            android:contentDescription="Type note" />
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_note_add" />
 
         <TextView
+            android:id="@+id/tv_widget_tap_placeholder"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
+            android:layout_marginEnd="6dp"
             android:layout_weight="1"
-            android:text="Tap to type quick note..."
-            android:textColor="#A89984"
-            android:textSize="11.5sp" />
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/widget_tap_to_type"
+            android:textColor="@color/widget_fg_muted"
+            android:textSize="12sp" />
 
-        <TextView
+        <LinearLayout
+            android:id="@+id/widget_type_cta_pill"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_height="26dp"
             android:background="@drawable/bg_btn_save"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
             android:paddingStart="8dp"
-            android:paddingEnd="8dp"
-            android:paddingTop="2dp"
-            android:paddingBottom="2dp"
-            android:text="✍️ Type"
-            android:textColor="#1D2021"
-            android:textSize="10sp"
-            android:textStyle="bold" />
+            android:paddingEnd="9dp">
+
+            <ImageView
+                android:id="@+id/iv_widget_type_cta_icon"
+                android:layout_width="12dp"
+                android:layout_height="12dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_edit_note" />
+
+            <TextView
+                android:id="@+id/tv_widget_type_cta_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:text="@string/widget_type_cta"
+                android:textColor="@color/widget_on_accent"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- Recent Scratchpad Card -->
@@ -129,15 +168,20 @@
         android:layout_marginTop="7dp"
         android:orientation="vertical"
         android:background="@drawable/bg_widget_button"
-        android:padding="8dp">
+        android:contentDescription="@string/widget_recent_card_desc"
+        android:gravity="center_vertical"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="7dp"
+        android:paddingBottom="7dp">
 
         <TextView
             android:id="@+id/tv_widget_recent_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Tap + Note to capture your thoughts"
-            android:textColor="#EBDBB2"
-            android:textSize="11.5sp"
+            android:text="@string/widget_recent_default_title"
+            android:textColor="@color/widget_fg"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end" />
@@ -147,9 +191,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="On-device Markdown IDE with local Gemma AI"
-            android:textColor="#A89984"
-            android:textSize="10sp"
+            android:text="@string/widget_recent_default_snippet"
+            android:textColor="@color/widget_fg_muted"
+            android:textSize="11sp"
             android:maxLines="2"
             android:ellipsize="end" />
     </LinearLayout>

@@ -8,6 +8,9 @@ import 'package:quill_papyrus_ai/services/database_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/saf_storage_service.dart';
 import 'package:path/path.dart' as p;
+import 'package:quill_papyrus_ai/services/skill_service.dart';
+import 'package:quill_papyrus_ai/services/widget_service.dart';
+import 'package:quill_papyrus_ai/providers/skill_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 
 /// Available modes for the editor view
@@ -97,6 +100,15 @@ final editorProvider = StateNotifierProvider<EditorNotifier, EditorState>((ref) 
     ref.read(safStorageServiceProvider),
     onFileSaved: (uri, content) {
       ref.read(workspaceProvider.notifier).updateFileMetadata(uri, content);
+      final fileName = p.basename(uri);
+      ref.read(widgetServiceProvider).updateWidgetData(
+            title: fileName,
+            snippet: WidgetService.extractCleanSnippet(content),
+            filePath: uri,
+          );
+      if (SkillService.isSkillFilePath(uri)) {
+        ref.read(skillProvider.notifier).refreshSkills();
+      }
     },
   );
 });
@@ -134,7 +146,7 @@ class EditorNotifier extends StateNotifier<EditorState> {
     final index = state.tabs.indexWhere((t) => t.uri == uri);
     if (index == -1) return;
     final tab = state.tabs[index];
-    if (tab.isPdf || tab.content == tab.savedContent) {
+    if (tab.isBinaryViewer || tab.content == tab.savedContent) {
       await DatabaseService.instance.deleteDraft(uri);
       return;
     }
@@ -169,7 +181,7 @@ class EditorNotifier extends StateNotifier<EditorState> {
 
     for (int i = 0; i < newTabs.length; i++) {
       final tab = newTabs[i];
-      if (!tab.isPdf && tab.content != tab.savedContent) {
+      if (!tab.isBinaryViewer && tab.content != tab.savedContent) {
         try {
           await _storage.writeFile(tab.uri, tab.content);
           await DatabaseService.instance.deleteDraft(tab.uri);
@@ -193,15 +205,18 @@ class EditorNotifier extends StateNotifier<EditorState> {
       return;
     }
 
-    final isPdf = fileName.toLowerCase().endsWith('.pdf');
+    final lowerName = fileName.toLowerCase();
+    final isBinary = lowerName.endsWith('.pdf') ||
+        lowerName.endsWith('.zip') ||
+        lowerName.endsWith('.textpack');
 
     try {
-      final diskContent = isPdf ? uri : await _storage.readFile(uri);
+      final diskContent = isBinary ? uri : await _storage.readFile(uri);
       String initialContent = diskContent;
       String savedContent = diskContent;
       int cursor = 0;
 
-      if (!isPdf) {
+      if (!isBinary) {
         final draft = await DatabaseService.instance.getDraft(uri);
         if (draft != null) {
           final draftContent = draft['content'] as String?;
@@ -232,8 +247,8 @@ class EditorNotifier extends StateNotifier<EditorState> {
       final fallbackTab = EditorTab(
         uri: uri,
         fileName: fileName,
-        content: isPdf ? uri : '',
-        savedContent: isPdf ? uri : '',
+        content: isBinary ? uri : '',
+        savedContent: isBinary ? uri : '',
       );
       state = state.copyWith(
         tabs: [...state.tabs, fallbackTab],
@@ -246,7 +261,7 @@ class EditorNotifier extends StateNotifier<EditorState> {
   Future<void> reloadFile(String uri) async {
     final index = state.tabs.indexWhere((tab) => tab.uri == uri);
     if (index == -1) return;
-    if (state.tabs[index].isPdf) return;
+    if (state.tabs[index].isBinaryViewer) return;
     try {
       final content = await _storage.readFile(uri);
       final updatedTab = state.tabs[index].copyWith(
@@ -295,7 +310,7 @@ class EditorNotifier extends StateNotifier<EditorState> {
     final newTabs = List<EditorTab>.from(state.tabs);
     for (int i = 0; i < newTabs.length; i++) {
       final tab = newTabs[i];
-      if (tab.isPdf) continue;
+      if (tab.isBinaryViewer) continue;
       try {
         final diskContent = await _storage.readFile(tab.uri);
         if (diskContent != tab.savedContent) {
@@ -629,7 +644,7 @@ class EditorNotifier extends StateNotifier<EditorState> {
 
     for (int i = 0; i < newTabs.length; i++) {
       final tab = newTabs[i];
-      if (!tab.isPdf && tab.content != tab.savedContent) {
+      if (!tab.isBinaryViewer && tab.content != tab.savedContent) {
         try {
           _hotExitTimers[tab.uri]?.cancel();
           _hotExitTimers.remove(tab.uri);

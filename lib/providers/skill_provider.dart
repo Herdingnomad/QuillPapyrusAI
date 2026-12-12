@@ -90,4 +90,48 @@ class SkillNotifier extends StateNotifier<SkillState> {
     await refreshSkills();
     return count;
   }
+
+  /// Creates a new custom skill in `<workspaceRoot>/.skills/<slug>/SKILL.md` and refreshes.
+  /// Returns the created file path, or null if no workspace is open.
+  Future<String?> createSkill({
+    required String name,
+    String? slug,
+    String? description,
+    String? instructions,
+  }) async {
+    if (workspaceRoot == null || workspaceRoot!.isEmpty) return null;
+    final file = await _service.createSkill(
+      workspaceRoot: workspaceRoot!,
+      name: name,
+      slug: slug,
+      description: description,
+      instructions: instructions,
+    );
+    await refreshSkills();
+    return file.path;
+  }
+
+  /// Ensures [skill] has an editable `SKILL.md` file in `<workspaceRoot>/.skills/` and refreshes.
+  Future<String?> ensureEditableSkillFile(AiSkill skill) async {
+    if (workspaceRoot == null || workspaceRoot!.isEmpty) return null;
+    final file = await _service.ensureEditableSkillFile(
+      workspaceRoot: workspaceRoot!,
+      skill: skill,
+    );
+    await refreshSkills();
+    return file.path;
+  }
+
+  /// Deletes a custom workspace skill from disk and refreshes.
+  Future<bool> deleteSkill(AiSkill skill) async {
+    final deleted = await _service.deleteWorkspaceSkill(skill);
+    if (deleted) {
+      if (state.activeSkillIds.contains(skill.id)) {
+        final next = Set<String>.from(state.activeSkillIds)..remove(skill.id);
+        state = state.copyWith(activeSkillIds: next);
+      }
+      await refreshSkills();
+    }
+    return deleted;
+  }
 }

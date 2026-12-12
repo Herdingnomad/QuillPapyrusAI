@@ -210,10 +210,10 @@ Enjoy writing with Quill & Papyrus!
       final entities = await directory.list(followLinks: false).toList();
 
       for (var entity in entities) {
-        // Skip hidden files/directories (starting with dot) or dedicated models folder
+        // Skip hidden files/directories (except .skills) and dedicated models folder
         final name = p.basename(entity.path);
         final lower = name.toLowerCase();
-        if (name.startsWith('.') ||
+        if ((name.startsWith('.') && lower != '.skills') ||
             lower == 'models' ||
             lower.endsWith('.gguf') ||
             lower.endsWith('.litertlm') ||

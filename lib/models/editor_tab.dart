@@ -23,7 +23,12 @@ class EditorTab with Equatable {
 
   String get id => uri;
   bool get isPdf => fileName.toLowerCase().endsWith('.pdf');
-  bool get isDirty => !isPdf && content != savedContent;
+  bool get isArchive {
+    final lower = fileName.toLowerCase();
+    return lower.endsWith('.zip') || lower.endsWith('.textpack');
+  }
+  bool get isBinaryViewer => isPdf || isArchive;
+  bool get isDirty => !isBinaryViewer && content != savedContent;
   bool get canUndo => undoStack.isNotEmpty;
   bool get canRedo => redoStack.isNotEmpty;
 

@@ -145,8 +145,13 @@ class MainActivity : FlutterActivity() {
     private fun handleIntent(intent: Intent?) {
         val dataUri = intent?.dataString
         if (!dataUri.isNullOrEmpty()) {
-            pendingActionUri = dataUri
-            widgetChannel?.invokeMethod("onActionReceived", dataUri)
+            val channel = widgetChannel
+            if (channel != null) {
+                pendingActionUri = null
+                channel.invokeMethod("onActionReceived", dataUri)
+            } else {
+                pendingActionUri = dataUri
+            }
         }
     }
 
@@ -195,12 +200,42 @@ class MainActivity : FlutterActivity() {
                 "updateWidgetData" -> {
                     val title = call.argument<String>("title") ?: ""
                     val snippet = call.argument<String>("snippet") ?: ""
+                    val filePath = call.argument<String>("filePath")
                     val prefs = getSharedPreferences(QuickNoteAppWidget.PREFS_NAME, Context.MODE_PRIVATE)
-                    prefs.edit()
+                    val editor = prefs.edit()
                         .putString(QuickNoteAppWidget.KEY_RECENT_TITLE, title)
                         .putString(QuickNoteAppWidget.KEY_RECENT_SNIPPET, snippet)
-                        .apply()
+                    if (filePath != null) {
+                        editor.putString(QuickNoteAppWidget.KEY_RECENT_FILE_PATH, filePath)
+                    }
+                    editor.apply()
                     QuickNoteAppWidget.updateAllWidgets(applicationContext)
+                    result.success(true)
+                }
+                "updateWidgetTheme" -> {
+                    val bg = call.argument<Number>("bg")?.toInt()
+                    val surface = call.argument<Number>("surface")?.toInt()
+                    val fg = call.argument<Number>("fg")?.toInt()
+                    val fgMuted = call.argument<Number>("fgMuted")?.toInt()
+                    val accent = call.argument<Number>("accent")?.toInt()
+                    val accentSecondary = call.argument<Number>("accentSecondary")?.toInt()
+                    val onAccent = call.argument<Number>("onAccent")?.toInt()
+                    if (bg != null && surface != null && fg != null && fgMuted != null &&
+                        accent != null && accentSecondary != null && onAccent != null
+                    ) {
+                        val prefs = getSharedPreferences(QuickNoteAppWidget.PREFS_NAME, Context.MODE_PRIVATE)
+                        prefs.edit()
+                            .putBoolean(QuickNoteAppWidget.KEY_THEME_ENABLED, true)
+                            .putInt(QuickNoteAppWidget.KEY_THEME_BG, bg)
+                            .putInt(QuickNoteAppWidget.KEY_THEME_SURFACE, surface)
+                            .putInt(QuickNoteAppWidget.KEY_THEME_FG, fg)
+                            .putInt(QuickNoteAppWidget.KEY_THEME_FG_MUTED, fgMuted)
+                            .putInt(QuickNoteAppWidget.KEY_THEME_ACCENT, accent)
+                            .putInt(QuickNoteAppWidget.KEY_THEME_ACCENT_SECONDARY, accentSecondary)
+                            .putInt(QuickNoteAppWidget.KEY_THEME_ON_ACCENT, onAccent)
+                            .apply()
+                        QuickNoteAppWidget.updateAllWidgets(applicationContext)
+                    }
                     result.success(true)
                 }
                 "updateWorkspaceRoot" -> {

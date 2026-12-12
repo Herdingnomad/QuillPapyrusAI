@@ -33,8 +33,9 @@ Most modern "AI writing" apps are thin wrappers around cloud APIs: they require 
 ## 🚀 Key Features
 
 * **⚡ On-Device AI Engine (`lib/services/ai_service.dart`):**
-  * **Android LiteRT-LM:** Hardware-accelerated `.litertlm` / `.task` inference via `flutter_litert_lm` and `LiteRtLmBridge.kt`, configurable **4K–16K context windows**, multimodal image/audio chat attachments, custom **AI Skills**, and local **Workspace Tool Execution** (`lib/services/workspace_tool_executor.dart`).
+  * **Android LiteRT-LM:** Hardware-accelerated `.litertlm` / `.task` inference via `flutter_litert_lm` and `LiteRtLmBridge.kt`, configurable **4K–16K context windows**, multimodal image/audio/PDF chat attachments, in-app **AI Skills** (`.skills/` visible in the File Tree with create/edit/delete/reload in the Skills sheet and auto-refresh on save), and local **Workspace Tool Execution** (`lib/services/workspace_tool_executor.dart`).
   * **Windows Local GGUF:** Automatically connects to a managed local `llama-server.exe` or a running LM Studio server on port `1234`.
+  * **Offline PDF Reading (`lib/services/pdf_service.dart`):** Extracts digital text from PDFs (including `ToUnicode` CMap hex-encoded fonts) for active PDF tabs, PDF chat attachments, and AI `list_files`/`read_file` workspace tools—with automatic page rasterization fallback for scanned/image-only PDFs.
   * Includes a deterministic offline chat fallback when no local model is loaded.
 * **🧠 Heading-Aware Local RAG (`lib/services/rag_service.dart`):** Automatically chunks workspace Markdown files by `# Headings`, extracts YAML frontmatter metadata, and indexes them in an on-device SQLite database (`sqflite` / `sqflite_common_ffi`) for context-aware Q&A and drafting.
 * **🗂️ Interactive Board / Corkboard (`lib/widgets/corkboard/corkboard_view.dart`, `lib/services/corkboard_service.dart`):**
@@ -53,7 +54,13 @@ Most modern "AI writing" apps are thin wrappers around cloud APIs: they require 
   * **Scene Snapshots (`lib/providers/snapshot_provider.dart`):** Save, compare, and rollback named versions of scenes without VCS overhead.
   * **Manuscript Compiler & PDF Engine (`lib/services/compiler_service.dart`, `pdf_service.dart`):** Combine folders or selected chapters into unified manuscripts with custom frontmatter stripping, chapter separators, title pages, and export or print directly via `pdf` and `printing`.
 * **🎨 Atelier Themes & Bespoke Typography (`lib/theme/`):** Full dynamic theming (Atelier Sepia, Dark Obsidian, Parchment, Classic Ink) with 6 bundled variable and literary font families: Newsreader, Plus Jakarta Sans, JetBrains Mono, Courier Prime, Arimo, and Roboto.
-* **🎙️ Multimodal Journal, Audio & Sketch Ingestion (`lib/services/ingest_service.dart`, `scripts/ingest.py`):**
+* **📦 TextBundle v2 (`.textbundle`), `.textpack`, & `.zip` Archive Studio (`lib/services/textbundle_service.dart`, `lib/widgets/editor/archive_viewer_widget.dart`):**
+  * **First-Class `.textbundle` Support:** Create new `.textbundle` packages (`info.json`, `text.markdown`, `assets/`) or convert existing `.md` notes into `.textbundle` with automatic local asset copying and link rewriting. Bundles appear as single clickable documents in the File Tree and are indexed for RAG and AI tools.
+  * **One-Tap Media & File Insertion:** Insert images (`Insert Image...`) or any file (`Insert File / Attachment...`) directly from the editor toolbar into `<note>.textbundle/assets/` (or `Assets/` for plain `.md`), with interactive in-app preview links for bundled PDFs, images, audio, and archives.
+  * **Smart `.textpack` & `.zip` Export:** Export any `.textbundle` as a `.textpack` or `.zip` using **ZIP STORE** (no recompression) for already-compressed media/archives (JPG, PNG, M4A, MP4, PDF, etc.) and **DEFLATE** for text and Markdown.
+  * **In-App Archive Viewer:** Open `.zip` and `.textpack` files directly inside the app to browse entries, preview Markdown/text/JSON/images in memory, import `.textpack` bundles, or extract safely to your workspace (with Zip Slip protection).
+* **🎙️ Universal File Import, Audio & Sketch Ingestion (`lib/services/ingest_service.dart`, `scripts/ingest.py`):**
+  * Import **any file format** via the Import dialog or `/Inbox-Dropzone`: `.textpack` & `.zip` archives, Markdown/plain text/Fountain/Org/RST, offline **HTML → Markdown** and **RTF → plain text** conversion, audio clips, PDFs, images, and generic attachments wrapped cleanly into `.textbundle` notes.
   * Record voice memos directly into your notes via on-device audio recording and playback.
   * Ingest scans and photos using the document scanner and Windows camera dialogs.
   * Run the companion [`scripts/ingest.py`](scripts/ingest.py) pipeline with **Gemma 4 E2B** to detect and crop hand-drawn artwork bounding boxes (`[ymin, xmin, ymax, xmax]`) from Kindle Scribe or paper journal pages while transcribing handwritten notes into Markdown.
@@ -118,8 +125,8 @@ graph TD
 | **Persistence & Indexing** | `sqflite` (`^2.4.6`) / `sqflite_common_ffi` (`^2.4.7`) | Local heading index, hot-exit drafts, metadata tags, chats, and RAG store |
 | **Markdown & Formatting** | `flutter_markdown_plus` (`^1.0.12`), `markdown` (`^7.3.0`), `highlight`, `yaml` | Markdown parsing, live split preview, code highlighting, and YAML frontmatter |
 | **Publishing & Documents** | `pdf` (`^3.13.1`), `printing` (`^5.15.1`) | Manuscript compiling, PDF rendering, and direct printing |
-| **Media & Audio** | `record` (`^7.2.0`), `audioplayers` (`^6.8.1`), `image` (`^4.13.1`) | Voice note recording, audio playback, and document image pre-processing |
-| **Testing** | `flutter_test`, `flutter_lints` (`^6.0.0`) | 27 unit, widget, and service integration test suites in `test/` |
+| **Media, Audio & Archives** | `record` (`^7.2.0`), `audioplayers` (`^6.8.1`), `image` (`^4.13.1`), `archive` (`^4.5.2`) | Voice recording, playback, image pre-processing, and `.textbundle`/`.textpack`/`.zip` archiving |
+| **Testing** | `flutter_test`, `flutter_lints` (`^6.0.0`) | 30 unit, widget, and service integration test suites in `test/` |
 
 ---
 
@@ -197,16 +204,19 @@ build/app/outputs/flutter-apk/app-release.apk
 
 ## 🧪 Testing & Quality Checks
 
-Run the 27 automated test suites with Flutter:
+Run the 30 automated test suites with Flutter:
 
 ```bash
 # Static analysis and linting
 flutter analyze
 
-# Run all 27 unit, widget, and service test suites
+# Run all 30 unit, widget, and service test suites
 flutter test --no-pub
 
 # Run specific targeted service tests
+flutter test test/textbundle_archive_test.dart
+flutter test test/pdf_ai_reading_test.dart
+flutter test test/skills_multimodal_context_test.dart
 flutter test test/corkboard_service_test.dart
 flutter test test/compiler_and_pdf_test.dart
 flutter test test/rag_service_test.dart
@@ -234,12 +244,12 @@ flutter test test/workspace_tool_executor_test.dart
 │   ├── main.dart               # Entrypoint, window setup, and database initialization
 │   ├── models/                 # 17 domain entities (FileNode, EditorTab, ManuscriptMetadata, etc.)
 │   ├── providers/              # 13 Riverpod state providers and controllers
-│   ├── services/               # 30 core services (LiteRT-LM/AI, RAG, Corkboard, SAF, PDF, Diff, Tools)
+│   ├── services/               # 31 core services (LiteRT-LM/AI, RAG, TextBundle, Corkboard, SAF, PDF, Diff, Tools)
 │   ├── theme/                  # Atelier color schemes and typography definitions
-│   └── widgets/                # UI components (AI panel, corkboard, dialogs, editor, preview, sidecar)
+│   └── widgets/                # UI components (AI panel, corkboard, dialogs, editor, archive viewer, preview, sidecar)
 ├── scripts/
 │   └── ingest.py               # Python Gemma 4 E2B journal artwork cropper & handwriting OCR worker
-├── test/                       # 27 unit, widget, and service integration test suites
+├── test/                       # 30 unit, widget, and service integration test suites
 ├── windows/                    # Windows Desktop C++ runner and CMake configuration
 ├── design.md                   # System architecture and technical design specification
 ├── plan.md                     # Implementation roadmap and milestone tracking

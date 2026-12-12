@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
@@ -7,6 +8,7 @@ import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/theme/app_motion.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
@@ -495,7 +497,10 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
             _wrapSelection('[', '](url)');
             break;
           case 'image':
-            _wrapSelection('![alt](', ')');
+            _pickAndInsertAttachment(context, imagesOnly: true);
+            break;
+          case 'attachment':
+            _pickAndInsertAttachment(context, imagesOnly: false);
             break;
           case 'voice':
             VoiceRecorderSheet.show(context);
@@ -534,7 +539,17 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
             children: [
               Icon(Icons.image, size: 16, color: GruvboxColors.blue),
               const SizedBox(width: 8),
-              Expanded(child: Text('Image (![alt](url))', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
+              Expanded(child: Text('Insert Image...', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'attachment',
+          child: Row(
+            children: [
+              Icon(Icons.attach_file, size: 16, color: GruvboxColors.purple),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Insert File / Attachment...', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
             ],
           ),
         ),
@@ -1238,6 +1253,59 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
 
   void _insertTable() {
     _insertText('\n| Column 1 | Column 2 |\n|---|---|\n| Item 1 | Item 2 |\n');
+  }
+
+  Future<void> _pickAndInsertAttachment(
+    BuildContext context, {
+    required bool imagesOnly,
+  }) async {
+    final activeTab = ref.read(editorProvider).activeTab;
+    if (activeTab == null || activeTab.isBinaryViewer) {
+      _wrapSelection(imagesOnly ? '![alt](' : '[file](', ')');
+      return;
+    }
+
+    try {
+      final result = await FilePickerPlatform.instance.pickFiles(
+        dialogTitle: imagesOnly ? 'Select Image to Insert' : 'Select File or Media to Attach',
+        type: imagesOnly ? FileType.custom : FileType.any,
+        allowedExtensions: imagesOnly ? ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'] : null,
+      );
+      if (result.isEmpty || result.first.path == null) return;
+
+      final workspaceRoot = ref.read(workspaceProvider).rootUri;
+      final imported = await TextBundleService.importAttachmentForDocument(
+        sourceFilePath: result.first.path!,
+        docUri: activeTab.uri,
+        workspaceRoot: workspaceRoot,
+      );
+
+      _insertText('\n${imported.markdownEmbed}\n');
+      ref.read(editorProvider.notifier).updateContent(widget.controller.text);
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            duration: const Duration(seconds: 2),
+            content: Text(
+              'Attached ${imported.relativePath}',
+              style: TextStyle(color: GruvboxColors.green),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            content: Text('Failed to attach file: $e', style: TextStyle(color: GruvboxColors.red)),
+          ),
+        );
+      }
+    }
   }
 
   void _insertText(String insert) {

@@ -9,6 +9,7 @@ import 'package:quill_papyrus_ai/providers/tag_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/asset_resolver_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
@@ -88,6 +89,47 @@ class MarkdownPreview extends ConsumerWidget {
                 data: content.isEmpty ? '*Empty document*' : content,
                 padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 20.0),
                 selectable: false,
+                onTapLink: (text, href, title) async {
+                  if (href == null || href.trim().isEmpty) return;
+                  final trimmed = href.trim();
+                  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+                    return; // Air-gapped app: do not auto-launch external URLs silently
+                  }
+                  final resolved = AssetResolverService.resolvePath(
+                    rawPath: Uri.decodeFull(trimmed),
+                    currentDocUri: activeTab.uri,
+                    workspaceRoot: workspaceState.rootUri,
+                    workspaceTree: workspaceState.fileTree,
+                  );
+                  if (resolved == null) return;
+                  if (TextBundleService.isTextBundlePath(resolved) && Directory(resolved).existsSync()) {
+                    final mdFile = await TextBundleService.findMarkdownFile(resolved);
+                    if (mdFile != null) {
+                      await ref.read(editorProvider.notifier).openFile(mdFile.path, p.basename(resolved));
+                    }
+                    return;
+                  }
+                  if (File(resolved).existsSync()) {
+                    final lower = resolved.toLowerCase();
+                    if (AssetResolverService.isImage(resolved)) {
+                      if (context.mounted) {
+                        MediaLightboxDialog.show(
+                          context,
+                          imagePath: resolved,
+                          title: text.isNotEmpty ? text : p.basename(resolved),
+                        );
+                      }
+                    } else if (lower.endsWith('.pdf') ||
+                        lower.endsWith('.zip') ||
+                        lower.endsWith('.textpack') ||
+                        lower.endsWith('.md') ||
+                        lower.endsWith('.markdown') ||
+                        lower.endsWith('.txt') ||
+                        lower.endsWith('.json')) {
+                      await ref.read(editorProvider.notifier).openFile(resolved, p.basename(resolved));
+                    }
+                  }
+                },
                 inlineSyntaxes: [
                   MediaWikilinkSyntax(),
                   WikilinkSyntax(),

@@ -65,9 +65,14 @@ class FileNode with Equatable {
     return null;
   }
 
+  bool get isTextBundle => isDirectory && name.toLowerCase().endsWith('.textbundle');
+  bool get isTextPack => !isDirectory && name.toLowerCase().endsWith('.textpack');
+  bool get isZip => !isDirectory && name.toLowerCase().endsWith('.zip');
+  bool get isArchive => isTextPack || isZip;
+
   List<FileNode> get sortedChildren {
-    final dirs = children.where((c) => c.isDirectory).toList();
-    final files = children.where((c) => !c.isDirectory).toList();
+    final dirs = children.where((c) => c.isDirectory && !c.isTextBundle).toList();
+    final files = children.where((c) => !c.isDirectory || c.isTextBundle).toList();
 
     dirs.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     files.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));

@@ -21,6 +21,7 @@ import 'package:quill_papyrus_ai/services/ai_service.dart';
 import 'package:quill_papyrus_ai/services/audio_recording_service.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
+import 'package:quill_papyrus_ai/services/pdf_service.dart';
 import 'package:quill_papyrus_ai/services/skill_service.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
@@ -67,6 +68,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   final FocusNode _inputFocusNode = FocusNode();
   final FocusNode _sendFocusNode = FocusNode();
   final List<String> _attachedImagePaths = [];
+  final List<String> _attachedPdfPaths = [];
   String? _attachedAudioPath;
   Duration? _attachedAudioDuration;
   String? _lastContextSignature;
@@ -644,14 +646,16 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                     );
                   },
                 ),
-                // Attach Image Button
+                // Attach Image or PDF Button
                 IconButton(
                   icon: Icon(
                     Icons.image_outlined,
-                    color: _attachedImagePaths.isNotEmpty ? GruvboxColors.aqua : GruvboxColors.fgMuted,
+                    color: (_attachedImagePaths.isNotEmpty || _attachedPdfPaths.isNotEmpty)
+                        ? GruvboxColors.aqua
+                        : GruvboxColors.fgMuted,
                     size: 19,
                   ),
-                  tooltip: 'Attach image for vision analysis / OCR',
+                  tooltip: 'Attach image or PDF for AI analysis',
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
@@ -692,9 +696,11 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                     decoration: InputDecoration(
                       hintText: _attachedAudioPath != null
                           ? 'Add instruction or tap Send to transcribe...'
-                          : (_attachedImagePaths.isNotEmpty
-                              ? 'Ask about attached image or tap Send...'
-                              : 'Ask AI or type /skill...'),
+                          : (_attachedPdfPaths.isNotEmpty
+                              ? 'Ask about attached PDF or tap Send...'
+                              : (_attachedImagePaths.isNotEmpty
+                                  ? 'Ask about attached image or tap Send...'
+                                  : 'Ask AI or type /skill...')),
                       hintStyle: TextStyle(color: GruvboxColors.gray, fontSize: 12),
                       filled: true,
                       fillColor: GruvboxColors.bgHard,
@@ -954,15 +960,17 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   void _handleSend(dynamic activeTab) async {
     final rawText = _inputController.text.trim();
     final imagePaths = List<String>.from(_attachedImagePaths);
+    final pdfPaths = List<String>.from(_attachedPdfPaths);
     final audioPath = _attachedAudioPath;
     final audioDuration = _attachedAudioDuration;
 
-    if (rawText.isEmpty && imagePaths.isEmpty && audioPath == null) return;
+    if (rawText.isEmpty && imagePaths.isEmpty && pdfPaths.isEmpty && audioPath == null) return;
 
     _inputController.clear();
-    if (imagePaths.isNotEmpty || audioPath != null) {
+    if (imagePaths.isNotEmpty || pdfPaths.isNotEmpty || audioPath != null) {
       setState(() {
         _attachedImagePaths.clear();
+        _attachedPdfPaths.clear();
         _attachedAudioPath = null;
         _attachedAudioDuration = null;
       });
@@ -976,12 +984,18 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       effectiveSkills.add(parsed.skill!);
     }
     final skillsSystemPrompt = SkillService.buildSkillsSystemBlock(effectiveSkills);
-    final promptText = parsed.cleanedPrompt;
+    var promptText = parsed.cleanedPrompt;
+    if (promptText.isEmpty && pdfPaths.isNotEmpty) {
+      promptText = 'Summarize and explain the attached PDF document.';
+    }
 
     // Build clean display message for chat history bubble (including attachment & skill tags)
     final displayParts = <String>[];
     if (parsed.skill != null) {
       displayParts.add('`/${parsed.skill!.id}`');
+    }
+    for (final pdf in pdfPaths) {
+      displayParts.add('📄 `${p.basename(pdf)}`');
     }
     for (final img in imagePaths) {
       displayParts.add('🖼️ `${p.basename(img)}`');
@@ -1053,7 +1067,6 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       // On Android with workspace tools enabled, OR when 1-Document Focus is active,
       // keep prompt focused on the active tab so the full document is ingested without
       // splitting its character budget across sibling folder files.
-      docContent = activeTab?.content;
       docUri = activeTab?.uri;
 
       final bool isSingleDocFocus = aiState.singleDocumentFocus && activeTab != null;
@@ -1064,7 +1077,30 @@ class _AiPanelState extends ConsumerState<AiPanel> {
               ? 14000
               : (aiState.config.contextSize >= 4096 ? 6500 : 3000));
 
+      if (activeTab != null && activeTab.isPdf == true) {
+        final pdfRes = await PdfService.instance.preparePdfForAi(
+          activeTab.uri,
+          maxChars: maxChars,
+          maxVisionPages: 2,
+        );
+        if (pdfRes.usedVisionFallback && pdfRes.fallbackImagePaths.isNotEmpty) {
+          imagePaths.addAll(pdfRes.fallbackImagePaths);
+          docContent = '--- Active PDF: ${activeTab.fileName} ---\n'
+              '[Scanned/image-based PDF: ${pdfRes.fallbackImagePaths.length} page(s) attached as images for visual reading.]'
+              '${pdfRes.text.isNotEmpty ? '\n${pdfRes.text}' : ''}';
+        } else if (pdfRes.text.isNotEmpty) {
+          docContent = '--- Active PDF: ${activeTab.fileName} ---\n${pdfRes.text}';
+        } else {
+          docContent = '--- Active PDF: ${activeTab.fileName} ---\n[Unable to extract text from this PDF.]';
+        }
+      } else if (activeTab != null && activeTab.isArchive == true) {
+        docContent = null;
+      } else {
+        docContent = activeTab?.content;
+      }
+
       if (preloadFolderFiles &&
+          activeTab?.isPdf != true &&
           scopedMarkdownFiles.isNotEmpty &&
           (docContent == null || selectedFolderUri != null)) {
         final storage = ref.read(safStorageServiceProvider);
@@ -1115,12 +1151,49 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       }
     }
 
+    // Extract text (or rasterized page images for scanned PDFs) from any explicitly attached PDFs
+    if (pdfPaths.isNotEmpty) {
+      final attachedBuf = StringBuffer();
+      if (docContent != null && docContent.trim().isNotEmpty) {
+        attachedBuf.writeln(docContent.trim());
+        attachedBuf.writeln();
+      }
+      for (final pdfPath in pdfPaths) {
+        final pdfName = p.basename(pdfPath);
+        final pdfRes = await PdfService.instance.preparePdfForAi(
+          pdfPath,
+          maxChars: 12000,
+          maxVisionPages: 2,
+        );
+        if (pdfRes.usedVisionFallback && pdfRes.fallbackImagePaths.isNotEmpty) {
+          imagePaths.addAll(pdfRes.fallbackImagePaths);
+          attachedBuf.writeln('--- Attached PDF: $pdfName ---');
+          attachedBuf.writeln('[Scanned/image-based PDF: ${pdfRes.fallbackImagePaths.length} page(s) attached as images for visual reading.]');
+          if (pdfRes.text.isNotEmpty) {
+            attachedBuf.writeln(pdfRes.text);
+          }
+          attachedBuf.writeln();
+        } else if (pdfRes.text.isNotEmpty) {
+          attachedBuf.writeln('--- Attached PDF: $pdfName ---');
+          attachedBuf.writeln(pdfRes.text);
+          attachedBuf.writeln();
+        } else {
+          attachedBuf.writeln('--- Attached PDF: $pdfName ---');
+          attachedBuf.writeln('[No selectable text could be extracted from this PDF.]');
+          attachedBuf.writeln();
+        }
+      }
+      docContent = attachedBuf.toString().trim();
+    }
+
+    final effectiveDocContent = (isRag || pdfPaths.isNotEmpty) ? docContent : null;
+
     ref.read(aiProvider.notifier).sendMessage(
       text: promptText,
       displayMessage: displayMessage,
       systemPrompt: skillsSystemPrompt.isNotEmpty ? skillsSystemPrompt : null,
       currentDocUri: isRag ? docUri : null,
-      currentDocContent: isRag ? docContent : null,
+      currentDocContent: effectiveDocContent,
       parentFolder: isRag ? scopedFolderName : null,
       directoryFiles: isRag ? directoryFiles : null,
       imagePaths: imagePaths.isNotEmpty ? imagePaths : null,
@@ -2527,6 +2600,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
 
     if (activeSkills.isEmpty &&
         _attachedImagePaths.isEmpty &&
+        _attachedPdfPaths.isEmpty &&
         _attachedAudioPath == null &&
         !recState.isRecording) {
       return const SizedBox.shrink();
@@ -2564,6 +2638,20 @@ class _AiPanelState extends ConsumerState<AiPanel> {
               ),
               deleteIcon: Icon(Icons.close, size: 12, color: GruvboxColors.accent),
               onDeleted: () => ref.read(skillProvider.notifier).toggleSkill(skill.id),
+            ),
+          for (final pdfPath in _attachedPdfPaths)
+            InputChip(
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              backgroundColor: GruvboxColors.orange.withValues(alpha: 0.14),
+              side: BorderSide(color: GruvboxColors.orange.withValues(alpha: 0.5)),
+              avatar: Icon(Icons.picture_as_pdf_outlined, size: 13, color: GruvboxColors.orange),
+              label: Text(
+                p.basename(pdfPath),
+                style: TextStyle(color: GruvboxColors.orange, fontSize: 10.5),
+              ),
+              deleteIcon: Icon(Icons.close, size: 12, color: GruvboxColors.orange),
+              onDeleted: () => setState(() => _attachedPdfPaths.remove(pdfPath)),
             ),
           for (final imgPath in _attachedImagePaths)
             InputChip(
@@ -2604,14 +2692,19 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   Future<void> _pickImageAttachment(BuildContext context) async {
     try {
       final result = await FilePickerPlatform.instance.pickFiles(
-        dialogTitle: 'Select Image for AI Analysis',
+        dialogTitle: 'Select Image or PDF for AI Analysis',
         type: FileType.custom,
-        allowedExtensions: ['png', 'jpg', 'jpeg', 'webp'],
+        allowedExtensions: ['png', 'jpg', 'jpeg', 'webp', 'pdf'],
       );
       if (result.isNotEmpty && result.first.path != null && mounted) {
         final path = result.first.path!;
+        final isPdf = path.toLowerCase().endsWith('.pdf');
         setState(() {
-          if (!_attachedImagePaths.contains(path)) {
+          if (isPdf) {
+            if (!_attachedPdfPaths.contains(path)) {
+              _attachedPdfPaths.add(path);
+            }
+          } else if (!_attachedImagePaths.contains(path)) {
             _attachedImagePaths.add(path);
           }
         });
@@ -2768,11 +2861,12 @@ class _AiPanelState extends ConsumerState<AiPanel> {
           builder: (context, ref, _) {
             final skillState = ref.watch(skillProvider);
             final workspaceRoot = ref.watch(workspaceProvider).rootUri;
+            final hasWorkspace = workspaceRoot != null && workspaceRoot.isNotEmpty;
 
             return SafeArea(
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(context).size.height * 0.72,
+                  maxHeight: MediaQuery.of(context).size.height * 0.78,
                 ),
                 child: Padding(
                   padding: const EdgeInsets.all(16.0),
@@ -2793,7 +2887,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                                   style: TextStyle(color: GruvboxColors.fg0, fontSize: 15, fontWeight: FontWeight.bold),
                                 ),
                                 Text(
-                                  'Toggle skills on or type /skill-name in chat',
+                                  'Toggle skills on, edit in .skills/, or type /skill-name',
                                   style: TextStyle(color: GruvboxColors.gray, fontSize: 10.5),
                                 ),
                               ],
@@ -2804,6 +2898,11 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                               onPressed: () => ref.read(skillProvider.notifier).clearActiveSkills(),
                               child: Text('Clear', style: TextStyle(color: GruvboxColors.orange, fontSize: 11.5)),
                             ),
+                          IconButton(
+                            tooltip: 'Reload skills from .skills/',
+                            icon: Icon(Icons.refresh_rounded, size: 18, color: GruvboxColors.fgMuted),
+                            onPressed: () => ref.read(skillProvider.notifier).refreshSkills(),
+                          ),
                           IconButton(
                             icon: Icon(Icons.close, size: 18, color: GruvboxColors.fgMuted),
                             onPressed: () => Navigator.pop(sheetCtx),
@@ -2841,7 +2940,10 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
-                                          Row(
+                                          Wrap(
+                                            spacing: 6,
+                                            runSpacing: 2,
+                                            crossAxisAlignment: WrapCrossAlignment.center,
                                             children: [
                                               Text(
                                                 skill.name,
@@ -2851,7 +2953,6 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                                                   fontWeight: FontWeight.bold,
                                                 ),
                                               ),
-                                              const SizedBox(width: 6),
                                               Text(
                                                 '/${skill.id}',
                                                 style: TextStyle(
@@ -2860,7 +2961,6 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                                                   fontFamily: 'JetBrainsMono',
                                                 ),
                                               ),
-                                              const SizedBox(width: 6),
                                               Container(
                                                 padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                                                 decoration: BoxDecoration(
@@ -2882,6 +2982,32 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                                         ],
                                       ),
                                     ),
+                                    if (hasWorkspace)
+                                      IconButton(
+                                        tooltip: skill.isBuiltIn
+                                            ? 'Customize in .skills/${skill.id}/SKILL.md'
+                                            : 'Edit SKILL.md',
+                                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                        padding: const EdgeInsets.all(4),
+                                        icon: Icon(
+                                          Icons.edit_outlined,
+                                          size: 16,
+                                          color: GruvboxColors.fgMuted,
+                                        ),
+                                        onPressed: () => _openSkillInEditor(context, sheetCtx, skill),
+                                      ),
+                                    if (hasWorkspace && !skill.isBuiltIn && skill.filePath != null)
+                                      IconButton(
+                                        tooltip: 'Delete workspace skill',
+                                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                        padding: const EdgeInsets.all(4),
+                                        icon: Icon(
+                                          Icons.delete_outline,
+                                          size: 16,
+                                          color: GruvboxColors.red.withValues(alpha: 0.85),
+                                        ),
+                                        onPressed: () => _confirmDeleteSkill(context, skill),
+                                      ),
                                     Switch(
                                       value: isActive,
                                       activeThumbColor: GruvboxColors.accent,
@@ -2894,28 +3020,49 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                           },
                         ),
                       ),
-                      if (workspaceRoot != null && workspaceRoot.isNotEmpty) ...[
+                      if (hasWorkspace) ...[
                         const SizedBox(height: 10),
-                        OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: GruvboxColors.aqua,
-                            side: BorderSide(color: GruvboxColors.aqua.withValues(alpha: 0.5)),
-                          ),
-                          icon: const Icon(Icons.create_new_folder_outlined, size: 16),
-                          label: const Text('Save Example Skills to .skills/ in Workspace'),
-                          onPressed: () async {
-                            final count = await ref.read(skillProvider.notifier).installExampleSkills();
-                            if (context.mounted) {
-                              _showGruvboxToast(
-                                context,
-                                count > 0
-                                    ? 'Created $count example SKILL.md files in .skills/'
-                                    : 'Example skills already exist in .skills/',
-                                color: GruvboxColors.green,
-                                duration: const Duration(seconds: 3),
-                              );
-                            }
-                          },
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: GruvboxColors.accent,
+                                  foregroundColor: GruvboxColors.bgHard,
+                                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                                ),
+                                icon: const Icon(Icons.add, size: 16),
+                                label: const Text('New Skill', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                                onPressed: () => _showCreateSkillDialog(context, sheetCtx),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: GruvboxColors.aqua,
+                                  side: BorderSide(color: GruvboxColors.aqua.withValues(alpha: 0.5)),
+                                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                                ),
+                                icon: const Icon(Icons.create_new_folder_outlined, size: 16),
+                                label: const Text('Save Examples', style: TextStyle(fontSize: 12.5)),
+                                onPressed: () async {
+                                  final count = await ref.read(skillProvider.notifier).installExampleSkills();
+                                  await ref.read(workspaceProvider.notifier).refreshWorkspace();
+                                  if (context.mounted) {
+                                    _showGruvboxToast(
+                                      context,
+                                      count > 0
+                                          ? 'Created $count example SKILL.md files in .skills/'
+                                          : 'Example skills already exist in .skills/',
+                                      color: GruvboxColors.green,
+                                      duration: const Duration(seconds: 3),
+                                    );
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ],
@@ -2927,5 +3074,236 @@ class _AiPanelState extends ConsumerState<AiPanel> {
         );
       },
     );
+  }
+
+  Future<void> _openSkillInEditor(
+    BuildContext context,
+    BuildContext sheetCtx,
+    AiSkill skill,
+  ) async {
+    final filePath = await ref.read(skillProvider.notifier).ensureEditableSkillFile(skill);
+    if (filePath == null) return;
+    await ref.read(workspaceProvider.notifier).refreshWorkspace();
+    await ref.read(editorProvider.notifier).openFile(filePath, '${skill.id}/SKILL.md');
+    if (sheetCtx.mounted) {
+      Navigator.pop(sheetCtx);
+    }
+    if (context.mounted) {
+      _showGruvboxToast(
+        context,
+        'Opened .skills/${skill.id}/SKILL.md in editor',
+        color: GruvboxColors.aqua,
+        duration: const Duration(seconds: 3),
+      );
+    }
+  }
+
+  Future<void> _confirmDeleteSkill(BuildContext context, AiSkill skill) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: GruvboxColors.bg1,
+        title: Text('Delete /${skill.id}?', style: TextStyle(color: GruvboxColors.fg0, fontSize: 15)),
+        content: Text(
+          'This removes ${p.basename(skill.filePath ?? 'SKILL.md')} from your workspace. Built-in example defaults will reappear if this overrode one.',
+          style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, false),
+            child: Text('Cancel', style: TextStyle(color: GruvboxColors.fgMuted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, true),
+            child: Text('Delete', style: TextStyle(color: GruvboxColors.red, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    final filePath = skill.filePath;
+    final deleted = await ref.read(skillProvider.notifier).deleteSkill(skill);
+    if (deleted) {
+      if (filePath != null) {
+        await ref.read(editorProvider.notifier).closeTab(filePath);
+      }
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (context.mounted) {
+        _showGruvboxToast(
+          context,
+          'Deleted workspace skill /${skill.id}',
+          color: GruvboxColors.orange,
+          duration: const Duration(seconds: 3),
+        );
+      }
+    }
+  }
+
+  Future<void> _showCreateSkillDialog(BuildContext context, BuildContext sheetCtx) async {
+    final nameController = TextEditingController();
+    final slugController = TextEditingController();
+    final descController = TextEditingController();
+    bool slugManuallyEdited = false;
+    String? errorText;
+
+    final createdPath = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final previewSlug = SkillService.normalizeSlug(
+              slugController.text.trim().isNotEmpty
+                  ? slugController.text
+                  : nameController.text,
+            );
+            return AlertDialog(
+              backgroundColor: GruvboxColors.bg1,
+              title: Row(
+                children: [
+                  Icon(Icons.auto_awesome_mosaic_outlined, color: GruvboxColors.accent, size: 18),
+                  const SizedBox(width: 8),
+                  Text('New AI Skill', style: TextStyle(color: GruvboxColors.fg0, fontSize: 15)),
+                ],
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      autofocus: true,
+                      style: TextStyle(color: GruvboxColors.fg0, fontSize: 13),
+                      decoration: InputDecoration(
+                        labelText: 'Skill Name',
+                        hintText: 'e.g. Character Voice',
+                        labelStyle: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12),
+                        hintStyle: TextStyle(color: GruvboxColors.gray, fontSize: 12),
+                        isDense: true,
+                      ),
+                      onChanged: (val) {
+                        setDialogState(() {
+                          errorText = null;
+                          if (!slugManuallyEdited) {
+                            slugController.text = val.trim().isEmpty
+                                ? ''
+                                : SkillService.normalizeSlug(val);
+                          }
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: slugController,
+                      style: TextStyle(
+                        color: GruvboxColors.aqua,
+                        fontSize: 12.5,
+                        fontFamily: 'JetBrainsMono',
+                      ),
+                      decoration: InputDecoration(
+                        labelText: 'Slash Command',
+                        prefixText: '/',
+                        prefixStyle: TextStyle(color: GruvboxColors.aqua, fontFamily: 'JetBrainsMono'),
+                        hintText: 'character-voice',
+                        labelStyle: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12),
+                        hintStyle: TextStyle(color: GruvboxColors.gray, fontSize: 12),
+                        isDense: true,
+                      ),
+                      onChanged: (val) {
+                        slugManuallyEdited = val.trim().isNotEmpty;
+                        setDialogState(() => errorText = null);
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: descController,
+                      maxLines: 2,
+                      style: TextStyle(color: GruvboxColors.fg0, fontSize: 12.5),
+                      decoration: InputDecoration(
+                        labelText: 'Short Description',
+                        hintText: 'When should the AI use this skill?',
+                        labelStyle: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12),
+                        hintStyle: TextStyle(color: GruvboxColors.gray, fontSize: 12),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Saves to .skills/$previewSlug/SKILL.md',
+                      style: TextStyle(
+                        color: GruvboxColors.gray,
+                        fontSize: 10.5,
+                        fontFamily: 'JetBrainsMono',
+                      ),
+                    ),
+                    if (errorText != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        errorText!,
+                        style: TextStyle(color: GruvboxColors.red, fontSize: 11.5),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogCtx),
+                  child: Text('Cancel', style: TextStyle(color: GruvboxColors.fgMuted)),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: GruvboxColors.accent,
+                    foregroundColor: GruvboxColors.bgHard,
+                  ),
+                  onPressed: () async {
+                    final name = nameController.text.trim();
+                    if (name.isEmpty) {
+                      setDialogState(() => errorText = 'Please enter a skill name.');
+                      return;
+                    }
+                    try {
+                      final path = await ref.read(skillProvider.notifier).createSkill(
+                            name: name,
+                            slug: slugController.text.trim(),
+                            description: descController.text.trim(),
+                          );
+                      if (dialogCtx.mounted) {
+                        Navigator.pop(dialogCtx, path);
+                      }
+                    } catch (e) {
+                      setDialogState(() => errorText = e.toString().replaceFirst('Bad state: ', ''));
+                    }
+                  },
+                  child: const Text('Create & Edit'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    nameController.dispose();
+    slugController.dispose();
+    descController.dispose();
+
+    if (createdPath != null && createdPath.isNotEmpty) {
+      final slug = p.basename(p.dirname(createdPath));
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      await ref.read(editorProvider.notifier).openFile(createdPath, '$slug/SKILL.md');
+      if (sheetCtx.mounted) {
+        Navigator.pop(sheetCtx);
+      }
+      if (context.mounted) {
+        _showGruvboxToast(
+          context,
+          'Created .skills/$slug/SKILL.md',
+          color: GruvboxColors.green,
+          duration: const Duration(seconds: 3),
+        );
+      }
+    }
   }
 }

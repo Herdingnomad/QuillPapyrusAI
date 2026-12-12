@@ -58,7 +58,10 @@ ${initialText ?? ''}''';
       // Update Android Widget preview
       await _widgetService.updateWidgetData(
         title: 'Quick Note ($timeStr)',
-        snippet: initialText?.trim().isNotEmpty == true ? initialText!.trim() : 'Draft created at $timeStr',
+        snippet: initialText?.trim().isNotEmpty == true
+            ? WidgetService.extractCleanSnippet(initialText!)
+            : 'Draft created at $timeStr',
+        filePath: filePath,
       );
 
       return filePath;
@@ -150,6 +153,7 @@ tags: [daily, journal]
       await _widgetService.updateWidgetData(
         title: 'Daily Note ($isoDate)',
         snippet: 'Today\'s active daily log',
+        filePath: targetPath,
       );
 
       return targetPath;
@@ -220,6 +224,23 @@ $content
     return '${hour.toString().padLeft(2, '0')}:$minute $ampm';
   }
 
+  /// Opens a specific file path passed from the Android widget or QuickCaptureActivity
+  Future<bool> openFileFromUriPath(String filePath) async {
+    try {
+      final trimmed = filePath.trim();
+      if (trimmed.isEmpty) return false;
+      await _ensureWorkspaceRoot();
+      final file = File(trimmed);
+      if (!await file.exists()) return false;
+
+      await _ref.read(workspaceProvider.notifier).refreshWorkspace();
+      await _ref.read(editorProvider.notifier).openFile(trimmed, p.basename(trimmed));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Dispatches actions received from AppWidget or Android App Shortcuts
   Future<void> handleActionUri(String uriStr) async {
     final uri = Uri.tryParse(uriStr);
@@ -229,13 +250,19 @@ $content
       final host = uri.host.toLowerCase();
       final path = uri.path.toLowerCase();
 
-      if (host == 'quick-note' || path == '/quick-note') {
+      if (host == 'open-file' || path == '/open-file') {
+        final targetPath = uri.queryParameters['path'];
+        if (targetPath != null && targetPath.isNotEmpty) {
+          await openFileFromUriPath(targetPath);
+        }
+      } else if (host == 'quick-note' || path == '/quick-note') {
         await createQuickNote();
       } else if (host == 'daily-note' || path == '/daily-note') {
         await openOrCreateDailyNote();
       } else if (host == 'voice-note' || path == '/voice-note') {
         await openOrCreateDailyNote();
       }
+      // 'open' simply brings the app to the foreground without creating a new note
     }
   }
 }

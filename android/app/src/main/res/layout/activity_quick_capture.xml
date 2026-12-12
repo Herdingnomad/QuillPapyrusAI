@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/quick_capture_root"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_gravity="center"
-    android:layout_margin="20dp"
+    android:layout_margin="18dp"
     android:background="@drawable/bg_quick_capture_dialog"
     android:orientation="vertical"
     android:padding="18dp">
@@ -16,10 +17,11 @@
         android:orientation="horizontal">
 
         <ImageView
+            android:id="@+id/iv_quick_capture_icon"
             android:layout_width="24dp"
             android:layout_height="24dp"
-            android:src="@drawable/ic_note_add"
-            android:contentDescription="Quick Note" />
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_note_add" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -29,29 +31,65 @@
             android:orientation="vertical">
 
             <TextView
+                android:id="@+id/tv_quick_capture_title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Quick Note"
-                android:textColor="#EBDBB2"
+                android:text="@string/quick_capture_title"
+                android:textColor="@color/widget_fg"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/tv_quick_capture_subtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Saves instantly to QuickNotes/"
-                android:textColor="#A89984"
-                android:textSize="11sp" />
+                android:text="@string/quick_capture_subtitle_quick"
+                android:textColor="@color/widget_fg_muted"
+                android:textSize="11.5sp" />
         </LinearLayout>
 
-        <TextView
+        <ImageButton
             android:id="@+id/btn_quick_cancel"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/quick_capture_close_desc"
+            android:padding="10dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_close" />
+    </LinearLayout>
+
+    <!-- Save Target Toggle (Quick Note vs Append to Daily Note) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/btn_target_quick"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_btn_save"
             android:gravity="center"
-            android:text="✕"
-            android:textColor="#A89984"
-            android:textSize="16sp" />
+            android:text="@string/quick_capture_target_quick"
+            android:textColor="@color/widget_on_accent"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btn_target_daily"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_btn_secondary"
+            android:gravity="center"
+            android:text="@string/quick_capture_target_daily"
+            android:textColor="@color/widget_fg_muted"
+            android:textSize="12sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
     <!-- Note Input Field -->
@@ -59,52 +97,52 @@
         android:id="@+id/et_quick_note"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="12dp"
         android:background="@drawable/bg_input_field"
         android:gravity="top|start"
-        android:hint="Type note, ideas, or tasks..."
+        android:hint="@string/quick_capture_hint"
         android:importantForAutofill="no"
         android:inputType="textMultiLine|textCapSentences"
         android:minLines="4"
         android:maxLines="8"
         android:padding="12dp"
         android:scrollbars="vertical"
-        android:textColor="#EBDBB2"
-        android:textColorHint="#7C6F64"
+        android:textColor="@color/widget_fg"
+        android:textColorHint="@color/widget_hint"
         android:textSize="14sp" />
 
     <!-- Action Buttons -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
+        android:layout_marginTop="14dp"
         android:gravity="end|center_vertical"
         android:orientation="horizontal">
 
         <TextView
             android:id="@+id/btn_open_app"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="44dp"
             android:layout_marginEnd="10dp"
             android:background="@drawable/bg_btn_secondary"
             android:gravity="center"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:text="Open in App"
-            android:textColor="#FABD2F"
-            android:textSize="12sp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="@string/quick_capture_open_app"
+            android:textColor="@color/widget_accent_secondary"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/btn_save_note"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="44dp"
             android:background="@drawable/bg_btn_save"
             android:gravity="center"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
-            android:text="Save Note"
-            android:textColor="#1D2021"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="@string/quick_capture_save"
+            android:textColor="@color/widget_on_accent"
             android:textSize="13sp"
             android:textStyle="bold" />
     </LinearLayout>

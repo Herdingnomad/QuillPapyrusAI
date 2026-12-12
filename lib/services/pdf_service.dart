@@ -14,46 +14,33 @@ class PdfService {
   PdfService._();
   static final PdfService instance = PdfService._();
 
-  /// Extracts readable text strings from a PDF document's uncompressed or FlateDecode streams
+  /// Extracts readable text strings from a PDF document's uncompressed or FlateDecode streams,
+  /// including ToUnicode CMap hex-encoded fonts, UTF-16BE strings, and parenthesized text operators.
   String extractTextFromPdf(Uint8List pdfBytes) {
     try {
+      final decodedStreams = _extractAllStreams(pdfBytes);
+      if (decodedStreams.isEmpty) return '';
+
+      // Pass 1: Collect ToUnicode CMap glyph-to-Unicode mappings across all font streams.
+      final cmap = <String, String>{};
+      for (final streamBytes in decodedStreams) {
+        final str = latin1.decode(streamBytes, allowInvalid: true);
+        if (str.contains('beginbfchar') || str.contains('beginbfrange')) {
+          _parseToUnicodeCMap(str, cmap);
+        }
+      }
+
+      // Pass 2: Extract text operators from content streams.
       final buffer = StringBuffer();
-      final length = pdfBytes.length;
-      int offset = 0;
-
-      while (offset < length) {
-        // Find stream token: 'stream\r\n' or 'stream\n'
-        final streamIdx = _indexOfBytes(pdfBytes, [115, 116, 114, 101, 97, 109], offset);
-        if (streamIdx == -1) break;
-
-        // Skip 'stream' and following newline
-        int streamStart = streamIdx + 6;
-        if (streamStart < length && pdfBytes[streamStart] == 13) streamStart++; // \r
-        if (streamStart < length && pdfBytes[streamStart] == 10) streamStart++; // \n
-
-        // Find endstream token: 'endstream'
-        final endIdx = _indexOfBytes(pdfBytes, [101, 110, 100, 115, 116, 114, 101, 97, 109], streamStart);
-        if (endIdx == -1) break;
-
-        final rawStreamBytes = pdfBytes.sublist(streamStart, endIdx);
-
-        // Attempt Flate / zlib decompression first
-        List<int>? decompressed;
-        try {
-          decompressed = zlib.decode(rawStreamBytes);
-        } catch (_) {
-          // If not compressed, use raw stream
-          decompressed = rawStreamBytes;
+      for (final streamBytes in decodedStreams) {
+        final streamStr = latin1.decode(streamBytes, allowInvalid: true);
+        if (streamStr.contains('beginbfchar') || streamStr.contains('beginbfrange')) {
+          continue; // Skip CMap definition streams
         }
-
-        if (decompressed.isNotEmpty) {
-          final streamText = _extractTextTokensFromStream(decompressed);
-          if (streamText.isNotEmpty) {
-            buffer.writeln(streamText);
-          }
+        final streamText = _extractTextTokensFromStream(streamStr, cmap);
+        if (streamText.isNotEmpty) {
+          buffer.writeln(streamText);
         }
-
-        offset = endIdx + 9;
       }
 
       final extracted = buffer.toString().trim();
@@ -64,34 +51,281 @@ class PdfService {
     }
   }
 
-  /// Parses text from PDF graphics stream operators (Tj, TJ, ', ")
-  String _extractTextTokensFromStream(List<int> streamBytes) {
+  /// Extracts text from a PDF file on disk, optionally truncating to [maxChars].
+  Future<String> extractTextFromPdfFile(String filePath, {int maxChars = 16000}) async {
     try {
-      final streamStr = latin1.decode(streamBytes);
-      final textBuffer = StringBuffer();
+      final file = File(filePath);
+      if (!await file.exists()) return '';
+      final bytes = await file.readAsBytes();
+      final text = extractTextFromPdf(bytes);
+      if (maxChars > 0 && text.length > maxChars) {
+        return '${text.substring(0, maxChars)}\n...[truncated to fit context window]';
+      }
+      return text;
+    } catch (e) {
+      debugPrint('PdfService.extractTextFromPdfFile error: $e');
+      return '';
+    }
+  }
 
-      // Match parenthesized text followed by Tj, ', or ": (Text) Tj
-      final singleStringRegex = RegExp(r'\((.*?)\)\s*(?:Tj|\x27|\x22)');
-      for (final match in singleStringRegex.allMatches(streamStr)) {
-        final raw = match.group(1);
-        if (raw != null && raw.isNotEmpty) {
-          textBuffer.write('${_unescapePdfString(raw)} ');
+  /// Prepares a PDF file for AI analysis:
+  /// 1. Extracts selectable digital text.
+  /// 2. If the PDF has no meaningful selectable text (e.g. scanned/image PDF),
+  ///    rasterizes up to [maxVisionPages] pages into temporary JPG files for vision analysis.
+  Future<({String text, List<String> fallbackImagePaths, bool usedVisionFallback})> preparePdfForAi(
+    String filePath, {
+    int maxChars = 14000,
+    int maxVisionPages = 3,
+  }) async {
+    try {
+      final file = File(filePath);
+      if (!await file.exists()) {
+        return (text: '', fallbackImagePaths: const <String>[], usedVisionFallback: false);
+      }
+
+      final pdfBytes = await file.readAsBytes();
+      var text = extractTextFromPdf(pdfBytes);
+
+      final meaningfulChars = text.replaceAll(RegExp(r'\s+'), '').length;
+      if (meaningfulChars >= 40) {
+        if (maxChars > 0 && text.length > maxChars) {
+          text = '${text.substring(0, maxChars)}\n...[truncated to fit context window]';
+        }
+        return (text: text, fallbackImagePaths: const <String>[], usedVisionFallback: false);
+      }
+
+      // Fallback for scanned or image-based PDFs: rasterize pages to temp JPGs for vision model
+      final jpgPages = await rasterizePdfPages(
+        pdfBytes: pdfBytes,
+        maxPages: maxVisionPages,
+        dpi: 150.0,
+      );
+      if (jpgPages.isEmpty) {
+        return (text: text, fallbackImagePaths: const <String>[], usedVisionFallback: false);
+      }
+
+      final tempDir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}quill_pdf_vision');
+      if (!await tempDir.exists()) {
+        await tempDir.create(recursive: true);
+      }
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final savedPaths = <String>[];
+      for (int i = 0; i < jpgPages.length; i++) {
+        final outFile = File('${tempDir.path}${Platform.pathSeparator}pdf_${stamp}_p${i + 1}.jpg');
+        await outFile.writeAsBytes(jpgPages[i]);
+        savedPaths.add(outFile.path);
+      }
+
+      return (text: text, fallbackImagePaths: savedPaths, usedVisionFallback: true);
+    } catch (e) {
+      debugPrint('PdfService.preparePdfForAi error: $e');
+      return (text: '', fallbackImagePaths: const <String>[], usedVisionFallback: false);
+    }
+  }
+
+  List<List<int>> _extractAllStreams(Uint8List pdfBytes) {
+    final streams = <List<int>>[];
+    final length = pdfBytes.length;
+    int offset = 0;
+
+    while (offset < length) {
+      final streamIdx = _indexOfBytes(pdfBytes, [115, 116, 114, 101, 97, 109], offset);
+      if (streamIdx == -1) break;
+
+      // Ensure 'stream' is not part of 'endstream'
+      if (streamIdx >= 3 &&
+          pdfBytes[streamIdx - 3] == 101 &&
+          pdfBytes[streamIdx - 2] == 110 &&
+          pdfBytes[streamIdx - 1] == 100) {
+        offset = streamIdx + 6;
+        continue;
+      }
+
+      int streamStart = streamIdx + 6;
+      if (streamStart < length && pdfBytes[streamStart] == 13) streamStart++; // \r
+      if (streamStart < length && pdfBytes[streamStart] == 10) streamStart++; // \n
+
+      final endIdx = _indexOfBytes(pdfBytes, [101, 110, 100, 115, 116, 114, 101, 97, 109], streamStart);
+      if (endIdx == -1) break;
+
+      int trimmedEnd = endIdx;
+      while (trimmedEnd > streamStart &&
+          (pdfBytes[trimmedEnd - 1] == 10 || pdfBytes[trimmedEnd - 1] == 13)) {
+        trimmedEnd--;
+      }
+
+      final rawStreamBytes = pdfBytes.sublist(streamStart, trimmedEnd);
+      if (rawStreamBytes.isNotEmpty) {
+        List<int>? decompressed;
+        try {
+          decompressed = zlib.decode(rawStreamBytes);
+        } catch (_) {
+          try {
+            decompressed = ZLibDecoder(raw: true).convert(rawStreamBytes);
+          } catch (_) {
+            decompressed = rawStreamBytes;
+          }
+        }
+        if (decompressed.isNotEmpty) {
+          streams.add(decompressed);
         }
       }
 
-      // Match array of strings for TJ operator: [(Text) 20 (More)] TJ
-      final arrayRegex = RegExp(r'\[(.*?)\]\s*TJ');
-      for (final match in arrayRegex.allMatches(streamStr)) {
-        final inner = match.group(1);
-        if (inner != null) {
-          final innerTokens = RegExp(r'\((.*?)\)').allMatches(inner);
-          for (final token in innerTokens) {
-            final str = token.group(1);
-            if (str != null && str.isNotEmpty) {
-              textBuffer.write('${_unescapePdfString(str)} ');
+      offset = endIdx + 9;
+    }
+
+    return streams;
+  }
+
+  /// Parses PDF `ToUnicode` CMap `beginbfchar` and `beginbfrange` sections into [cmap].
+  void _parseToUnicodeCMap(String cmapStr, Map<String, String> cmap) {
+    // 1. beginbfchar: <srcCode> <dstUnicode>
+    final bfCharBlocks = RegExp(r'beginbfchar([\s\S]*?)endbfchar').allMatches(cmapStr);
+    for (final block in bfCharBlocks) {
+      final body = block.group(1) ?? '';
+      final pairs = RegExp(r'<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>').allMatches(body);
+      for (final pair in pairs) {
+        final src = pair.group(1)!.toUpperCase();
+        final dst = _decodeHexToUnicode(pair.group(2)!);
+        if (dst.isNotEmpty) {
+          cmap[src] = dst;
+        }
+      }
+    }
+
+    // 2. beginbfrange: <startCode> <endCode> <dstStart> OR <startCode> <endCode> [<dst1> <dst2> ...]
+    final bfRangeBlocks = RegExp(r'beginbfrange([\s\S]*?)endbfrange').allMatches(cmapStr);
+    for (final block in bfRangeBlocks) {
+      final body = block.group(1) ?? '';
+      // Simple range: <start> <end> <dstStart>
+      final simpleRanges = RegExp(r'<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>').allMatches(body);
+      for (final match in simpleRanges) {
+        final startHex = match.group(1)!;
+        final endHex = match.group(2)!;
+        final dstHex = match.group(3)!;
+        final startCode = int.tryParse(startHex, radix: 16);
+        final endCode = int.tryParse(endHex, radix: 16);
+        final dstBase = int.tryParse(dstHex, radix: 16);
+        if (startCode == null || endCode == null || dstBase == null) continue;
+        final count = (endCode - startCode).clamp(0, 512);
+        final padLen = startHex.length;
+        for (int i = 0; i <= count; i++) {
+          final key = (startCode + i).toRadixString(16).toUpperCase().padLeft(padLen, '0');
+          final codePoint = dstBase + i;
+          if (codePoint >= 0x20 && codePoint <= 0x10FFFF) {
+            cmap[key] = String.fromCharCode(codePoint);
+          }
+        }
+      }
+
+      // Array range: <start> <end> [<dst1> <dst2> ...]
+      final arrayRanges = RegExp(r'<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*\[([\s\S]*?)\]').allMatches(body);
+      for (final match in arrayRanges) {
+        final startHex = match.group(1)!;
+        final startCode = int.tryParse(startHex, radix: 16);
+        if (startCode == null) continue;
+        final padLen = startHex.length;
+        final items = RegExp(r'<([0-9a-fA-F]+)>').allMatches(match.group(3) ?? '').toList();
+        for (int i = 0; i < items.length && i < 512; i++) {
+          final key = (startCode + i).toRadixString(16).toUpperCase().padLeft(padLen, '0');
+          final dst = _decodeHexToUnicode(items[i].group(1)!);
+          if (dst.isNotEmpty) {
+            cmap[key] = dst;
+          }
+        }
+      }
+    }
+  }
+
+  String _decodeHexToUnicode(String hex) {
+    final clean = hex.replaceAll(RegExp(r'\s+'), '');
+    if (clean.length < 2) return '';
+    if (clean.length % 4 == 0) {
+      final units = <int>[];
+      for (int i = 0; i < clean.length; i += 4) {
+        final val = int.tryParse(clean.substring(i, i + 4), radix: 16);
+        if (val != null && val != 0) units.add(val);
+      }
+      return String.fromCharCodes(units);
+    }
+    final bytes = <int>[];
+    for (int i = 0; i + 1 < clean.length; i += 2) {
+      final val = int.tryParse(clean.substring(i, i + 2), radix: 16);
+      if (val != null && val != 0) bytes.add(val);
+    }
+    return latin1.decode(bytes, allowInvalid: true);
+  }
+
+  /// Parses text from PDF graphics stream operators (Tj, TJ, ', ") for both literal and hex strings.
+  String _extractTextTokensFromStream(String streamStr, Map<String, String> cmap) {
+    try {
+      final textBuffer = StringBuffer();
+      double curY = 0.0;
+      double? lastEmittedY;
+
+      // Match BT, literal (...) Tj/', hex <...> Tj/', array [...] TJ, T*, Tm, or tx ty Td/TD in document order
+      final tokenRegex = RegExp(
+        r'\b(BT)\b|(\((?:\\.|[^\\()])*\))\s*(?:Tj|\x27|\x22)|(<[0-9a-fA-F\s]+>)\s*(?:Tj|\x27|\x22)|\[([\s\S]*?)\]\s*TJ|\b(T\*)\b|(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(?:TD|Td)\b|-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+(-?\d+(?:\.\d+)?)\s+Tm\b',
+      );
+
+      void emitText(String text) {
+        if (text.isEmpty) return;
+        if (lastEmittedY != null && (curY - lastEmittedY!).abs() > 2.0) {
+          if (textBuffer.isNotEmpty) textBuffer.writeln();
+        }
+        textBuffer.write('$text ');
+        lastEmittedY = curY;
+      }
+
+      for (final match in tokenRegex.allMatches(streamStr)) {
+        final btOp = match.group(1);
+        final literalToken = match.group(2);
+        final hexToken = match.group(3);
+        final arrayInner = match.group(4);
+        final tStarOp = match.group(5);
+        final tdY = match.group(7);
+        final tmY = match.group(8);
+
+        if (btOp != null) {
+          curY = 0.0;
+        } else if (literalToken != null) {
+          final inner = literalToken.substring(1, literalToken.length - 1);
+          emitText(_unescapePdfString(inner));
+        } else if (hexToken != null) {
+          final hex = hexToken.substring(1, hexToken.length - 1);
+          emitText(_decodePdfHexString(hex, cmap));
+        } else if (arrayInner != null) {
+          final itemRegex = RegExp(r'\(((?:\\.|[^\\()])*)\)|<([0-9a-fA-F\s]+)>|(-?\d+(?:\.\d+)?)');
+          final pieceBuf = StringBuffer();
+          for (final item in itemRegex.allMatches(arrayInner)) {
+            final lit = item.group(1);
+            final hex = item.group(2);
+            final numStr = item.group(3);
+            if (lit != null) {
+              pieceBuf.write(_unescapePdfString(lit));
+            } else if (hex != null) {
+              pieceBuf.write(_decodePdfHexString(hex, cmap));
+            } else if (numStr != null) {
+              // Negative kerning adjustments <= -150 typically represent word spaces
+              final kern = double.tryParse(numStr);
+              if (kern != null && kern <= -150) {
+                pieceBuf.write(' ');
+              }
             }
           }
-          textBuffer.writeln();
+          final piece = pieceBuf.toString();
+          if (piece.trim().isNotEmpty) {
+            emitText(piece);
+          }
+        } else if (tStarOp != null) {
+          if (textBuffer.isNotEmpty) {
+            textBuffer.writeln();
+          }
+          lastEmittedY = null;
+        } else if (tdY != null) {
+          curY += double.tryParse(tdY) ?? 0.0;
+        } else if (tmY != null) {
+          curY = double.tryParse(tmY) ?? curY;
         }
       }
 
@@ -101,8 +335,68 @@ class PdfService {
     }
   }
 
+  String _decodePdfHexString(String rawHex, Map<String, String> cmap) {
+    final hex = rawHex.replaceAll(RegExp(r'\s+'), '').toUpperCase();
+    if (hex.length < 2) return '';
+
+    // UTF-16BE BOM
+    if (hex.startsWith('FEFF') && hex.length >= 8) {
+      return _decodeHexToUnicode(hex.substring(4));
+    }
+
+    // Try ToUnicode CMap lookup (4-hex-digit 2-byte codes first, then 2-hex-digit codes)
+    if (cmap.isNotEmpty) {
+      if (hex.length % 4 == 0) {
+        final buf = StringBuffer();
+        int hits = 0;
+        for (int i = 0; i < hex.length; i += 4) {
+          final code = hex.substring(i, i + 4);
+          final mapped = cmap[code];
+          if (mapped != null) {
+            buf.write(mapped);
+            hits++;
+          }
+        }
+        if (hits > 0) return buf.toString();
+      }
+      if (hex.length % 2 == 0) {
+        final buf = StringBuffer();
+        int hits = 0;
+        for (int i = 0; i < hex.length; i += 2) {
+          final code = hex.substring(i, i + 2);
+          final mapped = cmap[code];
+          if (mapped != null) {
+            buf.write(mapped);
+            hits++;
+          }
+        }
+        if (hits > 0) return buf.toString();
+      }
+    }
+
+    // Fallback: printable ASCII / Latin-1 bytes
+    final bytes = <int>[];
+    for (int i = 0; i + 1 < hex.length; i += 2) {
+      final val = int.tryParse(hex.substring(i, i + 2), radix: 16);
+      if (val != null && (val >= 0x20 && val <= 0x7E || val == 0x0A || val == 0x09)) {
+        bytes.add(val);
+      }
+    }
+    return bytes.isEmpty ? '' : latin1.decode(bytes, allowInvalid: true);
+  }
+
   String _unescapePdfString(String str) {
-    return str
+    // Handle octal escapes like \040
+    var result = str.replaceAllMapped(RegExp(r'\\([0-7]{1,3})'), (m) {
+      final code = int.tryParse(m.group(1)!, radix: 8);
+      if (code != null && code >= 0x09 && code <= 0xFF) {
+        return String.fromCharCode(code);
+      }
+      return '';
+    });
+    return result
+        .replaceAll('\\\r\n', '')
+        .replaceAll('\\\n', '')
         .replaceAll(r'\n', '\n')
         .replaceAll(r'\r', '\r')
         .replaceAll(r'\t', '\t')
@@ -115,6 +409,7 @@ class PdfService {
     if (text.isEmpty) return '';
     // Normalize excessive multiple spaces and empty lines
     var cleaned = text.replaceAll(RegExp(r'[ \t]+'), ' ');
+    cleaned = cleaned.replaceAll(RegExp(r' *\n *'), '\n');
     cleaned = cleaned.replaceAll(RegExp(r'\n{3,}'), '\n\n');
     return cleaned.trim();
   }

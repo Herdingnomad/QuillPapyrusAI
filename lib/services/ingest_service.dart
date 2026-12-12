@@ -4,9 +4,11 @@ import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/ai_service.dart';
+import 'package:quill_papyrus_ai/services/asset_resolver_service.dart';
 import 'package:quill_papyrus_ai/services/image_preprocess_service.dart';
 import 'package:quill_papyrus_ai/services/pdf_service.dart';
 import 'package:quill_papyrus_ai/services/quick_note_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 
 class IngestResult {
   final String sourcePath;
@@ -57,6 +59,22 @@ class IngestService {
       await file.copy(archivedPath);
 
       final ext = p.extension(filePath).toLowerCase();
+      final workspaceRoot = _ref.read(workspaceProvider).rootUri ?? p.dirname(rawExportsDir);
+
+      // Route TextPack / ZIP / text / HTML / RTF / audio / generic attachments directly into .textbundle
+      final bool isVisionImage =
+          ext == '.png' || ext == '.jpg' || ext == '.jpeg' || ext == '.webp' || ext == '.gif' || ext == '.bmp';
+      if (ext != '.pdf' && !isVisionImage) {
+        return await _ingestStructuredOrBundleFile(
+          file: file,
+          ext: ext,
+          baseNameNoExt: baseNameNoExt,
+          archivedPath: archivedPath,
+          workspaceRoot: workspaceRoot,
+          onProgress: onProgress,
+        );
+      }
+
       final List<String> renderedImagePaths = [];
       String? extractedPdfText;
       String workingImagePath = '';
@@ -175,6 +193,150 @@ class IngestService {
     }
   }
 
+  Future<IngestResult?> _ingestStructuredOrBundleFile({
+    required File file,
+    required String ext,
+    required String baseNameNoExt,
+    required String archivedPath,
+    required String workspaceRoot,
+    Function(String stage)? onProgress,
+  }) async {
+    // 1. .textpack or .zip archive
+    if (ext == '.textpack' || ext == '.zip') {
+      onProgress?.call('Inspecting ${ext.toUpperCase()} archive...');
+      final entries = await TextBundleService.listArchiveEntries(file.path);
+      final isBundle = ext == '.textpack' || TextBundleService.archiveContainsTextBundle(entries);
+
+      if (isBundle) {
+        onProgress?.call('Extracting .textbundle into workspace...');
+        final bundleDir = await TextBundleService.extractTextPackToWorkspace(
+          archivePath: file.path,
+          destinationDir: workspaceRoot,
+        );
+        final primaryText = await TextBundleService.findMarkdownFile(bundleDir.path);
+        String previewText = 'Imported ${p.basename(bundleDir.path)}';
+        if (primaryText != null) {
+          final raw = await primaryText.readAsString();
+          final lower = primaryText.path.toLowerCase();
+          if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+            final converted = TextBundleService.htmlToMarkdown(raw);
+            final mdFile = File(p.join(bundleDir.path, 'text.markdown'));
+            await mdFile.writeAsString(converted);
+            previewText = converted;
+            await _ref.read(workspaceProvider.notifier).refreshWorkspace();
+            onProgress?.call('Imported HTML TextBundle!');
+            return IngestResult(
+              sourcePath: file.path,
+              archivedPath: archivedPath,
+              croppedArtworkPaths: const [],
+              transcribedText: previewText,
+              targetDailyLogPath: mdFile.path,
+            );
+          } else if (lower.endsWith('.rtf')) {
+            final converted = TextBundleService.rtfToPlainText(raw);
+            final mdFile = File(p.join(bundleDir.path, 'text.markdown'));
+            await mdFile.writeAsString(converted);
+            previewText = converted;
+            await _ref.read(workspaceProvider.notifier).refreshWorkspace();
+            onProgress?.call('Imported RTF TextBundle!');
+            return IngestResult(
+              sourcePath: file.path,
+              archivedPath: archivedPath,
+              croppedArtworkPaths: const [],
+              transcribedText: previewText,
+              targetDailyLogPath: mdFile.path,
+            );
+          }
+          previewText = raw;
+        }
+        await _ref.read(workspaceProvider.notifier).refreshWorkspace();
+        onProgress?.call('Imported .textbundle!');
+        return IngestResult(
+          sourcePath: file.path,
+          archivedPath: archivedPath,
+          croppedArtworkPaths: const [],
+          transcribedText: previewText,
+          targetDailyLogPath: primaryText?.path,
+        );
+      } else {
+        onProgress?.call('Extracting ZIP archive into workspace...');
+        final extractedDir = await TextBundleService.extractZipToDirectory(
+          zipPath: file.path,
+          destinationDir: workspaceRoot,
+        );
+        await _ref.read(workspaceProvider.notifier).refreshWorkspace();
+        onProgress?.call('Extracted ZIP to ${p.basename(extractedDir.path)}/');
+        return IngestResult(
+          sourcePath: file.path,
+          archivedPath: archivedPath,
+          croppedArtworkPaths: const [],
+          transcribedText: 'Extracted ${entries.where((e) => !e.isDirectory).length} file(s) to ${p.basename(extractedDir.path)}/.',
+          targetDailyLogPath: file.path,
+        );
+      }
+    }
+
+    // 2. Markdown, plain text, Fountain, Org, RST, HTML, RTF -> create a .textbundle note
+    const textExts = {'.md', '.markdown', '.txt', '.fountain', '.org', '.rst', '.html', '.htm', '.rtf', '.csv', '.json', '.xml'};
+    if (textExts.contains(ext)) {
+      onProgress?.call('Importing $ext document into .textbundle...');
+      final raw = await file.readAsString();
+      final String mdBody;
+      if (ext == '.html' || ext == '.htm') {
+        mdBody = TextBundleService.htmlToMarkdown(raw);
+      } else if (ext == '.rtf') {
+        mdBody = TextBundleService.rtfToPlainText(raw);
+      } else if (ext == '.json' || ext == '.csv' || ext == '.xml') {
+        final lang = ext.replaceFirst('.', '');
+        mdBody = '# $baseNameNoExt\n\n```$lang\n${raw.trim()}\n```\n';
+      } else {
+        mdBody = raw;
+      }
+
+      final mdFile = await TextBundleService.createTextBundle(
+        parentDir: workspaceRoot,
+        title: baseNameNoExt,
+        initialContent: mdBody,
+      );
+      await _ref.read(workspaceProvider.notifier).refreshWorkspace();
+      onProgress?.call('Imported ${p.basename(mdFile.parent.path)}!');
+      return IngestResult(
+        sourcePath: file.path,
+        archivedPath: archivedPath,
+        croppedArtworkPaths: const [],
+        transcribedText: mdBody,
+        targetDailyLogPath: mdFile.path,
+      );
+    }
+
+    // 3. Audio or any other binary attachment (video, Office doc, etc.) -> wrap in a .textbundle with asset
+    onProgress?.call('Bundling ${p.basename(file.path)} into .textbundle...');
+    final mdFile = await TextBundleService.createTextBundle(
+      parentDir: workspaceRoot,
+      title: baseNameNoExt,
+      initialContent: '# $baseNameNoExt\n\n',
+    );
+    final imported = await TextBundleService.importAttachmentForDocument(
+      sourceFilePath: file.path,
+      docUri: mdFile.path,
+      workspaceRoot: workspaceRoot,
+    );
+    final isAud = AssetResolverService.isAudio(file.path);
+    final noteContent = '# $baseNameNoExt\n\n${imported.markdownEmbed}\n'
+        '${isAud ? '\n*Imported audio attachment.*\n' : '\n*Imported file attachment (`${p.basename(file.path)}`).*\n'}';
+    await mdFile.writeAsString(noteContent);
+    await _ref.read(workspaceProvider.notifier).refreshWorkspace();
+    onProgress?.call('Bundled into ${p.basename(mdFile.parent.path)}!');
+
+    return IngestResult(
+      sourcePath: file.path,
+      archivedPath: archivedPath,
+      croppedArtworkPaths: [imported.savedFilePath],
+      transcribedText: noteContent,
+      targetDailyLogPath: mdFile.path,
+    );
+  }
+
   /// Scans /Inbox-Dropzone for pending files and ingests them
   Future<List<IngestResult>> scanAndIngestDropzone({
     Function(String stage)? onProgress,
@@ -189,21 +351,21 @@ class IngestService {
       final files = dropzone.listSync();
       for (final entity in files) {
         if (entity is File) {
+          final name = p.basename(entity.path);
+          if (name.startsWith('.')) continue;
           final ext = p.extension(entity.path).toLowerCase();
-          if (ext == '.png' || ext == '.jpg' || ext == '.jpeg' || ext == '.webp' || ext == '.pdf') {
-            onProgress?.call('Ingesting ${p.basename(entity.path)}...');
-            final res = await ingestFile(
-              filePath: entity.path,
-              sourceMedium: ext == '.pdf' ? 'Kindle Scribe' : 'Paper Journal',
-              onProgress: onProgress,
-            );
-            if (res != null) {
-              results.add(res);
-              // Clean up original from dropzone after archiving and ingestion
-              try {
-                await entity.delete();
-              } catch (_) {}
-            }
+          onProgress?.call('Ingesting $name...');
+          final res = await ingestFile(
+            filePath: entity.path,
+            sourceMedium: ext == '.pdf' ? 'Kindle Scribe' : 'Paper Journal',
+            onProgress: onProgress,
+          );
+          if (res != null) {
+            results.add(res);
+            // Clean up original from dropzone after archiving and ingestion
+            try {
+              await entity.delete();
+            } catch (_) {}
           }
         }
       }

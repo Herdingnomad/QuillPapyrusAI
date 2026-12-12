@@ -8,6 +8,7 @@ import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/pacing_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/document_scanner_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/compiler_dialog.dart';
@@ -36,12 +37,22 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
     final indentLevel = widget.indentLevel;
 
     final activeFileUri = ref.watch(editorProvider).activeFileUri;
-    final isSelected = activeFileUri == node.uri;
-    final isDirectory = node.isDirectory;
+    final isTextBundle = node.isTextBundle;
+    final isDirectory = node.isDirectory && !isTextBundle;
+    final isSelected = activeFileUri == node.uri ||
+        (isTextBundle &&
+            activeFileUri != null &&
+            TextBundleService.bundleRootForFile(activeFileUri) == node.uri);
     final isFolderSelected = isDirectory && ref.watch(workspaceProvider).selectedFolderUri == node.uri;
-    final isExpanded = ref.watch(workspaceProvider).expandedDirs.contains(node.uri);
+    final isExpanded = isDirectory && ref.watch(workspaceProvider).expandedDirs.contains(node.uri);
     final isMd = node.name.toLowerCase().endsWith('.md');
-    final hasUnsavedChanges = ref.watch(editorProvider).tabs.any((t) => t.uri == node.uri && t.isDirty);
+    final isArchive = node.isArchive;
+    final hasUnsavedChanges = ref.watch(editorProvider).tabs.any(
+          (t) =>
+              (t.uri == node.uri ||
+                  (isTextBundle && TextBundleService.bundleRootForFile(t.uri) == node.uri)) &&
+              t.isDirty,
+        );
 
     final Widget baseRow = Container(
       margin: const EdgeInsets.symmetric(horizontal: 5.0, vertical: 1.0),
@@ -81,14 +92,22 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
           Icon(
             isDirectory
                 ? (isExpanded ? Icons.folder_open_outlined : Icons.folder_outlined)
-                : (node.name.toLowerCase().endsWith('.pdf')
-                    ? Icons.picture_as_pdf_outlined
-                    : (isMd ? Icons.article_outlined : Icons.insert_drive_file_outlined)),
+                : (isTextBundle
+                    ? Icons.inventory_2_outlined
+                    : (isArchive
+                        ? Icons.folder_zip_outlined
+                        : (node.name.toLowerCase().endsWith('.pdf')
+                            ? Icons.picture_as_pdf_outlined
+                            : (isMd ? Icons.article_outlined : Icons.insert_drive_file_outlined)))),
             color: isDirectory
                 ? (isFolderSelected ? GruvboxColors.accent : GruvboxColors.fg2)
-                : (node.name.toLowerCase().endsWith('.pdf')
-                    ? GruvboxColors.red.withValues(alpha: 0.85)
-                    : (isSelected ? GruvboxColors.accent : GruvboxColors.fgMuted)),
+                : (isTextBundle
+                    ? (isSelected ? GruvboxColors.accent : GruvboxColors.purple)
+                    : (isArchive
+                        ? (isSelected ? GruvboxColors.accent : GruvboxColors.orange)
+                        : (node.name.toLowerCase().endsWith('.pdf')
+                            ? GruvboxColors.red.withValues(alpha: 0.85)
+                            : (isSelected ? GruvboxColors.accent : GruvboxColors.fgMuted)))),
             size: 14.5,
           ),
           const SizedBox(width: 7),
@@ -276,10 +295,16 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
     }
 
     final inkWellChild = InkWell(
-      onTap: () {
+      onTap: () async {
         if (isDirectory) {
           ref.read(workspaceProvider.notifier).selectFolder(node.uri);
           ref.read(workspaceProvider.notifier).toggleDirectoryExpansion(node.uri);
+        } else if (isTextBundle) {
+          final mdFile = await TextBundleService.findMarkdownFile(node.uri);
+          if (mdFile != null) {
+            ref.read(workspaceProvider.notifier).selectFile(mdFile.path);
+            await ref.read(editorProvider.notifier).openFile(mdFile.path, node.name);
+          }
         } else {
           ref.read(workspaceProvider.notifier).selectFile(node.uri);
           ref.read(editorProvider.notifier).openFile(node.uri, node.name);
@@ -352,7 +377,7 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
       position: position,
       color: GruvboxColors.bg1,
       items: [
-        if (widget.node.isDirectory) ...[
+        if (widget.node.isDirectory && !widget.node.isTextBundle) ...[
           PopupMenuItem(
             value: 'new_file',
             child: Row(
@@ -360,6 +385,16 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
                 Icon(Icons.note_add, size: 16, color: GruvboxColors.aqua),
                 SizedBox(width: 8),
                 Text('New File', style: TextStyle(color: GruvboxColors.fg)),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'new_textbundle',
+            child: Row(
+              children: [
+                Icon(Icons.inventory_2_outlined, size: 16, color: GruvboxColors.purple),
+                SizedBox(width: 8),
+                Text('New TextBundle Note', style: TextStyle(color: GruvboxColors.fg)),
               ],
             ),
           ),
@@ -407,6 +442,53 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
             ),
           ),
         ],
+        if (widget.node.isTextBundle) ...[
+          PopupMenuItem(
+            value: 'export_textpack',
+            child: Row(
+              children: [
+                Icon(Icons.unarchive_outlined, size: 16, color: GruvboxColors.purple),
+                SizedBox(width: 8),
+                Text('Export as .textpack', style: TextStyle(color: GruvboxColors.fg)),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'export_zip',
+            child: Row(
+              children: [
+                Icon(Icons.folder_zip_outlined, size: 16, color: GruvboxColors.orange),
+                SizedBox(width: 8),
+                Text('Export as .zip', style: TextStyle(color: GruvboxColors.fg)),
+              ],
+            ),
+          ),
+        ],
+        if (widget.node.isArchive) ...[
+          PopupMenuItem(
+            value: 'open_archive',
+            child: Row(
+              children: [
+                Icon(Icons.folder_zip_outlined, size: 16, color: GruvboxColors.orange),
+                SizedBox(width: 8),
+                Text('Open Archive in App', style: TextStyle(color: GruvboxColors.fg)),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'extract_archive',
+            child: Row(
+              children: [
+                Icon(Icons.unarchive_outlined, size: 16, color: GruvboxColors.aqua),
+                SizedBox(width: 8),
+                Text(
+                  widget.node.isTextPack ? 'Import as .textbundle' : 'Extract to Workspace',
+                  style: TextStyle(color: GruvboxColors.fg),
+                ),
+              ],
+            ),
+          ),
+        ],
         if (widget.node.name.toLowerCase().endsWith('.pdf'))
           PopupMenuItem(
             value: 'view_pdf',
@@ -418,7 +500,17 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
               ],
             ),
           ),
-        if (widget.node.name.toLowerCase().endsWith('.md') || widget.node.name.toLowerCase().endsWith('.markdown'))
+        if (widget.node.name.toLowerCase().endsWith('.md') || widget.node.name.toLowerCase().endsWith('.markdown')) ...[
+          PopupMenuItem(
+            value: 'convert_to_textbundle',
+            child: Row(
+              children: [
+                Icon(Icons.inventory_2_outlined, size: 16, color: GruvboxColors.purple),
+                SizedBox(width: 8),
+                Text('Convert to .textbundle', style: TextStyle(color: GruvboxColors.fg)),
+              ],
+            ),
+          ),
           PopupMenuItem(
             value: 'print_file',
             child: Row(
@@ -429,6 +521,7 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
               ],
             ),
           ),
+        ],
         PopupMenuItem(
           value: 'move_to',
           child: Row(
@@ -474,8 +567,20 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
       if (value == null || !mounted) return;
       if (value == 'new_file') {
         _showCreateDialog(context, ref, isFolder: false);
+      } else if (value == 'new_textbundle') {
+        _showCreateTextBundleDialog(context, ref);
       } else if (value == 'new_folder') {
         _showCreateDialog(context, ref, isFolder: true);
+      } else if (value == 'export_textpack') {
+        _exportTextBundle(context, ref, extension: '.textpack');
+      } else if (value == 'export_zip') {
+        _exportTextBundle(context, ref, extension: '.zip');
+      } else if (value == 'open_archive') {
+        ref.read(editorProvider.notifier).openFile(widget.node.uri, widget.node.name);
+      } else if (value == 'extract_archive') {
+        _extractArchive(context, ref);
+      } else if (value == 'convert_to_textbundle') {
+        _convertToTextBundle(context, ref);
       } else if (value == 'compile_folder') {
         CompilerDialog.show(context, initialFolderUri: widget.node.uri);
       } else if (value == 'folder_goal') {
@@ -513,7 +618,7 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
     // Collect all directories in the workspace
     final List<FileNode> directories = [];
     void collectDirs(FileNode n) {
-      if (n.isDirectory) {
+      if (n.isDirectory && !n.isTextBundle) {
         if (n.uri != widget.node.uri && !n.uri.startsWith(widget.node.uri)) {
           directories.add(n);
         }
@@ -711,5 +816,189 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
         ],
       ),
     );
+  }
+
+  Future<void> _showCreateTextBundleDialog(BuildContext context, WidgetRef ref) async {
+    final controller = TextEditingController();
+    final title = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: GruvboxColors.bg1,
+        title: Text('New TextBundle Note', style: TextStyle(color: GruvboxColors.fg0, fontSize: 15)),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          style: TextStyle(color: GruvboxColors.fg0, fontSize: 13),
+          decoration: InputDecoration(
+            hintText: 'Note title (creates .textbundle)',
+            hintStyle: TextStyle(color: GruvboxColors.gray),
+          ),
+          onSubmitted: (val) => Navigator.pop(dialogCtx, val.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: Text('Cancel', style: TextStyle(color: GruvboxColors.gray)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: GruvboxColors.purple,
+              foregroundColor: GruvboxColors.bgHard,
+            ),
+            onPressed: () => Navigator.pop(dialogCtx, controller.text.trim()),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (title == null || title.isEmpty) return;
+
+    try {
+      final mdFile = await TextBundleService.createTextBundle(
+        parentDir: widget.node.uri,
+        title: title,
+      );
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      await ref.read(editorProvider.notifier).openFile(mdFile.path, p.basename(mdFile.parent.path));
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            content: Text('Failed to create TextBundle: $e', style: TextStyle(color: GruvboxColors.red)),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _convertToTextBundle(BuildContext context, WidgetRef ref) async {
+    try {
+      final workspaceRoot = ref.read(workspaceProvider).rootUri;
+      final mdFile = await TextBundleService.convertMarkdownToTextBundle(
+        mdFilePath: widget.node.uri,
+        workspaceRoot: workspaceRoot,
+      );
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      await ref.read(editorProvider.notifier).openFile(mdFile.path, p.basename(mdFile.parent.path));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            content: Text(
+              'Created ${p.basename(mdFile.parent.path)} with bundled assets',
+              style: TextStyle(color: GruvboxColors.green),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            content: Text('Conversion failed: $e', style: TextStyle(color: GruvboxColors.red)),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _exportTextBundle(
+    BuildContext context,
+    WidgetRef ref, {
+    required String extension,
+  }) async {
+    try {
+      final stem = widget.node.name.replaceAll(RegExp(r'\.textbundle$', caseSensitive: false), '');
+      final parentDir = p.dirname(widget.node.uri);
+      var outputPath = p.join(parentDir, '$stem$extension');
+      int counter = 2;
+      while (await File(outputPath).exists()) {
+        outputPath = p.join(parentDir, '${stem}_$counter$extension');
+        counter++;
+      }
+
+      await TextBundleService.exportTextBundle(
+        bundleDirPath: widget.node.uri,
+        outputPath: outputPath,
+      );
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            content: Text(
+              'Exported ${p.basename(outputPath)}',
+              style: TextStyle(color: GruvboxColors.green),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            content: Text('Export failed: $e', style: TextStyle(color: GruvboxColors.red)),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _extractArchive(BuildContext context, WidgetRef ref) async {
+    try {
+      final destDir = p.dirname(widget.node.uri);
+      if (widget.node.isTextPack) {
+        final bundleDir = await TextBundleService.extractTextPackToWorkspace(
+          archivePath: widget.node.uri,
+          destinationDir: destDir,
+        );
+        await ref.read(workspaceProvider.notifier).refreshWorkspace();
+        final mdFile = await TextBundleService.findMarkdownFile(bundleDir.path);
+        if (mdFile != null) {
+          await ref.read(editorProvider.notifier).openFile(mdFile.path, p.basename(bundleDir.path));
+        }
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: GruvboxColors.bg2,
+              content: Text(
+                'Imported ${p.basename(bundleDir.path)}',
+                style: TextStyle(color: GruvboxColors.green),
+              ),
+            ),
+          );
+        }
+      } else {
+        final outDir = await TextBundleService.extractZipToDirectory(
+          zipPath: widget.node.uri,
+          destinationDir: destDir,
+        );
+        await ref.read(workspaceProvider.notifier).refreshWorkspace();
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: GruvboxColors.bg2,
+              content: Text(
+                'Extracted to ${p.basename(outDir.path)}/',
+                style: TextStyle(color: GruvboxColors.green),
+              ),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            content: Text('Extract failed: $e', style: TextStyle(color: GruvboxColors.red)),
+          ),
+        );
+      }
+    }
   }
 }

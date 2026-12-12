@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -8,6 +9,7 @@ import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/providers/tag_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/template_generator_dialog.dart';
@@ -470,6 +472,10 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                             IngestDropzoneDialog.show(context);
                           } else if (value == 'view_pdf') {
                             PdfViewerDialog.pickAndOpenPdf(context);
+                          } else if (value == 'new_textbundle') {
+                            _promptCreateTextBundle(context, targetFolderUri);
+                          } else if (value == 'open_archive') {
+                            _pickAndOpenArchive(context);
                           } else if (value == 'scan_document') {
                             ref.read(documentScannerServiceProvider).scanAndSave(context, targetFolderUri);
                           } else if (value == 'folder_goal') {
@@ -592,6 +598,26 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                                 Icon(Icons.picture_as_pdf, color: GruvboxColors.red, size: 16),
                                 SizedBox(width: 8),
                                 Text('View PDF Document...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'new_textbundle',
+                            child: Row(
+                              children: [
+                                Icon(Icons.inventory_2_outlined, color: GruvboxColors.purple, size: 16),
+                                const SizedBox(width: 8),
+                                Text('New TextBundle Note...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'open_archive',
+                            child: Row(
+                              children: [
+                                Icon(Icons.folder_zip_outlined, color: GruvboxColors.orange, size: 16),
+                                const SizedBox(width: 8),
+                                Text('Open .zip / .textpack...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
                               ],
                             ),
                           ),
@@ -1743,5 +1769,83 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
         ],
       ),
     );
+  }
+
+  Future<void> _promptCreateTextBundle(BuildContext context, String parentDir) async {
+    final controller = TextEditingController();
+    final title = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: GruvboxColors.bg1,
+        title: Text('New TextBundle Note', style: TextStyle(color: GruvboxColors.fg0, fontSize: 15)),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          style: TextStyle(color: GruvboxColors.fg0, fontSize: 13),
+          decoration: InputDecoration(
+            hintText: 'Note title (creates .textbundle)',
+            hintStyle: TextStyle(color: GruvboxColors.gray),
+          ),
+          onSubmitted: (val) => Navigator.pop(dialogCtx, val.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: Text('Cancel', style: TextStyle(color: GruvboxColors.gray)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: GruvboxColors.purple,
+              foregroundColor: GruvboxColors.bgHard,
+            ),
+            onPressed: () => Navigator.pop(dialogCtx, controller.text.trim()),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (title == null || title.isEmpty) return;
+
+    try {
+      final mdFile = await TextBundleService.createTextBundle(
+        parentDir: parentDir,
+        title: title,
+      );
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      await ref.read(editorProvider.notifier).openFile(mdFile.path, p.basename(mdFile.parent.path));
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            content: Text('Failed to create TextBundle: $e', style: TextStyle(color: GruvboxColors.red)),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _pickAndOpenArchive(BuildContext context) async {
+    try {
+      final result = await FilePickerPlatform.instance.pickFiles(
+        dialogTitle: 'Open .zip or .textpack Archive',
+        type: FileType.custom,
+        allowedExtensions: ['zip', 'textpack'],
+      );
+      if (result.isNotEmpty && result.first.path != null) {
+        final path = result.first.path!;
+        await ref.read(editorProvider.notifier).openFile(path, p.basename(path));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            content: Text('Could not open archive: $e', style: TextStyle(color: GruvboxColors.red)),
+          ),
+        );
+      }
+    }
   }
 }

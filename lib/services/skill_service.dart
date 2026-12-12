@@ -138,6 +138,115 @@ Synthesize the provided material (notes, workspace context, or attached image/au
     return created;
   }
 
+  /// Creates a new custom skill at `<workspaceRoot>/.skills/<slug>/SKILL.md`.
+  /// Throws a [StateError] if a skill with the same slug already exists on disk.
+  Future<File> createSkill({
+    required String workspaceRoot,
+    required String name,
+    String? slug,
+    String? description,
+    String? instructions,
+  }) async {
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      throw ArgumentError('Skill name cannot be empty.');
+    }
+
+    final normalizedSlug = normalizeSlug(
+      (slug != null && slug.trim().isNotEmpty) ? slug : trimmedName,
+    );
+    final skillDir = Directory(p.join(workspaceRoot, '.skills', normalizedSlug));
+    final skillFile = File(p.join(skillDir.path, 'SKILL.md'));
+
+    if (await skillFile.exists()) {
+      throw StateError('A skill with command "/$normalizedSlug" already exists.');
+    }
+
+    await skillDir.create(recursive: true);
+
+    final effectiveDesc = (description != null && description.trim().isNotEmpty)
+        ? description.trim()
+        : 'Custom instructions for $trimmedName.';
+    final effectiveInstructions = (instructions != null && instructions.trim().isNotEmpty)
+        ? instructions.trim()
+        : '''# $trimmedName
+
+Describe how the AI should respond when `/$normalizedSlug` is active:
+1. Follow a clear, consistent structure.
+2. Preserve all factual details from the user's notes.
+3. Keep the output concise and actionable.''';
+
+    final skill = AiSkill(
+      id: normalizedSlug,
+      name: trimmedName,
+      description: effectiveDesc,
+      instructions: effectiveInstructions,
+      filePath: skillFile.path,
+      isBuiltIn: false,
+    );
+
+    await skillFile.writeAsString(skill.toSkillMarkdown());
+    return skillFile;
+  }
+
+  /// Ensures a skill has an editable `SKILL.md` file in `<workspaceRoot>/.skills/`.
+  /// For custom workspace skills, returns the existing file.
+  /// For built-in example skills, copies the template into `.skills/<id>/SKILL.md` if needed.
+  Future<File> ensureEditableSkillFile({
+    required String workspaceRoot,
+    required AiSkill skill,
+  }) async {
+    if (skill.filePath != null && skill.filePath!.isNotEmpty) {
+      final existing = File(skill.filePath!);
+      if (await existing.exists()) {
+        return existing;
+      }
+    }
+
+    final skillDir = Directory(p.join(workspaceRoot, '.skills', skill.id));
+    await skillDir.create(recursive: true);
+    final skillFile = File(p.join(skillDir.path, 'SKILL.md'));
+    if (!await skillFile.exists()) {
+      await skillFile.writeAsString(skill.toSkillMarkdown());
+    }
+    return skillFile;
+  }
+
+  /// Deletes a custom workspace skill file (and its parent directory if empty).
+  /// Built-in skills without a workspace file cannot be deleted.
+  Future<bool> deleteWorkspaceSkill(AiSkill skill) async {
+    if (skill.isBuiltIn || skill.filePath == null || skill.filePath!.isEmpty) {
+      return false;
+    }
+    final file = File(skill.filePath!);
+    if (!await file.exists()) return false;
+
+    final parentDir = file.parent;
+    await file.delete();
+
+    try {
+      final parentName = p.basename(parentDir.path).toLowerCase();
+      if (parentName != '.skills' && parentName != 'skills') {
+        final remaining = await parentDir.list(followLinks: false).toList();
+        if (remaining.isEmpty) {
+          await parentDir.delete();
+        }
+      }
+    } catch (_) {}
+
+    return true;
+  }
+
+  /// Returns true if [filePath] points to a Markdown skill file inside `.skills/` or `skills/`.
+  static bool isSkillFilePath(String filePath) {
+    final normalized = filePath.replaceAll('\\', '/').toLowerCase();
+    if (!normalized.endsWith('.md')) return false;
+    return normalized.contains('/.skills/') ||
+        normalized.startsWith('.skills/') ||
+        normalized.contains('/skills/') ||
+        normalized.startsWith('skills/');
+  }
+
   /// Parses an optional leading `/skill-id` command from user chat input.
   /// Returns `(matchedSkill, remainingPrompt)`.
   static ({AiSkill? skill, String cleanedPrompt}) extractSlashSkill(
@@ -183,7 +292,7 @@ Synthesize the provided material (notes, workspace context, or attached image/au
     required String fallbackSlug,
     String? filePath,
   }) {
-    String id = _normalizeSlug(fallbackSlug);
+    String id = normalizeSlug(fallbackSlug);
     String name = _titleCaseFromSlug(id);
     String description = 'Custom workspace skill';
     String body = rawContent.trim();
@@ -200,7 +309,7 @@ Synthesize the provided material (notes, workspace context, or attached image/au
           final yamlDesc = doc['description']?.toString().trim();
 
           if (yamlName != null && yamlName.isNotEmpty) {
-            id = _normalizeSlug(yamlName);
+            id = normalizeSlug(yamlName);
             name = yamlTitle != null && yamlTitle.isNotEmpty
                 ? yamlTitle
                 : _titleCaseFromSlug(id);
@@ -235,7 +344,7 @@ Synthesize the provided material (notes, workspace context, or attached image/au
     }
   }
 
-  static String _normalizeSlug(String input) {
+  static String normalizeSlug(String input) {
     final cleaned = input
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9_-]+'), '-')

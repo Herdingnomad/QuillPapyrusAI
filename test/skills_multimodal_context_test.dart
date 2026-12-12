@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/models/ai_skill.dart';
 import 'package:quill_papyrus_ai/services/ai_service.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
+import 'package:quill_papyrus_ai/services/saf_storage_service.dart';
 import 'package:quill_papyrus_ai/services/skill_service.dart';
 import 'package:quill_papyrus_ai/widgets/ai/ai_panel.dart';
 
@@ -77,6 +78,92 @@ Summarize paddock moves and livestock checks.
       final block = SkillService.buildSkillsSystemBlock([SkillService.builtInSkills.first]);
       expect(block, contains('Active Skills'));
       expect(block, contains('/meeting-notes'));
+    });
+
+    test('createSkill, ensureEditableSkillFile, and deleteWorkspaceSkill manage .skills/ files', () async {
+      final tempDir = await Directory.systemTemp.createTemp('quill_skill_crud_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final service = SkillService();
+
+      // Create a custom skill
+      final createdFile = await service.createSkill(
+        workspaceRoot: tempDir.path,
+        name: 'Character Voice',
+        description: 'Keeps dialogue consistent with character profiles.',
+      );
+      expect(await createdFile.exists(), isTrue);
+      expect(p.basename(p.dirname(createdFile.path)), equals('character-voice'));
+
+      // Duplicate slug should throw StateError
+      expect(
+        () => service.createSkill(workspaceRoot: tempDir.path, name: 'Character Voice'),
+        throwsStateError,
+      );
+
+      // Materialize a built-in skill for editing
+      final builtIn = SkillService.builtInSkills.first;
+      final editableBuiltIn = await service.ensureEditableSkillFile(
+        workspaceRoot: tempDir.path,
+        skill: builtIn,
+      );
+      expect(await editableBuiltIn.exists(), isTrue);
+      expect(editableBuiltIn.path, contains('.skills'));
+
+      // Load and verify both exist as workspace skills
+      final loaded = await service.loadSkills(workspaceRoot: tempDir.path);
+      final custom = loaded.firstWhere((s) => s.id == 'character-voice');
+      expect(custom.isBuiltIn, isFalse);
+      expect(custom.filePath, equals(createdFile.path));
+
+      // Delete custom skill removes file and empty directory
+      final deleted = await service.deleteWorkspaceSkill(custom);
+      expect(deleted, isTrue);
+      expect(await createdFile.exists(), isFalse);
+      expect(await createdFile.parent.exists(), isFalse);
+
+      // Cannot delete a pure built-in skill
+      expect(await service.deleteWorkspaceSkill(builtIn), isFalse);
+    });
+
+    test('isSkillFilePath detects .skills and skills markdown files across separators', () {
+      expect(SkillService.isSkillFilePath(r'C:\vault\.skills\voice\SKILL.md'), isTrue);
+      expect(SkillService.isSkillFilePath('/vault/.skills/voice/SKILL.md'), isTrue);
+      expect(SkillService.isSkillFilePath('/vault/skills/custom.md'), isTrue);
+      expect(SkillService.isSkillFilePath('/vault/chapters/ch1.md'), isFalse);
+      expect(SkillService.isSkillFilePath('/vault/.skills/voice/notes.txt'), isFalse);
+    });
+
+    test('SafStorageService.listDirectory exposes .skills while hiding other dotfiles', () async {
+      final tempDir = await Directory.systemTemp.createTemp('quill_saf_skills_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      await Directory(p.join(tempDir.path, '.skills', 'voice')).create(recursive: true);
+      await File(p.join(tempDir.path, '.skills', 'voice', 'SKILL.md')).writeAsString('# Voice');
+      await Directory(p.join(tempDir.path, '.git')).create(recursive: true);
+      await File(p.join(tempDir.path, '.hidden.md')).writeAsString('secret');
+      await File(p.join(tempDir.path, 'chapter1.md')).writeAsString('# Ch 1');
+
+      final storage = SafStorageService();
+      final nodes = await storage.listDirectory(tempDir.path);
+      final names = nodes.map((n) => n.name).toSet();
+
+      expect(names, contains('.skills'));
+      expect(names, contains('chapter1.md'));
+      expect(names, isNot(contains('.git')));
+      expect(names, isNot(contains('.hidden.md')));
+
+      final skillsNode = nodes.firstWhere((n) => n.name == '.skills');
+      expect(skillsNode.isDirectory, isTrue);
+      expect(skillsNode.children.map((c) => c.name), contains('voice'));
     });
   });
 

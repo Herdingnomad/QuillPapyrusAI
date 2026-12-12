@@ -38,16 +38,15 @@ class _IngestDropzoneDialogState extends ConsumerState<IngestDropzoneDialog> {
     try {
       final pickedPaths = await NativePickerLauncherDialog.showFilePicker(
         context,
-        title: 'Select Ingest File',
-        subtitle: 'Select a PDF document or photo for Gemma 4 Vision.',
+        title: 'Import File into Workspace',
+        subtitle: 'Select any file: .textpack, .zip, PDF, image, audio, Markdown, HTML, RTF, or attachment.',
         icon: Icons.file_upload_outlined,
         iconColor: GruvboxColors.aqua,
         actionButtonLabel: 'Open System File Picker',
         onLaunchPicker: () async {
           final result = await FilePickerPlatform.instance.pickFiles(
-            dialogTitle: 'Select Journal Export or Photo',
-            type: FileType.custom,
-            allowedExtensions: ['pdf', 'png', 'jpg', 'jpeg', 'webp'],
+            dialogTitle: 'Select File to Import',
+            type: FileType.any,
           );
           if (result.isNotEmpty && result.first.path != null) {
             return [result.first.path!];
@@ -239,7 +238,7 @@ class _IngestDropzoneDialogState extends ConsumerState<IngestDropzoneDialog> {
                   children: [
                     Expanded(
                       child: TactilePressable(
-                        tooltip: 'Choose an image or PDF to ingest',
+                        tooltip: 'Choose any file (.textpack, .zip, PDF, image, audio, HTML, RTF, etc.) to import',
                         onTap: _isProcessing ? null : _pickAndIngestFile,
                         child: Container(
                           padding: const EdgeInsets.all(16),
@@ -258,7 +257,7 @@ class _IngestDropzoneDialogState extends ConsumerState<IngestDropzoneDialog> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                'PDF or Image',
+                                'Any File / Bundle',
                                 style: TextStyle(color: GruvboxColors.gray, fontSize: 11),
                               ),
                             ],

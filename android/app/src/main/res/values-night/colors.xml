@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Gruvbox Dark default for Dark Mode -->
+    <color name="widget_bg">#1D2021</color>
+    <color name="widget_surface">#282828</color>
+    <color name="widget_surface_elevated">#3C3836</color>
+    <color name="widget_border">#504945</color>
+    <color name="widget_fg">#EBDBB2</color>
+    <color name="widget_fg_muted">#A89984</color>
+    <color name="widget_hint">#7C6F64</color>
+    <color name="widget_accent_primary">#B8BB26</color>
+    <color name="widget_accent_secondary">#FABD2F</color>
+    <color name="widget_accent_tertiary">#8EC07C</color>
+    <color name="widget_on_accent">#1D2021</color>
+    <color name="widget_ripple">#33EBDBB2</color>
+</resources>

@@ -1,6 +1,7 @@
 import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/services/database_service.dart';
 import 'package:quill_papyrus_ai/services/saf_storage_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 
 class DocumentChunk {
@@ -66,12 +67,18 @@ class IndexerService {
         return; // Skip models folder and hidden folders
       }
 
-      if (node.isDirectory) {
+      if (node.isTextBundle) {
+        final mdFile = await TextBundleService.findMarkdownFile(node.uri);
+        if (mdFile != null) {
+          final content = await storage.readFile(mdFile.path);
+          await indexFile(mdFile.path, node.name, currentParent, content);
+        }
+      } else if (node.isDirectory) {
         final folderName = node.path.isNotEmpty ? node.path : node.name;
         for (final child in node.children) {
           await processNode(child, folderName);
         }
-      } else if (nameLower.endsWith('.md')) {
+      } else if (nameLower.endsWith('.md') || nameLower.endsWith('.markdown')) {
         final content = await storage.readFile(node.uri);
         await indexFile(node.uri, node.name, currentParent, content);
       }

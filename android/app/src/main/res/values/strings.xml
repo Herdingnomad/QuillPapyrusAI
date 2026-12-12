@@ -3,6 +3,42 @@
     <string name="app_name">Quill &amp; Papyrus AI</string>
     <string name="widget_name">Quick Note</string>
     <string name="widget_description">Take an instant note or view recent scratchpad entries</string>
+
+    <!-- Widget labels & accessibility -->
+    <string name="widget_daily">Daily</string>
+    <string name="widget_daily_desc">Open today\'s daily note</string>
+    <string name="widget_voice">Voice</string>
+    <string name="widget_voice_desc">Record a voice note</string>
+    <string name="widget_tap_to_type">Tap to type quick note…</string>
+    <string name="widget_type_cta">Type</string>
+    <string name="widget_type_desc">Type a quick note</string>
+    <string name="widget_recent_default_title">Tap to capture your thoughts</string>
+    <string name="widget_recent_default_snippet">On-device Markdown studio with local Gemma AI</string>
+    <string name="widget_recent_card_desc">Open recent note</string>
+
+    <!-- Quick Capture dialog -->
+    <string name="quick_capture_title">Quick Capture</string>
+    <string name="quick_capture_subtitle_quick">Saves instantly to QuickNotes/</string>
+    <string name="quick_capture_subtitle_daily">Appends instantly to today\'s Daily Note</string>
+    <string name="quick_capture_hint">Type note, ideas, or tasks…</string>
+    <string name="quick_capture_open_app">Open in App</string>
+    <string name="quick_capture_save">Save Note</string>
+    <string name="quick_capture_saving">Saving…</string>
+    <string name="quick_capture_close_desc">Close quick capture</string>
+    <string name="quick_capture_target_quick">Quick Note</string>
+    <string name="quick_capture_target_daily">Daily Note</string>
+    <string name="quick_capture_empty_toast">Please enter a note</string>
+    <string name="quick_capture_saved_quick_toast">Saved to QuickNotes</string>
+    <string name="quick_capture_saved_daily_toast">Appended to today\'s Daily Note</string>
+    <string name="quick_capture_saved_fallback_toast">Saved to app storage (workspace not writable)</string>
+    <string name="quick_capture_failed_toast">Failed to save note</string>
+    <string name="quick_capture_draft_saved_toast">Draft kept for next time</string>
+    <string name="quick_capture_discard_title">Discard unsaved note?</string>
+    <string name="quick_capture_discard_message">You have unsaved text. You can discard it or keep it as a draft for next time.</string>
+    <string name="quick_capture_keep_draft">Keep Draft</string>
+    <string name="quick_capture_discard">Discard</string>
+
+    <!-- App Shortcuts -->
     <string name="shortcut_quick_note_short">Quick Note</string>
     <string name="shortcut_quick_note_long">Take a Quick Note</string>
     <string name="shortcut_daily_note_short">Daily Note</string>

@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:background="@drawable/bg_widget_gruvbox"
+    android:paddingStart="10dp"
+    android:paddingEnd="10dp"
+    android:paddingTop="6dp"
+    android:paddingBottom="6dp">
+
+    <ImageView
+        android:id="@+id/widget_app_icon"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:layout_marginEnd="8dp"
+        android:src="@mipmap/ic_launcher"
+        android:contentDescription="@string/app_name" />
+
+    <!-- Tap to Type Compact Pill -->
+    <LinearLayout
+        android:id="@+id/widget_tap_to_type_bar"
+        android:layout_width="0dp"
+        android:layout_height="40dp"
+        android:layout_weight="1"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_widget_input_bar"
+        android:contentDescription="@string/widget_type_desc"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp">
+
+        <ImageView
+            android:id="@+id/iv_widget_type_icon"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_note_add" />
+
+        <TextView
+            android:id="@+id/tv_widget_tap_placeholder"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/widget_tap_to_type"
+            android:textColor="@color/widget_fg_muted"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- Daily Note Icon Button -->
+    <LinearLayout
+        android:id="@+id/btn_widget_daily_note"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_widget_button"
+        android:contentDescription="@string/widget_daily_desc"
+        android:gravity="center">
+
+        <ImageView
+            android:id="@+id/iv_widget_daily_icon"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_calendar_today" />
+    </LinearLayout>
+
+    <!-- Voice Note Icon Button -->
+    <LinearLayout
+        android:id="@+id/btn_widget_voice_note"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:background="@drawable/bg_widget_button"
+        android:contentDescription="@string/widget_voice_desc"
+        android:gravity="center">
+
+        <ImageView
+            android:id="@+id/iv_widget_voice_icon"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_mic" />
+    </LinearLayout>
+</LinearLayout>
