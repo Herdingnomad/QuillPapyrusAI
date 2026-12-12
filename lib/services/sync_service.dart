@@ -34,6 +34,14 @@ class SyncService {
     }
     if (Platform.isWindows) {
       return defaultWindowsSyncPath;
+    } else if (Platform.isLinux) {
+      final home = Platform.environment['HOME'] ?? '';
+      if (home.isNotEmpty) {
+        final docsPath = '$home/Documents/QuillPapyrus/Journal-Log';
+        if (Directory(docsPath).existsSync()) return docsPath;
+        return '$home/Documents/Journal-Log';
+      }
+      return '/tmp/Journal-Log';
     } else {
       if (Directory(primaryAndroidSyncPath).existsSync()) {
         return primaryAndroidSyncPath;
@@ -55,6 +63,17 @@ class SyncService {
       if (Directory(defaultWindowsSyncPath).existsSync()) paths.add(defaultWindowsSyncPath);
       final alt = r'C:\Users\jessi\OneDrive\Documents\Journal-Log';
       if (Directory(alt).existsSync()) paths.add(alt);
+    } else if (Platform.isLinux) {
+      final home = Platform.environment['HOME'] ?? '';
+      if (home.isNotEmpty) {
+        for (final candidate in [
+          '$home/Documents/QuillPapyrus/Journal-Log',
+          '$home/Documents/Journal-Log',
+          '$home/Journal-Log',
+        ]) {
+          if (Directory(candidate).existsSync()) paths.add(candidate);
+        }
+      }
     }
     return paths;
   }

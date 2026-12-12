@@ -32,9 +32,11 @@ class AiService {
     _cancelRequested = true;
   }
 
+  static bool get _isDesktopLocalServer => Platform.isWindows || Platform.isLinux;
+
   bool get isModelLoaded {
     if (Platform.isAndroid) return _nativeEngineId != null;
-    if (Platform.isWindows) return _windowsServerProcess != null;
+    if (_isDesktopLocalServer) return _windowsServerProcess != null;
     return false;
   }
   String? get loadedModelPath => _loadedModelPath;
@@ -57,18 +59,21 @@ class AiService {
     }
   }
 
-  /// Discovers available llama-server binary on Windows (e.g. from LM Studio backends or PATH)
+  /// Discovers available llama-server binary on Windows or Linux (e.g. from LM Studio backends or PATH)
   static String? findWindowsLlamaServer() {
-    if (!Platform.isWindows) return null;
+    if (!_isDesktopLocalServer) return null;
 
-    final userProfile = Platform.environment['USERPROFILE'] ?? '';
-    if (userProfile.isNotEmpty) {
-      final backendsDir = Directory(p.join(userProfile, '.lmstudio', 'extensions', 'backends'));
+    final exeName = Platform.isWindows ? 'llama-server.exe' : 'llama-server';
+    final homeDir = Platform.isWindows
+        ? (Platform.environment['USERPROFILE'] ?? '')
+        : (Platform.environment['HOME'] ?? '');
+    if (homeDir.isNotEmpty) {
+      final backendsDir = Directory(p.join(homeDir, '.lmstudio', 'extensions', 'backends'));
       if (backendsDir.existsSync()) {
         final List<File> candidates = [];
         try {
           for (final entity in backendsDir.listSync(recursive: true)) {
-            if (entity is File && p.basename(entity.path).toLowerCase() == 'llama-server.exe') {
+            if (entity is File && p.basename(entity.path).toLowerCase() == exeName) {
               candidates.add(entity);
             }
           }
@@ -93,13 +98,18 @@ class AiService {
       }
     }
 
-    // Fallback: check PATH
+    // Fallback: check PATH (and common Linux bin dirs)
     try {
       final pathEnv = Platform.environment['PATH'] ?? '';
-      for (final part in pathEnv.split(';')) {
+      final sep = Platform.isWindows ? ';' : ':';
+      final dirs = <String>[
+        ...pathEnv.split(sep),
+        if (Platform.isLinux) ...['/usr/local/bin', '/usr/bin', if (homeDir.isNotEmpty) p.join(homeDir, '.local', 'bin')],
+      ];
+      for (final part in dirs) {
         final trimmed = part.trim();
         if (trimmed.isNotEmpty) {
-          final f = File(p.join(trimmed, 'llama-server.exe'));
+          final f = File(p.join(trimmed, exeName));
           if (f.existsSync()) {
             return f.path;
           }
@@ -125,11 +135,11 @@ class AiService {
     }
   }
 
-  /// Loads local LiteRT-LM (.litertlm) model on Android or GGUF model on Windows (local llama-server)
+  /// Loads local LiteRT-LM (.litertlm) model on Android or GGUF model on Windows/Linux (local llama-server)
   Future<bool> loadNativeModel(String modelPath, {int contextSize = 4096}) async {
     if (Platform.isAndroid) {
       return _loadAndroidNativeModel(modelPath, contextSize: contextSize);
-    } else if (Platform.isWindows) {
+    } else if (_isDesktopLocalServer) {
       return _loadWindowsNativeModel(modelPath, contextSize: contextSize);
     }
     _isModelLoading = false;
@@ -426,7 +436,7 @@ class AiService {
       return '';
     }
 
-    if (Platform.isWindows) {
+    if (_isDesktopLocalServer) {
       int? activePort;
       if (_windowsServerProcess != null &&
           await _checkPortResponding(_windowsServerPort, '/health')) {
@@ -499,7 +509,7 @@ class AiService {
       } catch (_) {}
       _nativeEngineId = null;
     }
-    if (Platform.isWindows && _windowsServerProcess != null) {
+    if (_isDesktopLocalServer && _windowsServerProcess != null) {
       try {
         _windowsServerProcess!.kill(ProcessSignal.sigterm);
       } catch (_) {}
@@ -577,15 +587,21 @@ class AiService {
       for (final dirPath in candidateDirs) {
         await scanAndroidDir(Directory(dirPath), 0);
       }
-    } else if (Platform.isWindows) {
-      final userProfile = Platform.environment['USERPROFILE'] ?? '';
+    } else if (_isDesktopLocalServer) {
+      final homeDir = Platform.isWindows
+          ? (Platform.environment['USERPROFILE'] ?? '')
+          : (Platform.environment['HOME'] ?? '');
       final candidateDirs = <String>[];
-      if (userProfile.isNotEmpty) {
-        candidateDirs.add(p.join(userProfile, '.lmstudio', 'models'));
-        candidateDirs.add(p.join(userProfile, '.ollama', 'models'));
-        candidateDirs.add(p.join(userProfile, 'Downloads'));
-        candidateDirs.add(p.join(userProfile, 'Documents', 'QuillPapyrus', 'models'));
-        candidateDirs.add(p.join(userProfile, 'AppData', 'Local', 'QuillPapyrus', 'models'));
+      if (homeDir.isNotEmpty) {
+        candidateDirs.add(p.join(homeDir, '.lmstudio', 'models'));
+        candidateDirs.add(p.join(homeDir, '.ollama', 'models'));
+        candidateDirs.add(p.join(homeDir, 'Downloads'));
+        candidateDirs.add(p.join(homeDir, 'Documents', 'QuillPapyrus', 'models'));
+        if (Platform.isWindows) {
+          candidateDirs.add(p.join(homeDir, 'AppData', 'Local', 'QuillPapyrus', 'models'));
+        } else {
+          candidateDirs.add(p.join(homeDir, '.local', 'share', 'QuillPapyrus', 'models'));
+        }
       }
       try {
         final appDoc = await getApplicationDocumentsDirectory();
@@ -1032,7 +1048,7 @@ class AiService {
           }
         }
       }
-    } else if (Platform.isWindows) {
+    } else if (_isDesktopLocalServer) {
       String? modelPath = config.customModelPath;
       if (modelPath == null || modelPath.isEmpty) {
         modelPath = _loadedModelPath ?? await resolveModelPath(config);

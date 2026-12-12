@@ -1,0 +1,71 @@
+name: Build Linux (Ubuntu / Mint)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    name: Build Linux x64 Release Bundle
+    # ubuntu-22.04 ensures glibc compatibility across both Linux Mint 21.x and Linux Mint 22.x
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libgtk-3-dev \
+            liblzma-dev \
+            libsqlite3-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            zenity
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.47.9'
+          cache: true
+
+      - name: Enable Linux desktop and fetch dependencies
+        run: |
+          flutter config --enable-linux-desktop
+          flutter pub get
+
+      - name: Build Linux x64 Release
+        run: flutter build linux --release
+
+      - name: Package Linux Release Tarball
+        run: |
+          mkdir -p dist
+          tar -czf dist/quill-papyrus-ai-linux-x64.tar.gz -C build/linux/x64/release/bundle .
+
+      - name: Upload Linux x64 Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quill-papyrus-ai-linux-x64
+          path: dist/quill-papyrus-ai-linux-x64.tar.gz
+
+      - name: Attach Linux Bundle to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/quill-papyrus-ai-linux-x64.tar.gz
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -2,12 +2,12 @@
 
 # 🪶 Quill & Papyrus AI
 
-### The Air-Gapped, On-Device AI Markdown IDE & Long-Form Writing Studio for Android & Windows
+### The Air-Gapped, On-Device AI Markdown IDE & Long-Form Writing Studio for Android, Windows & Linux
 
-**100% Offline • Android LiteRT-LM (`.litertlm`) • Windows `llama-server` (`.gguf`) • Local RAG • Zero Telemetry**
+**100% Offline • Android LiteRT-LM (`.litertlm`) • Windows & Linux `llama-server` (`.gguf`) • Local RAG • Zero Telemetry**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Android_8.0+_%7C_Windows-3DDC84.svg?logo=android&logoColor=white)](https://android.com)
+[![Platform](https://img.shields.io/badge/Platform-Android_8.0+_%7C_Windows_%7C_Linux-3DDC84.svg?logo=android&logoColor=white)](https://android.com)
 [![Offline](https://img.shields.io/badge/Network-Air--Gapped_%280_Internet_Permissions%29-red.svg)](android/app/src/main/AndroidManifest.xml)
 [![Android AI](https://img.shields.io/badge/Android_AI-LiteRT--LM_%28GPU%2FNPU%29-purple.svg)](docs/adr/0001-use-litert-lm-on-android.md)
 [![Flutter](https://img.shields.io/badge/Built_With-Flutter_3.x-02569B.svg?logo=flutter&logoColor=white)](https://flutter.dev)
@@ -23,7 +23,7 @@ Most modern "AI writing" apps are thin wrappers around cloud APIs: they require 
 **Quill & Papyrus AI takes the opposite approach.** It is a dedicated, local-first Markdown IDE and long-form authoring studio engineered for on-device **Gemma 4 E2B** and **Gemma 4 E4B** inference executing **directly on your hardware**:
 
 * **Android (Mobile, Foldables, Tablets & Samsung DeX):** Powered by **Google LiteRT-LM** (`flutter_litert_lm` + native `LiteRtLmBridge.kt`) running `.litertlm` / `.task` bundles with GPU (OpenCL) / NPU / CPU (XNNPACK) hardware acceleration, native Gemma 4 turn formatting, and multimodal (vision/audio) support. See [ADR 0001](docs/adr/0001-use-litert-lm-on-android.md).
-* **Windows Desktop:** Powered by local `llama-server.exe` (Vulkan / CUDA / AVX2) or an existing local LM Studio server (`http://127.0.0.1:1234`) running `.gguf` weights.
+* **Windows & Linux Desktop (Ubuntu / Linux Mint):** Powered by local `llama-server` (Vulkan / CUDA / AVX2) or an existing local LM Studio server (`http://127.0.0.1:1234`) running `.gguf` weights.
 * 🚫 **No subscriptions or accounts:** Completely free and open-source.
 * 🔒 **Zero network permissions on Android:** The release [`AndroidManifest.xml`](android/app/src/main/AndroidManifest.xml) omits `android.permission.INTERNET`. The OS physically forbids outbound network calls.
 * ⚡ **Private Document Intelligence:** Your prose, notes, journals, and manuscripts never leave your silicon.
@@ -171,6 +171,10 @@ Because the application is strictly air-gapped, you supply your own model weight
 * [Android Studio & Android SDK](https://developer.android.com/studio) (API 34+) and Android NDK
 * Java 17 (Temurin distribution recommended)
 * Visual Studio with C++ Desktop Development tools (if building for Windows)
+* Linux GTK3/SQLite/GStreamer dev packages (if building on Ubuntu / Linux Mint):
+  ```bash
+  sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libsqlite3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev zenity
+  ```
 
 ### Quickstart
 
@@ -250,6 +254,7 @@ flutter test test/workspace_tool_executor_test.dart
 ├── scripts/
 │   └── ingest.py               # Python Gemma 4 E2B journal artwork cropper & handwriting OCR worker
 ├── test/                       # 30 unit, widget, and service integration test suites
+├── linux/                      # Linux Desktop GTK3 runner and CMake configuration (Ubuntu / Mint)
 ├── windows/                    # Windows Desktop C++ runner and CMake configuration
 ├── design.md                   # System architecture and technical design specification
 ├── plan.md                     # Implementation roadmap and milestone tracking
