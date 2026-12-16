@@ -132,6 +132,43 @@ void main() {
       expect(proposed!.replacementText, '# Chapter 1: Awakening');
       expect(res.result, contains('Inline Diff'));
     });
+
+    test('replace_in_note resolves .textbundle across .md, trailing slash, text.md, and text.markdown variants', () async {
+      final bundleDir = Directory(p.join(tempDir.path, 'Journal Entry - 2026-12-16.textbundle'))
+        ..createSync(recursive: true);
+      final innerMd = File(p.join(bundleDir.path, 'text.markdown'))
+        ..writeAsStringSync('---\ntitle: Old\n---\n\n# Entry\n');
+
+      for (final pathVariant in [
+        'Journal Entry - 2026-12-16.textbundle',
+        'Journal Entry - 2026-12-16.textbundle/',
+        'Journal Entry - 2026-12-16.textbundle/text.md',
+        'Journal Entry - 2026-12-16.md',
+        'text.markdown',
+      ]) {
+        ProposedNoteEdit? proposed;
+        final res = await executor.execute(
+          call: ParsedToolCall(
+            name: 'replace_in_note',
+            arguments: {
+              'path': pathVariant,
+              'find': 'title: Old',
+              'replace': 'title: Updated Frontmatter',
+            },
+            rawMatch: '<replace_in_note path="$pathVariant"><find>title: Old</find><replace>title: Updated Frontmatter</replace></replace_in_note>',
+          ),
+          workspaceRoot: tempDir.path,
+          activeDocPath: innerMd.path,
+          onProposedEdit: (edit) async {
+            proposed = edit;
+          },
+        );
+
+        expect(proposed, isNotNull, reason: 'Failed to resolve variant: $pathVariant');
+        expect(p.canonicalize(proposed!.filePath), p.canonicalize(innerMd.path));
+        expect(res.result, contains('Inline Diff'));
+      }
+    });
   });
 
   group('AiService.transcribeAudio Validation', () {

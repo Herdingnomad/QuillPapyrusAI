@@ -120,8 +120,8 @@ class EditorNotifier extends StateNotifier<EditorState> {
   final SafStorageService _storage;
   final void Function(String uri, String content)? onFileSaved;
 
-  static const Duration hotExitDebounceDuration = Duration(milliseconds: 150);
-  static const Duration writeBackDebounceDuration = Duration(milliseconds: 500);
+  static const Duration hotExitDebounceDuration = Duration(milliseconds: 250);
+  static const Duration writeBackDebounceDuration = Duration(milliseconds: 1500);
 
   final Map<String, Timer> _hotExitTimers = {};
   final Map<String, Timer> _writeBackTimers = {};
@@ -144,6 +144,33 @@ class EditorNotifier extends StateNotifier<EditorState> {
     });
   }
 
+  /// Safely marks [savedText] as the persisted `savedContent` for [uri] WITHOUT
+  /// overwriting any newer keystrokes typed while the async disk write was in flight.
+  Future<void> _markContentSaved(
+    String uri,
+    String savedText, {
+    bool rescheduleIfDirty = true,
+  }) async {
+    final preIndex = state.tabs.indexWhere((t) => t.uri == uri);
+    if (preIndex == -1) return;
+
+    if (state.tabs[preIndex].content == savedText) {
+      await DatabaseService.instance.deleteDraft(uri);
+    }
+
+    final postIndex = state.tabs.indexWhere((t) => t.uri == uri);
+    if (postIndex == -1) return;
+
+    final liveTab = state.tabs[postIndex];
+    final newTabs = List<EditorTab>.from(state.tabs);
+    newTabs[postIndex] = liveTab.copyWith(savedContent: savedText);
+    state = state.copyWith(tabs: newTabs);
+
+    if (rescheduleIfDirty && liveTab.content != savedText) {
+      _scheduleDebouncedWriteBack(uri);
+    }
+  }
+
   Future<void> _performAtomicWriteBack(String uri) async {
     final index = state.tabs.indexWhere((t) => t.uri == uri);
     if (index == -1) return;
@@ -153,16 +180,11 @@ class EditorNotifier extends StateNotifier<EditorState> {
       return;
     }
 
+    final contentToSave = tab.content;
     try {
-      await _storage.writeFile(tab.uri, tab.content);
-      await DatabaseService.instance.deleteDraft(tab.uri);
-
-      if (index < state.tabs.length && state.tabs[index].uri == uri) {
-        final newTabs = List<EditorTab>.from(state.tabs);
-        newTabs[index] = tab.copyWith(savedContent: tab.content);
-        state = state.copyWith(tabs: newTabs);
-      }
-      onFileSaved?.call(tab.uri, tab.content);
+      await _storage.writeFile(tab.uri, contentToSave);
+      await _markContentSaved(tab.uri, contentToSave);
+      onFileSaved?.call(tab.uri, contentToSave);
     } catch (_) {}
   }
 
@@ -178,24 +200,16 @@ class EditorNotifier extends StateNotifier<EditorState> {
     }
     _writeBackTimers.clear();
 
-    final newTabs = List<EditorTab>.from(state.tabs);
-    bool changed = false;
-
-    for (int i = 0; i < newTabs.length; i++) {
-      final tab = newTabs[i];
+    final snapshot = List<EditorTab>.from(state.tabs);
+    for (final tab in snapshot) {
       if (!tab.isBinaryViewer && tab.content != tab.savedContent) {
+        final contentToSave = tab.content;
         try {
-          await _storage.writeFile(tab.uri, tab.content);
-          await DatabaseService.instance.deleteDraft(tab.uri);
-          newTabs[i] = tab.copyWith(savedContent: tab.content);
-          changed = true;
-          onFileSaved?.call(tab.uri, tab.content);
+          await _storage.writeFile(tab.uri, contentToSave);
+          await _markContentSaved(tab.uri, contentToSave, rescheduleIfDirty: false);
+          onFileSaved?.call(tab.uri, contentToSave);
         } catch (_) {}
       }
-    }
-
-    if (changed) {
-      state = state.copyWith(tabs: newTabs);
     }
   }
 
@@ -633,53 +647,41 @@ class EditorNotifier extends StateNotifier<EditorState> {
     }
 
     final activeTab = state.tabs[state.activeTabIndex];
-    if (activeTab.isPdf || activeTab.content == activeTab.savedContent) {
+    if (activeTab.isBinaryViewer || activeTab.content == activeTab.savedContent) {
       await DatabaseService.instance.deleteDraft(activeTab.uri);
       return;
     }
 
+    final contentToSave = activeTab.content;
     try {
       _hotExitTimers[activeTab.uri]?.cancel();
       _hotExitTimers.remove(activeTab.uri);
       _writeBackTimers[activeTab.uri]?.cancel();
       _writeBackTimers.remove(activeTab.uri);
 
-      await _storage.writeFile(activeTab.uri, activeTab.content);
-      await DatabaseService.instance.deleteDraft(activeTab.uri);
-
-      final newTabs = List<EditorTab>.from(state.tabs);
-      newTabs[state.activeTabIndex] = activeTab.copyWith(savedContent: activeTab.content);
-
-      state = state.copyWith(tabs: newTabs);
-      onFileSaved?.call(activeTab.uri, activeTab.content);
+      await _storage.writeFile(activeTab.uri, contentToSave);
+      await _markContentSaved(activeTab.uri, contentToSave);
+      onFileSaved?.call(activeTab.uri, contentToSave);
     } catch (_) {}
   }
 
   /// Saves all dirty tabs
   Future<void> saveAllFiles() async {
-    final newTabs = List<EditorTab>.from(state.tabs);
-    bool changed = false;
-
-    for (int i = 0; i < newTabs.length; i++) {
-      final tab = newTabs[i];
+    final snapshot = List<EditorTab>.from(state.tabs);
+    for (final tab in snapshot) {
       if (!tab.isBinaryViewer && tab.content != tab.savedContent) {
+        final contentToSave = tab.content;
         try {
           _hotExitTimers[tab.uri]?.cancel();
           _hotExitTimers.remove(tab.uri);
           _writeBackTimers[tab.uri]?.cancel();
           _writeBackTimers.remove(tab.uri);
 
-          await _storage.writeFile(tab.uri, tab.content);
-          await DatabaseService.instance.deleteDraft(tab.uri);
-          newTabs[i] = tab.copyWith(savedContent: tab.content);
-          changed = true;
-          onFileSaved?.call(tab.uri, tab.content);
+          await _storage.writeFile(tab.uri, contentToSave);
+          await _markContentSaved(tab.uri, contentToSave);
+          onFileSaved?.call(tab.uri, contentToSave);
         } catch (_) {}
       }
-    }
-
-    if (changed) {
-      state = state.copyWith(tabs: newTabs);
     }
   }
 

@@ -1168,6 +1168,8 @@ Rules:
     const placeholders = {
       'note.md',
       'folder/note.md',
+      'text.md',
+      'text.markdown',
       'current',
       'current.md',
       'current_note',
@@ -1194,6 +1196,16 @@ Rules:
     return placeholders.contains(lower);
   }
 
+  /// If [normalizedPath] points to a file inside a `.textbundle/` (e.g. `MyNote.textbundle/text.md`),
+  /// returns the `.textbundle` relative path (`MyNote.textbundle`), otherwise `null`.
+  static String? _stripInnerBundleFile(String normalizedPath) {
+    final match = RegExp(
+      r'^(.*?\.textbundle)/[^/]+$',
+      caseSensitive: false,
+    ).firstMatch(normalizedPath);
+    return match?.group(1);
+  }
+
   File? _resolveExistingFile({
     required String pathArg,
     required String workspaceRoot,
@@ -1202,27 +1214,55 @@ Rules:
     bool includePdf = false,
     bool includeAudio = false,
   }) {
-    final cleaned = normalizeNotePath(pathArg).replaceFirst(RegExp(r'^/+'), '');
+    var cleaned = normalizeNotePath(pathArg)
+        .replaceFirst(RegExp(r'^/+'), '')
+        .replaceFirst(RegExp(r'/+$'), '');
 
-    // 0. Resolve generic active-document placeholders directly to the currently open file
+    // 0. Resolve generic active-document placeholders (including bare `text.markdown`/`text.md`)
+    //    or direct matches against the active document's bundle/file name directly to activeDocPath.
     if (activeDocPath != null &&
         activeDocPath.isNotEmpty &&
-        _isActiveDocPlaceholder(cleaned) &&
         File(activeDocPath).existsSync()) {
-      return File(activeDocPath);
+      if (_isActiveDocPlaceholder(cleaned)) {
+        return File(activeDocPath);
+      }
+      final activeBundleRoot = TextBundleService.bundleRootForFile(activeDocPath);
+      final activeDisplayName = p.basename(activeBundleRoot ?? activeDocPath).toLowerCase();
+      final activeStem = activeDisplayName
+          .replaceFirst(RegExp(r'\.(textbundle|md|markdown|txt)$'), '');
+      final cleanedInnerBundle = _stripInnerBundleFile(cleaned);
+      final cleanedTargetName = p.basename(cleanedInnerBundle ?? cleaned).toLowerCase();
+      final cleanedStem = cleanedTargetName
+          .replaceFirst(RegExp(r'\.(textbundle|md|markdown|txt)$'), '');
+      if (cleanedTargetName == activeDisplayName ||
+          (activeStem.isNotEmpty && cleanedStem == activeStem)) {
+        return File(activeDocPath);
+      }
     }
 
     // 1. Direct relative path from scoped folder or workspace root
+    final innerBundleRel = _stripInnerBundleFile(cleaned);
     final lowerCleaned = cleaned.toLowerCase();
+    final withoutMdExt = (lowerCleaned.endsWith('.md') || lowerCleaned.endsWith('.markdown'))
+        ? cleaned.replaceFirst(RegExp(r'\.(md|markdown)$', caseSensitive: false), '')
+        : null;
     final candidates = <String?>[
       if (scopedFolderPath != null && scopedFolderPath.isNotEmpty) ...[
         _safeJoin(scopedFolderPath, cleaned, confineTo: workspaceRoot),
+        if (innerBundleRel != null)
+          _safeJoin(scopedFolderPath, innerBundleRel, confineTo: workspaceRoot),
+        if (withoutMdExt != null)
+          _safeJoin(scopedFolderPath, '$withoutMdExt.textbundle', confineTo: workspaceRoot),
         if (!lowerCleaned.endsWith('.textbundle') && !lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.pdf'))
           _safeJoin(scopedFolderPath, '$cleaned.textbundle', confineTo: workspaceRoot),
         if (!lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.pdf') && !lowerCleaned.endsWith('.textbundle'))
           _safeJoin(scopedFolderPath, '$cleaned.md', confineTo: workspaceRoot),
       ],
       _safeJoin(workspaceRoot, cleaned, confineTo: workspaceRoot),
+      if (innerBundleRel != null)
+        _safeJoin(workspaceRoot, innerBundleRel, confineTo: workspaceRoot),
+      if (withoutMdExt != null)
+        _safeJoin(workspaceRoot, '$withoutMdExt.textbundle', confineTo: workspaceRoot),
       if (includeAudio)
         _safeJoin(workspaceRoot, p.join('Assets', 'VoiceNotes', p.basename(cleaned)), confineTo: workspaceRoot),
       if (!lowerCleaned.endsWith('.textbundle') && !lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.pdf'))
@@ -1245,9 +1285,11 @@ Rules:
     }
 
     // 2. Basename match inside scoped folder, then workspace root (handles .md, .textbundle, .pdf, and audio)
-    final targetLower = p.basename(cleaned).toLowerCase();
-    final targetWithMd = targetLower.endsWith('.md') ? targetLower : '$targetLower.md';
-    final targetWithBundle = targetLower.endsWith('.textbundle') ? targetLower : '$targetLower.textbundle';
+    final effectiveForBase = innerBundleRel ?? cleaned;
+    final targetLower = p.basename(effectiveForBase).toLowerCase();
+    final targetNoExt = targetLower.replaceFirst(RegExp(r'\.(md|markdown|txt|textbundle)$'), '');
+    final targetWithMd = targetLower.endsWith('.md') ? targetLower : '$targetNoExt.md';
+    final targetWithBundle = targetLower.endsWith('.textbundle') ? targetLower : '$targetNoExt.textbundle';
     final targetWithPdf = targetLower.endsWith('.pdf') ? targetLower : '$targetLower.pdf';
     final searchDirs = [
       if (scopedFolderPath != null && scopedFolderPath.isNotEmpty && Directory(scopedFolderPath).existsSync())
