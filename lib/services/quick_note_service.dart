@@ -95,7 +95,7 @@ ${initialText ?? ''}''';
   }
 
   /// Opens or creates today's Daily note in `Daily-Logs/MM-DD-YY.md` (or `Daily/` for backward compat)
-  Future<String?> openOrCreateDailyNote() async {
+  Future<String?> openOrCreateDailyNote({bool includeDefaultNativeSection = true}) async {
     try {
       final root = await _ensureWorkspaceRoot();
       await ensureVaultDirectories();
@@ -133,7 +133,8 @@ ${initialText ?? ''}''';
         final readableDate = '${monthNames[now.month - 1]} ${now.day}, ${now.year}';
         final initialTime = _formatTime(now);
 
-        final content = '''---
+        final content = includeDefaultNativeSection
+            ? '''---
 date: $isoDate
 sources: [native]
 tags: [daily, journal]
@@ -143,6 +144,14 @@ tags: [daily, journal]
 
 ## $initialTime - Native Entry
 - [ ] 
+'''
+            : '''---
+date: $isoDate
+sources: [native]
+tags: [daily, journal]
+---
+
+# Daily Log — $readableDate
 ''';
         await _storage.writeFile(targetPath, content);
       }
@@ -169,7 +178,7 @@ tags: [daily, journal]
     String? sourceTag,
   }) async {
     try {
-      final dailyPath = await openOrCreateDailyNote();
+      final dailyPath = await openOrCreateDailyNote(includeDefaultNativeSection: false);
       if (dailyPath == null) return null;
 
       final file = File(dailyPath);
@@ -201,8 +210,7 @@ tags: [daily, journal]
               ? '\n'
               : '\n\n';
 
-      final newBlock = '''---
-$blockHeader
+      final newBlock = '''$blockHeader
 $content
 ''';
 

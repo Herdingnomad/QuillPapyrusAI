@@ -3,7 +3,12 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:quill_papyrus_ai/providers/editor_provider.dart';
+import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
+import 'package:quill_papyrus_ai/services/ai_service.dart';
+import 'package:quill_papyrus_ai/services/saf_storage_service.dart';
 import 'package:quill_papyrus_ai/services/textbundle_service.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
   group('TextBundleService', () {
@@ -64,7 +69,7 @@ void main() {
       expect(await File(mdRes.savedFilePath).exists(), isTrue);
     });
 
-    test('converts a plain .md file with local images into a .textbundle', () async {
+    test('converts a plain .md file with local images into a .textbundle and removes original duplicate .md', () async {
       final tempDir = await Directory.systemTemp.createTemp('quill_tb_convert_');
       addTearDown(() async {
         if (await tempDir.exists()) await tempDir.delete(recursive: true);
@@ -85,6 +90,7 @@ void main() {
       final text = await convertedMd.readAsString();
       expect(text, contains('![Barn](assets/barn.jpg)'));
       expect(await File(p.join(convertedMd.parent.path, 'assets', 'barn.jpg')).exists(), isTrue);
+      expect(await mdFile.exists(), isFalse, reason: 'Original .md should be moved into the .textbundle with no leftover duplicate');
     });
 
     test('exports .textbundle as .textpack and .zip, lists entries, and extracts safely', () async {
@@ -223,6 +229,65 @@ void main() {
       final plain = TextBundleService.rtfToPlainText(rtf);
       expect(plain, contains('Hello World'));
       expect(plain, contains('Second line!'));
+    });
+
+    test('createDailyJournalTextBundle creates today entry as .textbundle with YAML frontmatter', () async {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+
+      final tempDir = await Directory.systemTemp.createTemp('quill_tb_daily_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final notifier = WorkspaceNotifier(SafStorageService());
+      await notifier.loadWorkspace(tempDir.path);
+      final created = await notifier.createDailyJournalTextBundle();
+
+      expect(created, isNotNull);
+      expect(created!.bundleName, endsWith('.textbundle'));
+      expect(created.bundleName, startsWith('Journal Entry - '));
+      final mdFile = File(created.mdFilePath);
+      expect(await mdFile.exists(), isTrue);
+      final content = await mdFile.readAsString();
+      expect(content, startsWith('---'));
+      expect(content, contains('title: Journal Entry - '));
+      expect(await File(p.join(mdFile.parent.path, 'info.json')).exists(), isTrue);
+      expect(await Directory(p.join(mdFile.parent.path, 'assets')).exists(), isTrue);
+    });
+
+    test('EditorNotifier.openFile resolves .textbundle directory path safely without empty/crash', () async {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+
+      final tempDir = await Directory.systemTemp.createTemp('quill_tb_open_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final tbMd = await TextBundleService.createTextBundle(
+        parentDir: tempDir.path,
+        title: 'Daily Log',
+        initialContent: '# Daily Log\n\nChecked the north pasture.\n',
+      );
+      final bundleDirPath = tbMd.parent.path;
+
+      final editor = EditorNotifier(SafStorageService());
+      addTearDown(editor.dispose);
+
+      // Passing the .textbundle directory path should automatically resolve to text.markdown
+      await editor.openFile(bundleDirPath, 'Daily Log.textbundle');
+      expect(editor.state.activeTab, isNotNull);
+      expect(editor.state.activeTab!.uri, equals(tbMd.path));
+      expect(editor.state.activeTab!.fileName, equals('Daily Log.textbundle'));
+      expect(editor.state.activeTab!.content, contains('Checked the north pasture.'));
+
+      // AI frontmatter generation strips .textbundle from fallbackTitle cleanly
+      final fm = await AiService().generateFrontMatterForDocument(
+        documentContent: '',
+        fallbackTitle: 'Daily Log.textbundle',
+      );
+      expect(fm.title, equals('Daily Log'));
     });
   });
 }

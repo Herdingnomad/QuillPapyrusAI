@@ -13,6 +13,7 @@ import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/compiler_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/quick_open_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/theme_manager_dialog.dart';
+import 'package:quill_papyrus_ai/widgets/editor/voice_recorder_sheet.dart';
 
 class DesktopWindowBar extends ConsumerWidget {
   const DesktopWindowBar({super.key});
@@ -210,6 +211,13 @@ class DesktopWindowBar extends ConsumerWidget {
                   icon: Icons.add,
                   tooltip: 'Quick Note (Ctrl+N)',
                   onTap: () => ref.read(quickNoteServiceProvider).createQuickNote(),
+                ),
+
+                // Record Voice Memo
+                _HeaderIconButton(
+                  icon: Icons.mic_none_rounded,
+                  tooltip: 'Record Voice Memo',
+                  onTap: () => VoiceRecorderSheet.show(context),
                 ),
 
                 // Export Document

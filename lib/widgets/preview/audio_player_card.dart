@@ -5,7 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
+import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/audio_playback_service.dart';
+import 'package:quill_papyrus_ai/services/quick_note_service.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
 
@@ -52,15 +54,16 @@ class _AudioPlayerCardState extends ConsumerState<AudioPlayerCard> {
 
       if (!mounted) return;
 
-      // Insert transcribed text right below the audio tag in the active document if open
+      // Insert transcribed text right below the audio tag in the active markdown document,
+      // or append to today's Daily Note if the audio file was opened directly as a tab.
       final activeTab = ref.read(editorProvider).activeTab;
-      if (activeTab != null) {
+      if (activeTab != null && !activeTab.isBinaryViewer) {
         final currentContent = activeTab.content;
         final escapedPath = RegExp.escape(p.basename(widget.audioPath));
         final audioPattern = RegExp(r'(!\[\[.*?' + escapedPath + r'.*?\]\]|\[.*?\]\(.*?' + escapedPath + r'.*?\))');
 
         String newContent;
-        final transcribedBlock = '\n\n### Transcription\n$transcription\n';
+        final transcribedBlock = '\n\n$transcription\n';
 
         if (audioPattern.hasMatch(currentContent)) {
           newContent = currentContent.replaceFirstMapped(audioPattern, (m) {
@@ -72,7 +75,19 @@ class _AudioPlayerCardState extends ConsumerState<AudioPlayerCard> {
 
         ref.read(editorProvider.notifier).updateActiveTabContent(newContent);
         await ref.read(editorProvider.notifier).saveCurrentTab();
+      } else {
+        final relEmbed = '![[Assets/VoiceNotes/$fileName]]';
+        final combinedContent = '''$relEmbed
+
+$transcription''';
+        await ref.read(quickNoteServiceProvider).appendEntryToDailyNote(
+          sectionTitle: 'Voice Memo',
+          content: combinedContent,
+          sourceTag: 'voice',
+        );
       }
+
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
 
       if (!mounted) return;
 

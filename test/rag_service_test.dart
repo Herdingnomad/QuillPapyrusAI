@@ -50,5 +50,18 @@ Detailed instructions go here.
       expect(context, isNot(contains('NOTES IN FOLDER')));
       expect(context, isNot(contains('Chapter 2.md')));
     });
+
+    test('displays .textbundle bundle name instead of text.markdown in Active Document Context', () async {
+      final rag = RagService();
+      final context = await rag.buildPromptContext(
+        query: 'update yaml frontmatter',
+        currentDocUri: '/vault/Journal/Journal Entry - 2026-12-13.textbundle/text.markdown',
+        currentDocContent: '# Morning Notes\nCoffee on the porch.',
+        parentFolder: 'Journal',
+      );
+
+      expect(context, contains('Active Document Context (Journal Entry - 2026-12-13.textbundle)'));
+      expect(context, isNot(contains('(text.markdown)')));
+    });
   });
 }

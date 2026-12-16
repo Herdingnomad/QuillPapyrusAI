@@ -442,28 +442,6 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
             ),
           ),
         ],
-        if (widget.node.isTextBundle) ...[
-          PopupMenuItem(
-            value: 'export_textpack',
-            child: Row(
-              children: [
-                Icon(Icons.unarchive_outlined, size: 16, color: GruvboxColors.purple),
-                SizedBox(width: 8),
-                Text('Export as .textpack', style: TextStyle(color: GruvboxColors.fg)),
-              ],
-            ),
-          ),
-          PopupMenuItem(
-            value: 'export_zip',
-            child: Row(
-              children: [
-                Icon(Icons.folder_zip_outlined, size: 16, color: GruvboxColors.orange),
-                SizedBox(width: 8),
-                Text('Export as .zip', style: TextStyle(color: GruvboxColors.fg)),
-              ],
-            ),
-          ),
-        ],
         if (widget.node.isArchive) ...[
           PopupMenuItem(
             value: 'open_archive',
@@ -571,10 +549,6 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
         _showCreateTextBundleDialog(context, ref);
       } else if (value == 'new_folder') {
         _showCreateDialog(context, ref, isFolder: true);
-      } else if (value == 'export_textpack') {
-        _exportTextBundle(context, ref, extension: '.textpack');
-      } else if (value == 'export_zip') {
-        _exportTextBundle(context, ref, extension: '.zip');
       } else if (value == 'open_archive') {
         ref.read(editorProvider.notifier).openFile(widget.node.uri, widget.node.name);
       } else if (value == 'extract_archive') {
@@ -875,19 +849,32 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
 
   Future<void> _convertToTextBundle(BuildContext context, WidgetRef ref) async {
     try {
+      final editorNotifier = ref.read(editorProvider.notifier);
+      await editorNotifier.flushPendingWrites();
+
       final workspaceRoot = ref.read(workspaceProvider).rootUri;
+      final oldUri = widget.node.uri;
+      final wasOpen = ref.read(editorProvider).tabs.any((t) => t.uri == oldUri || p.equals(t.uri, oldUri));
       final mdFile = await TextBundleService.convertMarkdownToTextBundle(
-        mdFilePath: widget.node.uri,
+        mdFilePath: oldUri,
         workspaceRoot: workspaceRoot,
       );
+      final bundleName = p.basename(mdFile.parent.path);
+
+      if (wasOpen) {
+        editorNotifier.updateFileUri(oldUri, mdFile.path, newFileName: bundleName);
+        await editorNotifier.reloadFile(mdFile.path);
+      } else {
+        await editorNotifier.openFile(mdFile.path, bundleName);
+      }
+
       await ref.read(workspaceProvider.notifier).refreshWorkspace();
-      await ref.read(editorProvider.notifier).openFile(mdFile.path, p.basename(mdFile.parent.path));
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: GruvboxColors.bg2,
             content: Text(
-              'Created ${p.basename(mdFile.parent.path)} with bundled assets',
+              'Converted to $bundleName with bundled assets',
               style: TextStyle(color: GruvboxColors.green),
             ),
           ),
@@ -899,49 +886,6 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
           SnackBar(
             backgroundColor: GruvboxColors.bg2,
             content: Text('Conversion failed: $e', style: TextStyle(color: GruvboxColors.red)),
-          ),
-        );
-      }
-    }
-  }
-
-  Future<void> _exportTextBundle(
-    BuildContext context,
-    WidgetRef ref, {
-    required String extension,
-  }) async {
-    try {
-      final stem = widget.node.name.replaceAll(RegExp(r'\.textbundle$', caseSensitive: false), '');
-      final parentDir = p.dirname(widget.node.uri);
-      var outputPath = p.join(parentDir, '$stem$extension');
-      int counter = 2;
-      while (await File(outputPath).exists()) {
-        outputPath = p.join(parentDir, '${stem}_$counter$extension');
-        counter++;
-      }
-
-      await TextBundleService.exportTextBundle(
-        bundleDirPath: widget.node.uri,
-        outputPath: outputPath,
-      );
-      await ref.read(workspaceProvider.notifier).refreshWorkspace();
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: GruvboxColors.bg2,
-            content: Text(
-              'Exported ${p.basename(outputPath)}',
-              style: TextStyle(color: GruvboxColors.green),
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: GruvboxColors.bg2,
-            content: Text('Export failed: $e', style: TextStyle(color: GruvboxColors.red)),
           ),
         );
       }

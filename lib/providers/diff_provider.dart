@@ -50,7 +50,9 @@ class DiffNotifier extends StateNotifier<DiffState> {
     if (activeTab == null) return;
 
     final content = activeTab.content;
-    if (proposal.selectionStart <= content.length && proposal.selectionEnd <= content.length) {
+    if (proposal.selectionStart >= 0 &&
+        proposal.selectionStart <= proposal.selectionEnd &&
+        proposal.selectionEnd <= content.length) {
       final updatedContent = content.replaceRange(
         proposal.selectionStart,
         proposal.selectionEnd,

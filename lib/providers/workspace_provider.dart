@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/models/workspace_state.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
@@ -9,6 +10,7 @@ import 'package:quill_papyrus_ai/services/database_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/indexer_service.dart';
 import 'package:quill_papyrus_ai/services/saf_storage_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 
 /// Service provider for SafStorageService (singleton)
 final safStorageServiceProvider = Provider<SafStorageService>((ref) => SafStorageService());
@@ -339,6 +341,43 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
       await _storage.writeFile(newUri, '$frontMatter\n# $title\n\n');
       await refreshWorkspace();
       return newUri;
+    } catch (e) {
+      state = state.copyWith(
+        status: WorkspaceStatus.error,
+        errorMessage: e.toString(),
+      );
+      return null;
+    }
+  }
+
+  /// Creates a daily journal entry as a `.textbundle` package with full pre-filled YAML frontmatter
+  Future<({String mdFilePath, String bundleName})?> createDailyJournalTextBundle({
+    String? customTitle,
+    String? parentDir,
+  }) async {
+    final targetDir = parentDir ?? state.selectedFolderUri ?? state.rootUri;
+    if (targetDir == null) return null;
+    final now = DateTime.now();
+    final dateStr =
+        "${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+    final title = customTitle ?? 'Journal Entry - $dateStr';
+
+    final frontMatter = FrontMatterService.generateFullFrontMatter(
+      title: title,
+      date: now,
+    );
+
+    try {
+      final mdFile = await TextBundleService.createTextBundle(
+        parentDir: targetDir,
+        title: title,
+        initialContent: '$frontMatter\n# $title\n\n',
+      );
+      await refreshWorkspace();
+      return (
+        mdFilePath: mdFile.path,
+        bundleName: p.basename(mdFile.parent.path),
+      );
     } catch (e) {
       state = state.copyWith(
         status: WorkspaceStatus.error,

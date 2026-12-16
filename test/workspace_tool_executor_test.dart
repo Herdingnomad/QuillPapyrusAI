@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/services/workspace_tool_executor.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -331,6 +332,103 @@ multi-line markdown without JSON escaping!
         scopedFolderPath: farmFolder.path,
       );
       expect(fuzzyRead.result, contains('Mark (The Druid)'));
+    });
+
+    test('recognizes .textbundle notes across list_files, read_file, search_notes, find_by_tag, replace_in_note, and create_note', () async {
+      final tbMd = await TextBundleService.createTextBundle(
+        parentDir: farmFolder.path,
+        title: 'Journal Entry - 2026-12-13',
+        initialContent: '''---
+title: Old Title
+date: 2026-12-13
+tags: [journal, morning]
+---
+
+# Morning Notes
+Drank dark roast coffee and checked the goats.
+''',
+      );
+      // Put a decoy .txt inside assets/ to make sure AI doesn't list internal assets as notes
+      await File(p.join(tbMd.parent.path, 'assets', 'caption.txt')).writeAsString('internal asset');
+
+      // 0. Tool instructions explicitly document .textbundle support
+      final instructions = WorkspaceToolExecutor.buildToolInstructions(scopedFolderName: 'Farm-Log');
+      expect(instructions, contains('.textbundle'));
+
+      // 1. list_files lists the .textbundle cleanly without leaking internal text.markdown or assets
+      final listed = await executor.execute(
+        call: const ParsedToolCall(name: 'list_files', arguments: {'folder': 'Farm-Log'}, rawMatch: ''),
+        workspaceRoot: tempRoot.path,
+      );
+      expect(listed.result.toLowerCase(), contains('farm-log/journal entry - 2026-12-13.textbundle'));
+      expect(listed.result, isNot(contains('text.markdown')));
+      expect(listed.result, isNot(contains('caption.txt')));
+
+      // 2. read_file resolves by .textbundle name, stem without extension, and explicit inner path
+      for (final queryPath in [
+        'Journal Entry - 2026-12-13.textbundle',
+        'Journal Entry - 2026-12-13',
+        'Farm-Log/Journal Entry - 2026-12-13.textbundle',
+      ]) {
+        final readRes = await executor.execute(
+          call: ParsedToolCall(name: 'read_file', arguments: {'path': queryPath}, rawMatch: ''),
+          workspaceRoot: tempRoot.path,
+          scopedFolderPath: farmFolder.path,
+        );
+        expect(readRes.result, contains('Drank dark roast coffee'), reason: 'Failed to read via "$queryPath"');
+        expect(readRes.result.toLowerCase(), contains('journal entry - 2026-12-13.textbundle'));
+      }
+
+      // 3. find_by_tag finds frontmatter tags inside .textbundle and displays bundle path
+      final tagged = await executor.execute(
+        call: const ParsedToolCall(name: 'find_by_tag', arguments: {'tag': 'morning'}, rawMatch: ''),
+        workspaceRoot: tempRoot.path,
+      );
+      expect(tagged.result.toLowerCase(), contains('farm-log/journal entry - 2026-12-13.textbundle'));
+
+      // 4. replace_in_note updates YAML frontmatter inside .textbundle and reports bundle name
+      ProposedNoteEdit? captured;
+      final replaceRes = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'replace_in_note',
+          arguments: {
+            'path': 'Journal Entry - 2026-12-13.textbundle',
+            'find': 'title: Old Title',
+            'replace': 'title: Morning Coffee & Goats',
+          },
+          rawMatch: '',
+        ),
+        workspaceRoot: tempRoot.path,
+        scopedFolderPath: farmFolder.path,
+        onProposedEdit: (edit) async {
+          captured = edit;
+        },
+      );
+      expect(replaceRes.result, contains('Inline Diff'));
+      expect(captured, isNotNull);
+      expect(p.equals(captured!.filePath, tbMd.path), isTrue);
+      expect(captured!.fileName, equalsIgnoringCase('Journal Entry - 2026-12-13.textbundle'));
+      expect(captured!.replacementText, equals('title: Morning Coffee & Goats'));
+
+      // 5. create_note with .textbundle creates a valid TextBundle v2 package
+      final createRes = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'create_note',
+          arguments: {
+            'path': 'Field Sketch.textbundle',
+            'content': '# Field Sketch\nNotes from the ridge.',
+          },
+          rawMatch: '',
+        ),
+        workspaceRoot: tempRoot.path,
+        scopedFolderPath: farmFolder.path,
+      );
+      expect(createRes.didModifyFiles, isTrue);
+      final createdBundleDir = Directory(p.join(farmFolder.path, 'Field Sketch.textbundle'));
+      expect(await createdBundleDir.exists(), isTrue);
+      expect(await File(p.join(createdBundleDir.path, 'info.json')).exists(), isTrue);
+      expect(await Directory(p.join(createdBundleDir.path, 'assets')).exists(), isTrue);
+      expect(await File(p.join(createdBundleDir.path, 'text.markdown')).readAsString(), contains('Notes from the ridge.'));
     });
   });
 }

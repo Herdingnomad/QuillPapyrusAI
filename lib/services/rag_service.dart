@@ -1,5 +1,6 @@
 import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/services/indexer_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 
 class RagContextBlock {
   final String fileName;
@@ -55,9 +56,14 @@ class RagService {
     // 1. Document Context (active open document or scoped notes)
     final hasActiveDoc = currentDocContent != null && currentDocContent.trim().isNotEmpty;
     if (hasActiveDoc) {
-      final docTitle = currentDocUri != null
-          ? p.basename(currentDocUri)
-          : (parentFolder != null ? 'Scoped Folder Notes: $parentFolder' : 'Workspace Notes');
+      final bundleRoot = currentDocUri != null
+          ? TextBundleService.bundleRootForFile(currentDocUri)
+          : null;
+      final docTitle = bundleRoot != null
+          ? p.basename(bundleRoot)
+          : (currentDocUri != null
+              ? p.basename(currentDocUri)
+              : (parentFolder != null ? 'Scoped Folder Notes: $parentFolder' : 'Workspace Notes'));
       final headerLabel = singleDocumentFocus
           ? '=== Focused Single Document Context ($docTitle) ==='
           : '=== Active Document Context ($docTitle) ===';

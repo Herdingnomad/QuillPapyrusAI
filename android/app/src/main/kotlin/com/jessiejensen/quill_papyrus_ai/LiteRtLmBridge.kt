@@ -3,6 +3,9 @@ package com.jessiejensen.quill_papyrus_ai
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -22,8 +25,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -345,6 +351,174 @@ class LiteRtLmBridge(
         return outFile.absolutePath
     }
 
+    /**
+     * Validates an audio file and ensures it is in 16kHz mono 16-bit PCM WAV format
+     * required by LiteRT-LM's native Gemma 4 audio encoder. Legacy `.m4a`/`.aac`/`.mp3`
+     * voice memos are decoded on-device via Android MediaExtractor + MediaCodec.
+     */
+    private fun prepareAudioForLiteRt(rawPath: String): String {
+        val srcFile = File(rawPath)
+        if (!srcFile.exists() || srcFile.length() == 0L) {
+            throw IllegalArgumentException("Audio file not found or empty: $rawPath")
+        }
+        if (rawPath.lowercase().endsWith(".wav")) {
+            return rawPath
+        }
+
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(rawPath)
+            var audioTrackIndex = -1
+            var inputFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    audioTrackIndex = i
+                    inputFormat = fmt
+                    break
+                }
+            }
+            if (audioTrackIndex < 0 || inputFormat == null) {
+                throw IllegalArgumentException("No audio track found in file: $rawPath")
+            }
+
+            extractor.selectTrack(audioTrackIndex)
+            val mime = inputFormat.getString(MediaFormat.KEY_MIME)!!
+            var sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channelCount = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(inputFormat, null, null, 0)
+            codec.start()
+
+            val pcmOut = ByteArrayOutputStream()
+            val bufferInfo = MediaCodec.BufferInfo()
+            var sawInputEOS = false
+            var sawOutputEOS = false
+
+            while (!sawOutputEOS) {
+                if (!sawInputEOS) {
+                    val inIdx = codec.dequeueInputBuffer(10_000)
+                    if (inIdx >= 0) {
+                        val inBuf = codec.getInputBuffer(inIdx)!!
+                        val sampleSize = extractor.readSampleData(inBuf, 0)
+                        if (sampleSize < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            sawInputEOS = true
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val outFmt = codec.outputFormat
+                        if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        }
+                        if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            channelCount = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null && bufferInfo.size > 0) {
+                            outBuf.position(bufferInfo.offset)
+                            outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                            val chunk = ByteArray(bufferInfo.size)
+                            outBuf.get(chunk)
+                            pcmOut.write(chunk)
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            sawOutputEOS = true
+                        }
+                    }
+                }
+            }
+
+            val rawPcm = pcmOut.toByteArray()
+            if (rawPcm.isEmpty()) {
+                throw IllegalArgumentException("Decoded audio stream was empty: $rawPath")
+            }
+
+            // Convert 16-bit little-endian interleaved PCM to mono
+            val totalShorts = rawPcm.size / 2
+            val shortBuf = ByteBuffer.wrap(rawPcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            val frameCount = totalShorts / channelCount.coerceAtLeast(1)
+            val mono = ShortArray(frameCount)
+            if (channelCount <= 1) {
+                shortBuf.get(mono)
+            } else {
+                for (i in 0 until frameCount) {
+                    var sum = 0
+                    for (c in 0 until channelCount) {
+                        sum += shortBuf.get(i * channelCount + c).toInt()
+                    }
+                    mono[i] = (sum / channelCount).toShort()
+                }
+            }
+
+            // Resample linearly to 16000 Hz if needed
+            val targetRate = 16000
+            val finalMono = if (sampleRate == targetRate || sampleRate <= 0) {
+                mono
+            } else {
+                val outLen = ((mono.size.toLong() * targetRate) / sampleRate).toInt().coerceAtLeast(1)
+                val resampled = ShortArray(outLen)
+                val ratio = sampleRate.toDouble() / targetRate.toDouble()
+                for (i in 0 until outLen) {
+                    val srcPos = i * ratio
+                    val idx0 = srcPos.toInt().coerceIn(0, mono.size - 1)
+                    val idx1 = (idx0 + 1).coerceIn(0, mono.size - 1)
+                    val frac = srcPos - idx0
+                    resampled[i] = (mono[idx0] * (1.0 - frac) + mono[idx1] * frac).toInt().toShort()
+                }
+                resampled
+            }
+
+            val outFile = File(context.cacheDir, "litert_audio_${System.currentTimeMillis()}.wav")
+            writePcm16Wav(outFile, finalMono, targetRate)
+            return outFile.absolutePath
+        } finally {
+            try { codec?.stop() } catch (_: Exception) {}
+            try { codec?.release() } catch (_: Exception) {}
+            try { extractor.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun writePcm16Wav(file: File, samples: ShortArray, sampleRate: Int) {
+        val dataSize = samples.size * 2
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(36 + dataSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16) // PCM chunk size
+            putShort(1) // PCM format
+            putShort(1) // mono
+            putInt(sampleRate)
+            putInt(sampleRate * 2) // byte rate
+            putShort(2) // block align
+            putShort(16) // bits per sample
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(dataSize)
+        }
+        val pcmBytes = ByteBuffer.allocate(dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        for (s in samples) {
+            pcmBytes.putShort(s)
+        }
+        FileOutputStream(file).use { fos ->
+            fos.write(header.array())
+            fos.write(pcmBytes.array())
+        }
+    }
+
     private fun parseContents(contentsList: List<Map<String, Any>>): Contents {
         val parts = mutableListOf<Content>()
         for (content in contentsList) {
@@ -354,7 +528,10 @@ class LiteRtLmBridge(
                     val safePath = prepareImageForLiteRt(content["path"] as String)
                     parts.add(Content.ImageFile(safePath))
                 }
-                "audioFile" -> parts.add(Content.AudioFile(content["path"] as String))
+                "audioFile" -> {
+                    val safeAudioPath = prepareAudioForLiteRt(content["path"] as String)
+                    parts.add(Content.AudioFile(safeAudioPath))
+                }
             }
         }
         return Contents.of(parts)

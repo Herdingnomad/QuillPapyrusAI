@@ -18,11 +18,13 @@ import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/providers/skill_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/ai_service.dart';
+import 'package:quill_papyrus_ai/services/asset_resolver_service.dart';
 import 'package:quill_papyrus_ai/services/audio_recording_service.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/pdf_service.dart';
 import 'package:quill_papyrus_ai/services/skill_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
@@ -655,7 +657,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                         : GruvboxColors.fgMuted,
                     size: 19,
                   ),
-                  tooltip: 'Attach image or PDF for AI analysis',
+                  tooltip: 'Attach image, PDF, or voice memo for AI analysis',
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
@@ -695,7 +697,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                     style: TextStyle(color: GruvboxColors.fg, fontSize: 13),
                     decoration: InputDecoration(
                       hintText: _attachedAudioPath != null
-                          ? 'Add instruction or tap Send to transcribe...'
+                          ? 'Add context or tap Send to run voice prompt...'
                           : (_attachedPdfPaths.isNotEmpty
                               ? 'Ask about attached PDF or tap Send...'
                               : (_attachedImagePaths.isNotEmpty
@@ -961,8 +963,22 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     final rawText = _inputController.text.trim();
     final imagePaths = List<String>.from(_attachedImagePaths);
     final pdfPaths = List<String>.from(_attachedPdfPaths);
-    final audioPath = _attachedAudioPath;
-    final audioDuration = _attachedAudioDuration;
+    var audioPath = _attachedAudioPath;
+    var audioDuration = _attachedAudioDuration;
+
+    // If the user is actively recording a voice clip and taps Send, stop & attach automatically
+    final recState = ref.read(audioRecordingProvider);
+    if (recState.isRecording && audioPath == null) {
+      final elapsed = recState.elapsed;
+      final savedPath = await ref.read(audioRecordingProvider.notifier).stopRecording();
+      if (savedPath != null) {
+        audioPath = savedPath;
+        audioDuration = elapsed;
+      } else if (mounted) {
+        final err = ref.read(audioRecordingProvider).errorMessage ?? 'Could not save recording';
+        _showGruvboxToast(context, err, color: GruvboxColors.red);
+      }
+    }
 
     if (rawText.isEmpty && imagePaths.isEmpty && pdfPaths.isEmpty && audioPath == null) return;
 
@@ -974,6 +990,9 @@ class _AiPanelState extends ConsumerState<AiPanel> {
         _attachedAudioPath = null;
         _attachedAudioDuration = null;
       });
+    }
+    if (audioPath != null) {
+      ref.read(audioRecordingProvider.notifier).reset();
     }
 
     // Resolve active skills + any explicit leading `/skill-id` slash command
@@ -1040,6 +1059,11 @@ class _AiPanelState extends ConsumerState<AiPanel> {
           if (nameLower == 'models' || node.name.startsWith('.')) {
             return; // Skip models folder & hidden folders
           }
+          if (node.isTextBundle) {
+            directoryFiles!.add(node.path.isNotEmpty ? node.path : node.name);
+            scopedMarkdownFiles.add(node);
+            return;
+          }
           if (!node.isDirectory) {
             final isIgnored = nameLower.startsWith('.') ||
                 nameLower.endsWith('.gguf') ||
@@ -1095,6 +1119,8 @@ class _AiPanelState extends ConsumerState<AiPanel> {
         }
       } else if (activeTab != null && activeTab.isArchive == true) {
         docContent = null;
+      } else if (activeTab != null && activeTab.isAudio == true) {
+        docContent = '--- Active Audio File: ${activeTab.fileName} ---\nPath: ${activeTab.uri}';
       } else {
         docContent = activeTab?.content;
       }
@@ -1118,8 +1144,12 @@ class _AiPanelState extends ConsumerState<AiPanel> {
           charsUsed += activeSnippet.length;
         }
 
+        final activeBundleRoot = docUri != null ? TextBundleService.bundleRootForFile(docUri) : null;
         final remainingFiles = scopedMarkdownFiles
-            .where((f) => docUri == null || f.uri != docUri)
+            .where((f) =>
+                docUri == null ||
+                (f.uri != docUri &&
+                    (activeBundleRoot == null || !p.equals(f.uri, activeBundleRoot))))
             .toList();
         if (remainingFiles.isNotEmpty && charsUsed < maxChars) {
           final perFileCap = ((maxChars - charsUsed) / remainingFiles.length)
@@ -1128,7 +1158,13 @@ class _AiPanelState extends ConsumerState<AiPanel> {
           for (final fileNode in remainingFiles) {
             if (charsUsed >= maxChars) break;
             try {
-              final content = await storage.readFile(fileNode.uri);
+              String readTargetUri = fileNode.uri;
+              if (fileNode.isTextBundle) {
+                final mdFile = await TextBundleService.findMarkdownFile(fileNode.uri);
+                if (mdFile == null) continue;
+                readTargetUri = mdFile.path;
+              }
+              final content = await storage.readFile(readTargetUri);
               final clean = FrontMatterService.stripFrontMatter(content).trim();
               if (clean.isNotEmpty) {
                 final budgetRemaining = maxChars - charsUsed;
@@ -1209,7 +1245,8 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       onProposedEdit: (edit) async {
         if (!mounted) return;
         final currentEditor = ref.read(editorProvider);
-        if (currentEditor.activeTab?.uri != edit.filePath) {
+        final activeUri = currentEditor.activeTab?.uri;
+        if (activeUri == null || (activeUri != edit.filePath && !p.equals(activeUri, edit.filePath))) {
           await ref.read(editorProvider.notifier).openFile(edit.filePath, edit.fileName);
         }
         if (!mounted) return;
@@ -1224,11 +1261,14 @@ class _AiPanelState extends ConsumerState<AiPanel> {
           actionTitle: edit.actionTitle,
         );
         ref.read(diffProvider.notifier).showProposal(proposal);
-        ref.read(editorProvider.notifier).highlightRange(
-          offset: start,
-          length: (end - start).clamp(1, tabContent.length - start),
-          color: GruvboxColors.yellow,
-        );
+        if (tabContent.isNotEmpty && start < tabContent.length) {
+          final remainingLen = tabContent.length - start;
+          ref.read(editorProvider.notifier).highlightRange(
+            offset: start,
+            length: (end - start).clamp(1, remainingLen),
+            color: GruvboxColors.yellow,
+          );
+        }
         _showGruvboxToast(
           context,
           'Review proposed edit to ${edit.fileName} (Accept / Reject)',
@@ -2692,15 +2732,19 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   Future<void> _pickImageAttachment(BuildContext context) async {
     try {
       final result = await FilePickerPlatform.instance.pickFiles(
-        dialogTitle: 'Select Image or PDF for AI Analysis',
+        dialogTitle: 'Select Image, PDF, or Audio for AI Analysis',
         type: FileType.custom,
-        allowedExtensions: ['png', 'jpg', 'jpeg', 'webp', 'pdf'],
+        allowedExtensions: ['png', 'jpg', 'jpeg', 'webp', 'pdf', 'wav', 'm4a', 'mp3', 'aac', 'ogg', 'flac'],
       );
       if (result.isNotEmpty && result.first.path != null && mounted) {
         final path = result.first.path!;
         final isPdf = path.toLowerCase().endsWith('.pdf');
+        final isAud = AssetResolverService.isAudio(path);
         setState(() {
-          if (isPdf) {
+          if (isAud) {
+            _attachedAudioPath = path;
+            _attachedAudioDuration = null;
+          } else if (isPdf) {
             if (!_attachedPdfPaths.contains(path)) {
               _attachedPdfPaths.add(path);
             }
@@ -2727,14 +2771,18 @@ class _AiPanelState extends ConsumerState<AiPanel> {
         if (context.mounted) {
           _showGruvboxToast(
             context,
-            'Voice clip ready (${_formatDuration(elapsed)}) — tap Send to transcribe',
+            'Voice prompt ready (${_formatDuration(elapsed)}) — tap Send',
             color: GruvboxColors.green,
             duration: const Duration(seconds: 2),
           );
         }
+      } else if (context.mounted) {
+        final err = ref.read(audioRecordingProvider).errorMessage ?? 'Could not save voice recording';
+        _showGruvboxToast(context, err, color: GruvboxColors.red);
       }
     } else {
       try {
+        notifier.reset();
         final tempDir = await getTemporaryDirectory();
         final ts = DateTime.now().millisecondsSinceEpoch;
         final dest = p.join(tempDir.path, 'quill_voice_chat_$ts.wav');

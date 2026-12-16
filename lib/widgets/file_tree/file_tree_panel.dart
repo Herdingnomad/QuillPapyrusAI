@@ -444,6 +444,8 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                         onSelected: (value) {
                           if (value == 'journal') {
                             _createDailyJournal(context);
+                          } else if (value == 'journal_textbundle') {
+                            _createDailyJournalTextBundle(context, targetFolderUri);
                           } else if (value == 'templates') {
                             showTemplateManagerDialog(context, ref);
                           } else if (value == 'themes') {
@@ -555,6 +557,16 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                                 Icon(Icons.today, color: GruvboxColors.green, size: 16),
                                 SizedBox(width: 8),
                                 Text("New Today's Entry", style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'journal_textbundle',
+                            child: Row(
+                              children: [
+                                Icon(Icons.inventory_2_outlined, color: GruvboxColors.purple, size: 16),
+                                const SizedBox(width: 8),
+                                Text("New Today's Entry (.textbundle)", style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
                               ],
                             ),
                           ),
@@ -1044,6 +1056,7 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                 child: Theme(
                   data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
                   child: ExpansionTile(
+                    key: const PageStorageKey('file_tree_tags_section'),
                     initiallyExpanded: false,
                     tilePadding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 0.0),
                     title: Row(
@@ -1156,6 +1169,7 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                 child: Theme(
                   data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
                   child: ExpansionTile(
+                    key: const PageStorageKey('file_tree_topics_section'),
                     initiallyExpanded: false,
                     tilePadding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 0.0),
                     title: Row(
@@ -1518,6 +1532,26 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
           content: Text('Created $name with YAML Frontmatter', style: TextStyle(color: GruvboxColors.green)),
         ),
       );
+    }
+  }
+
+  Future<void> _createDailyJournalTextBundle(BuildContext context, String parentDir) async {
+    final created = await ref
+        .read(workspaceProvider.notifier)
+        .createDailyJournalTextBundle(parentDir: parentDir);
+    if (created != null && context.mounted) {
+      await ref.read(editorProvider.notifier).openFile(created.mdFilePath, created.bundleName);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg1,
+            content: Text(
+              'Created ${created.bundleName} with YAML Frontmatter',
+              style: TextStyle(color: GruvboxColors.green),
+            ),
+          ),
+        );
+      }
     }
   }
 

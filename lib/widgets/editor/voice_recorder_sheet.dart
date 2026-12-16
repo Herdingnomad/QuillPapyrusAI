@@ -16,6 +16,15 @@ import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
 class VoiceRecorderSheet extends ConsumerStatefulWidget {
   const VoiceRecorderSheet({super.key});
 
+  /// Builds the canonical 16kHz PCM WAV output path inside `Assets/VoiceNotes`
+  /// so recordings are playable everywhere AND natively compatible with on-device AI transcription.
+  static String buildVoiceMemoPath(String voiceDir, [DateTime? now]) {
+    final dt = now ?? DateTime.now();
+    final timestamp =
+        '${dt.year}${dt.month.toString().padLeft(2, '0')}${dt.day.toString().padLeft(2, '0')}_${dt.hour.toString().padLeft(2, '0')}${dt.minute.toString().padLeft(2, '0')}${dt.second.toString().padLeft(2, '0')}';
+    return p.join(voiceDir, 'Voice_$timestamp.wav');
+  }
+
   static Future<void> show(BuildContext context) {
     return showModalBottomSheet(
       context: context,
@@ -31,6 +40,8 @@ class VoiceRecorderSheet extends ConsumerStatefulWidget {
 
 class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
   bool _isSavingOrTranscribing = false;
+  bool _isErrorStatus = false;
+  bool _savedSuccessfully = false;
   String? _statusMessage;
 
   @override
@@ -39,15 +50,29 @@ class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _initiateRecording());
   }
 
+  @override
+  void dispose() {
+    if (!_savedSuccessfully) {
+      final recState = ref.read(audioRecordingProvider);
+      if (recState.isRecording || recState.isPaused) {
+        ref.read(audioRecordingProvider.notifier).cancelRecording();
+      }
+    }
+    super.dispose();
+  }
+
   Future<void> _initiateRecording() async {
+    if (!mounted) return;
+    ref.read(audioRecordingProvider.notifier).reset();
+
     final dirs = await ref.read(quickNoteServiceProvider).ensureVaultDirectories();
     final voiceDir = dirs['voiceNotes']!;
+    final targetPath = VoiceRecorderSheet.buildVoiceMemoPath(voiceDir);
 
-    final now = DateTime.now();
-    final timestamp = '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
-    final targetPath = p.join(voiceDir, 'Voice_$timestamp.m4a');
-
-    await ref.read(audioRecordingProvider.notifier).startRecording(targetPath);
+    await ref.read(audioRecordingProvider.notifier).startRecording(
+      targetPath,
+      forSpeechToText: true,
+    );
   }
 
   String _formatDuration(Duration d) {
@@ -60,16 +85,22 @@ class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
     if (_isSavingOrTranscribing) return;
     setState(() {
       _isSavingOrTranscribing = true;
+      _isErrorStatus = false;
       _statusMessage = 'Saving raw voice memo...';
     });
 
     try {
+      final file = File(filePath);
+      if (!await file.exists() || await file.length() <= 0) {
+        throw StateError('Audio file is missing or empty: ${p.basename(filePath)}');
+      }
+
       final fileName = p.basename(filePath);
       final relPath = 'Assets/VoiceNotes/$fileName';
       final mediaEmbed = '![[$relPath]]';
 
       final activeTab = ref.read(editorProvider).activeTab;
-      if (activeTab != null) {
+      if (activeTab != null && !activeTab.isBinaryViewer) {
         final currentContent = activeTab.content;
         final separator = currentContent.endsWith('\n\n')
             ? ''
@@ -87,6 +118,8 @@ class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
         );
       }
 
+      _savedSuccessfully = true;
+      ref.read(audioRecordingProvider.notifier).reset();
       await ref.read(workspaceProvider.notifier).refreshWorkspace();
 
       if (!mounted) return;
@@ -104,6 +137,7 @@ class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
       if (mounted) {
         setState(() {
           _isSavingOrTranscribing = false;
+          _isErrorStatus = true;
           _statusMessage = 'Error: $e';
         });
       }
@@ -114,11 +148,16 @@ class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
     if (_isSavingOrTranscribing) return;
     setState(() {
       _isSavingOrTranscribing = true;
+      _isErrorStatus = false;
       _statusMessage = 'Transcribing voice memo with AI...';
     });
 
     try {
       final file = File(filePath);
+      if (!await file.exists() || await file.length() <= 0) {
+        throw StateError('Audio file is missing or empty: ${p.basename(filePath)}');
+      }
+
       final fileName = p.basename(filePath);
       final relPath = 'Assets/VoiceNotes/$fileName';
       final mediaEmbed = '![[$relPath]]';
@@ -128,12 +167,11 @@ class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
 
       final combinedContent = '''$mediaEmbed
 
-### Transcription
 $transcription
 ''';
 
       final activeTab = ref.read(editorProvider).activeTab;
-      if (activeTab != null) {
+      if (activeTab != null && !activeTab.isBinaryViewer) {
         final currentContent = activeTab.content;
         final separator = currentContent.endsWith('\n\n')
             ? ''
@@ -145,12 +183,14 @@ $transcription
         await ref.read(editorProvider.notifier).saveCurrentTab();
       } else {
         await ref.read(quickNoteServiceProvider).appendEntryToDailyNote(
-          sectionTitle: 'Voice Memo (Transcribed)',
-          content: combinedContent,
+          sectionTitle: 'Voice Memo',
+          content: combinedContent.trimRight(),
           sourceTag: 'voice',
         );
       }
 
+      _savedSuccessfully = true;
+      ref.read(audioRecordingProvider.notifier).reset();
       await ref.read(workspaceProvider.notifier).refreshWorkspace();
 
       if (!mounted) return;
@@ -168,6 +208,7 @@ $transcription
       if (mounted) {
         setState(() {
           _isSavingOrTranscribing = false;
+          _isErrorStatus = true;
           _statusMessage = 'Transcription error: $e';
         });
       }
@@ -308,15 +349,26 @@ $transcription
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: GruvboxColors.aqua),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        _statusMessage!,
-                        style: TextStyle(color: GruvboxColors.aqua, fontSize: 12),
+                      if (!_isErrorStatus) ...[
+                        SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: GruvboxColors.aqua),
+                        ),
+                        const SizedBox(width: 8),
+                      ] else ...[
+                        Icon(Icons.error_outline, size: 15, color: GruvboxColors.red),
+                        const SizedBox(width: 6),
+                      ],
+                      Flexible(
+                        child: Text(
+                          _statusMessage!,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: _isErrorStatus ? GruvboxColors.red : GruvboxColors.aqua,
+                            fontSize: 12,
+                          ),
+                        ),
                       ),
                     ],
                   ),

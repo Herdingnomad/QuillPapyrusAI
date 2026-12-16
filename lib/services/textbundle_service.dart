@@ -182,8 +182,8 @@ class TextBundleService {
   }
 
   /// Converts an existing `.md` note into a sibling `.textbundle` directory,
-  /// copying any locally referenced images/media into `assets/` and rewriting their Markdown links.
-  /// Keeps the original `.md` file intact (non-destructive).
+  /// moving the original `.md` file into the bundle as `text.markdown` (no leftover duplicate `.md`),
+  /// copying any locally referenced images/media into `assets/`, and rewriting their Markdown links.
   static Future<File> convertMarkdownToTextBundle({
     required String mdFilePath,
     String? workspaceRoot,
@@ -197,13 +197,24 @@ class TextBundleService {
     final baseName = p.basenameWithoutExtension(mdFilePath);
     final rawContent = await sourceFile.readAsString();
 
-    final mdOutFile = await createTextBundle(
-      parentDir: parentDir,
-      title: baseName,
-      initialContent: rawContent,
-    );
-    final bundleDir = mdOutFile.parent.path;
+    final safeBase = _sanitizeFileName(baseName.trim().isEmpty ? 'Untitled' : baseName.trim());
+    final bundleBase = safeBase.toLowerCase().endsWith('.textbundle')
+        ? safeBase
+        : '$safeBase.textbundle';
+
+    var bundleDirObj = Directory(p.join(parentDir, bundleBase));
+    int counter = 2;
+    while (await bundleDirObj.exists()) {
+      final stem = bundleBase.substring(0, bundleBase.length - '.textbundle'.length);
+      bundleDirObj = Directory(p.join(parentDir, '${stem}_$counter.textbundle'));
+      counter++;
+    }
+
+    await bundleDirObj.create(recursive: true);
+    final bundleDir = bundleDirObj.path;
     final assetsDir = p.join(bundleDir, 'assets');
+    await Directory(assetsDir).create(recursive: true);
+    await File(p.join(bundleDir, 'info.json')).writeAsString(defaultInfoJson);
 
     final copiedMap = <String, String>{};
 
@@ -255,6 +266,19 @@ class TextBundleService {
       if (newRel != null) {
         final alt = p.basenameWithoutExtension(rawTarget);
         updated = updated.replaceRange(m.start, m.end, '![$alt]($newRel)');
+      }
+    }
+
+    // Move the original .md file into the bundle as text.markdown so no duplicate remains
+    final mdOutPath = p.join(bundleDir, 'text.markdown');
+    File mdOutFile;
+    try {
+      mdOutFile = await sourceFile.rename(mdOutPath);
+    } catch (_) {
+      mdOutFile = File(mdOutPath);
+      await mdOutFile.writeAsString(rawContent);
+      if (await mdOutFile.exists() && await sourceFile.exists()) {
+        await sourceFile.delete();
       }
     }
 

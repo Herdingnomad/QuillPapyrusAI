@@ -1,0 +1,309 @@
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:quill_papyrus_ai/models/editor_tab.dart';
+import 'package:quill_papyrus_ai/providers/ai_provider.dart';
+import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
+import 'package:quill_papyrus_ai/services/ai_service.dart';
+import 'package:quill_papyrus_ai/services/quick_note_service.dart';
+import 'package:quill_papyrus_ai/services/workspace_tool_executor.dart';
+import 'package:quill_papyrus_ai/widgets/editor/voice_recorder_sheet.dart';
+
+void main() {
+  group('WorkspaceToolExecutor Voice Memo Discovery & Transcription', () {
+    late Directory tempDir;
+    late File wavFile;
+    late File m4aFile;
+    late Directory chaptersDir;
+    late WorkspaceToolExecutor executor;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('quill_voice_tool_test_');
+      final voiceDir = Directory(p.join(tempDir.path, 'Assets', 'VoiceNotes'))
+        ..createSync(recursive: true);
+      chaptersDir = Directory(p.join(tempDir.path, 'Chapters'))
+        ..createSync(recursive: true);
+
+      wavFile = File(p.join(voiceDir.path, 'Voice_20261216_093000.wav'))
+        ..writeAsBytesSync(List<int>.filled(64, 1));
+      m4aFile = File(p.join(voiceDir.path, 'Voice_20261216_094500.m4a'))
+        ..writeAsBytesSync(List<int>.filled(64, 2));
+      File(p.join(chaptersDir.path, 'Chapter1.md'))
+          .writeAsStringSync('# Chapter 1\n\n![[Assets/VoiceNotes/Voice_20261216_093000.wav]]\n');
+
+      executor = WorkspaceToolExecutor();
+    });
+
+    tearDown(() {
+      try {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+    });
+
+    test('list_files discovers voice memo audio files in Assets/VoiceNotes', () async {
+      final res = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'list_files',
+          arguments: {},
+          rawMatch: '<tool_call>{"name":"list_files","arguments":{}}</tool_call>',
+        ),
+        workspaceRoot: tempDir.path,
+      );
+
+      expect(res.result, contains('Assets/VoiceNotes/Voice_20261216_093000.wav'));
+      expect(res.result, contains('Assets/VoiceNotes/Voice_20261216_094500.m4a'));
+    });
+
+    test('transcribe_audio finds voice memo by basename even when scoped to another folder', () async {
+      File? receivedFile;
+      final res = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'transcribe_audio',
+          arguments: {'path': 'Voice_20261216_093000.wav'},
+          rawMatch: '<tool_call>{"name":"transcribe_audio","arguments":{"path":"Voice_20261216_093000.wav"}}</tool_call>',
+        ),
+        workspaceRoot: tempDir.path,
+        scopedFolderPath: chaptersDir.path,
+        audioTranscriber: (file) async {
+          receivedFile = file;
+          return 'Remember to revise the opening scene with stronger imagery.';
+        },
+      );
+
+      expect(receivedFile, isNotNull);
+      expect(p.canonicalize(receivedFile!.path), p.canonicalize(wavFile.path));
+      expect(res.result, contains('Remember to revise the opening scene with stronger imagery.'));
+    });
+
+    test('read_file on an audio file dispatches to audioTranscriber instead of failing', () async {
+      File? receivedFile;
+      final res = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'read_file',
+          arguments: {'path': 'Assets/VoiceNotes/Voice_20261216_094500.m4a'},
+          rawMatch: '<tool_call>{"name":"read_file","arguments":{"path":"Assets/VoiceNotes/Voice_20261216_094500.m4a"}}</tool_call>',
+        ),
+        workspaceRoot: tempDir.path,
+        audioTranscriber: (file) async {
+          receivedFile = file;
+          return 'Legacy M4A memo transcript.';
+        },
+      );
+
+      expect(receivedFile, isNotNull);
+      expect(p.canonicalize(receivedFile!.path), p.canonicalize(m4aFile.path));
+      expect(res.result, contains('Legacy M4A memo transcript.'));
+    });
+
+    test('buildToolInstructions documents transcribe_audio tool and activeDocRelPath', () {
+      final instructions = WorkspaceToolExecutor.buildToolInstructions(
+        activeDocRelPath: 'Chapters/Chapter1.md',
+      );
+      expect(instructions, contains('transcribe_audio'));
+      expect(instructions, contains('Chapters/Chapter1.md'));
+    });
+
+    test('replace_in_note resolves active document when model emits a generic placeholder path', () async {
+      final chapterFile = File(p.join(chaptersDir.path, 'Chapter1.md'));
+      ProposedNoteEdit? proposed;
+      final res = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'replace_in_note',
+          arguments: {
+            'path': 'folder/note.md',
+            'find': '# Chapter 1',
+            'replace': '# Chapter 1: Awakening',
+          },
+          rawMatch: '<replace_in_note path="folder/note.md"><find># Chapter 1</find><replace># Chapter 1: Awakening</replace></replace_in_note>',
+        ),
+        workspaceRoot: tempDir.path,
+        activeDocPath: chapterFile.path,
+        onProposedEdit: (edit) async {
+          proposed = edit;
+        },
+      );
+
+      expect(proposed, isNotNull);
+      expect(p.canonicalize(proposed!.filePath), p.canonicalize(chapterFile.path));
+      expect(proposed!.replacementText, '# Chapter 1: Awakening');
+      expect(res.result, contains('Inline Diff'));
+    });
+  });
+
+  group('AiService.transcribeAudio Validation', () {
+    late Directory tempDir;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('quill_ai_audio_test_');
+    });
+
+    tearDown(() {
+      try {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+    });
+
+    test('throws FileSystemException when audio file does not exist', () async {
+      final ai = AiService();
+      final missing = File(p.join(tempDir.path, 'missing.wav'));
+
+      await expectLater(
+        () => ai.transcribeAudio(missing),
+        throwsA(isA<FileSystemException>()),
+      );
+    });
+
+    test('findCompanionMmprojFile discovers matching multimodal projector next to GGUF model', () {
+      final modelDir = Directory(p.join(tempDir.path, 'gemma4'))..createSync(recursive: true);
+      final e2bModel = File(p.join(modelDir.path, 'gemma-4-e2b-it-Q4_K_M.gguf'))..writeAsBytesSync([1]);
+      final e4bModel = File(p.join(modelDir.path, 'gemma-4-e4b-it-Q4_K_M.gguf'))..writeAsBytesSync([1]);
+      final mmprojE2b = File(p.join(modelDir.path, 'mmproj-gemma-4-e2b-f16.gguf'))..writeAsBytesSync([1]);
+      final mmprojE4b = File(p.join(modelDir.path, 'mmproj-gemma-4-e4b-f16.gguf'))..writeAsBytesSync([1]);
+
+      expect(
+        p.canonicalize(AiService.findCompanionMmprojFile(e2bModel.path)!),
+        p.canonicalize(mmprojE2b.path),
+      );
+      expect(
+        p.canonicalize(AiService.findCompanionMmprojFile(e4bModel.path)!),
+        p.canonicalize(mmprojE4b.path),
+      );
+    });
+
+    test('throws StateError when audio file is empty (0 bytes)', () async {
+      final ai = AiService();
+      final empty = File(p.join(tempDir.path, 'empty.wav'))..writeAsBytesSync(const []);
+
+      await expectLater(
+        () => ai.transcribeAudio(empty),
+        throwsA(isA<StateError>()),
+      );
+    });
+  });
+
+  group('VoiceRecorderSheet & EditorTab Audio Contracts', () {
+    test('VoiceRecorderSheet builds a .wav file path for native speech-to-text compatibility', () {
+      final path = VoiceRecorderSheet.buildVoiceMemoPath(
+        '/vault/Assets/VoiceNotes',
+        DateTime(2026, 12, 16, 9, 45, 30),
+      );
+      expect(path.endsWith('Voice_20261216_094530.wav'), isTrue);
+    });
+
+    test('EditorTab recognizes audio files as binary audio viewers', () {
+      const wavTab = EditorTab(
+        uri: '/vault/Assets/VoiceNotes/Voice_20261216_094530.wav',
+        fileName: 'Voice_20261216_094530.wav',
+        content: '',
+        savedContent: '',
+      );
+      const m4aTab = EditorTab(
+        uri: '/vault/Assets/VoiceNotes/memo.m4a',
+        fileName: 'memo.m4a',
+        content: '',
+        savedContent: '',
+      );
+      const mdTab = EditorTab(
+        uri: '/vault/note.md',
+        fileName: 'note.md',
+        content: '# Hello',
+        savedContent: '# Hello',
+      );
+
+      expect(wavTab.isAudio, isTrue);
+      expect(wavTab.isBinaryViewer, isTrue);
+      expect(m4aTab.isAudio, isTrue);
+      expect(m4aTab.isBinaryViewer, isTrue);
+      expect(mdTab.isAudio, isFalse);
+      expect(mdTab.isBinaryViewer, isFalse);
+    });
+
+    test('shouldSuppressToolsForAttachedAudio suppresses workspace tools for direct chat voice clips', () {
+      expect(AiService.shouldSuppressToolsForAttachedAudio(''), isTrue);
+      expect(
+        AiService.shouldSuppressToolsForAttachedAudio(AiService.defaultAudioTranscriptionPrompt),
+        isTrue,
+      );
+      expect(
+        AiService.shouldSuppressToolsForAttachedAudio('Summarize what I just said'),
+        isTrue,
+      );
+      expect(
+        AiService.shouldSuppressToolsForAttachedAudio('Save this into a new note called Ideas'),
+        isFalse,
+      );
+    });
+
+    test('AiNotifier treats spoken chat clips as actionable prompts unless user explicitly typed transcribe', () {
+      expect(AiNotifier.isPureTranscriptionInstruction(''), isFalse);
+      expect(AiNotifier.isPureTranscriptionInstruction('Make this paragraph punchier'), isFalse);
+      expect(AiNotifier.isPureTranscriptionInstruction('transcribe'), isTrue);
+      expect(AiNotifier.isPureTranscriptionInstruction('Please transcribe this audio.'), isTrue);
+
+      final spokenOnly = AiNotifier.composeVoicePrompt(
+        typedText: '',
+        transcript: 'Change the title to Chapter Two',
+      );
+      expect(spokenOnly, contains('ALREADY been transcribed'));
+      expect(spokenOnly, contains('Do NOT ask for an audio file'));
+      expect(spokenOnly, contains('Change the title to Chapter Two'));
+
+      final typedAndSpoken = AiNotifier.composeVoicePrompt(
+        typedText: 'Apply this to the opening:',
+        transcript: 'Make it more mysterious',
+      );
+      expect(typedAndSpoken, startsWith('Apply this to the opening:'));
+      expect(typedAndSpoken, contains('Make it more mysterious'));
+    });
+
+    test('defaultAudioTranscriptionPrompt does not force action items', () {
+      expect(
+        AiService.defaultAudioTranscriptionPrompt.toLowerCase(),
+        contains('do not add headers, commentary, or action items'),
+      );
+    });
+
+    test('appendEntryToDailyNote creates streamlined daily note without blank checkbox', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.jessiejensen.quill_papyrus_ai/widget'),
+        (MethodCall methodCall) async => null,
+      );
+
+      final tempDir = Directory.systemTemp.createTempSync('quill_streamlined_daily_');
+      final container = ProviderContainer();
+      try {
+        await container.read(workspaceProvider.notifier).loadWorkspace(tempDir.path);
+        final service = container.read(quickNoteServiceProvider);
+        final dailyPath = await service.appendEntryToDailyNote(
+          sectionTitle: 'Voice Memo',
+          content: '![[Assets/VoiceNotes/Voice_20261216_101500.wav]]\n\nJust a quick thought.',
+          sourceTag: 'voice',
+        );
+        expect(dailyPath, isNotNull);
+        final text = File(dailyPath!).readAsStringSync();
+        expect(text, contains('Voice Memo'));
+        expect(text, contains('Just a quick thought.'));
+        expect(text, isNot(contains('- [ ]')));
+        expect(text, isNot(contains('Native Entry')));
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('com.jessiejensen.quill_papyrus_ai/widget'),
+          null,
+        );
+        container.dispose();
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      }
+    });
+  });
+}

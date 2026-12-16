@@ -408,6 +408,37 @@ class AiNotifier extends StateNotifier<AiState> {
     );
   }
 
+  /// Returns true only when the user explicitly typed a pure transcription request
+  /// (e.g. "transcribe", "transcribe this audio") alongside an attached audio clip.
+  /// When the text box is empty, spoken audio is treated as a live prompt to follow.
+  static bool isPureTranscriptionInstruction(String typedText) {
+    final lower = typedText.trim().toLowerCase();
+    if (lower.isEmpty) return false;
+    return RegExp(
+      r'^(please\s+)?transcribe(\s+(this|the))?(\s+(audio|recording|clip|voice(\s+memo|\s+note)?))?[\.\!\?]*$',
+    ).hasMatch(lower);
+  }
+
+  /// Combines any typed chat instruction with the transcribed spoken audio prompt,
+  /// explicitly telling the model that speech-to-text is already complete so it never
+  /// asks for an audio file or calls `transcribe_audio` on the already-transcribed prompt.
+  static String composeVoicePrompt({
+    required String typedText,
+    required String transcript,
+  }) {
+    final cleanTyped = typedText.trim();
+    final cleanTranscript = transcript.trim();
+    if (cleanTranscript.isEmpty) return cleanTyped;
+
+    final voiceBlock =
+        '[The user\'s voice message has ALREADY been transcribed for you below. '
+        'Do NOT ask for an audio file or call transcribe_audio—use this text directly as the completed transcription and follow the user\'s request.]\n\n'
+        'Voice transcription:\n"$cleanTranscript"';
+
+    if (cleanTyped.isEmpty) return voiceBlock;
+    return '$cleanTyped\n\n$voiceBlock';
+  }
+
   Future<void> sendMessage({
     required String text,
     String? displayMessage,
@@ -424,15 +455,15 @@ class AiNotifier extends StateNotifier<AiState> {
     OnProposedNoteEdit? onProposedEdit,
   }) async {
     final cleanText = text.trim();
+    final hasAudioAttachment = audioPath != null && audioPath.isNotEmpty;
     final hasAttachments =
-        (imagePaths != null && imagePaths.isNotEmpty) ||
-        (audioPath != null && audioPath.isNotEmpty);
+        (imagePaths != null && imagePaths.isNotEmpty) || hasAudioAttachment;
     if ((cleanText.isEmpty && !hasAttachments) || state.isStreaming) return;
 
-    final effectivePrompt = cleanText.isNotEmpty
+    var effectivePrompt = cleanText.isNotEmpty
         ? cleanText
-        : (audioPath != null && audioPath.isNotEmpty
-            ? 'Transcribe this audio recording into clean Markdown.'
+        : (hasAudioAttachment
+            ? AiService.defaultAudioTranscriptionPrompt
             : 'Analyze this image and extract any text or key details into clean Markdown.');
     final shownUserText = (displayMessage != null && displayMessage.trim().isNotEmpty)
         ? displayMessage.trim()
@@ -471,7 +502,7 @@ class AiNotifier extends StateNotifier<AiState> {
       }
     }
 
-    final userMsg = ChatMessage(
+    var userMsg = ChatMessage(
       id: _uuid.v4(),
       chatId: chatId,
       sender: MessageSender.user,
@@ -485,45 +516,100 @@ class AiNotifier extends StateNotifier<AiState> {
     state = state.copyWith(
       messages: [...state.messages, userMsg],
       isStreaming: true,
-      streamingBuffer: '',
+      streamingBuffer: hasAudioAttachment ? '🎙️ Listening to voice prompt...' : '',
       isModelLoaded: _aiService.isModelLoaded,
     );
 
     _dbService.insertMessage(userMsg);
 
-    final stream = _aiService.generateStream(
-      prompt: effectivePrompt,
-      systemPrompt: systemPrompt,
-      config: state.config,
-      ragEnabled: state.ragEnabled,
-      singleDocumentFocus: state.singleDocumentFocus,
-      currentDocUri: state.ragEnabled ? currentDocUri : null,
-      currentDocContent: state.ragEnabled ? currentDocContent : null,
-      parentFolder: state.ragEnabled ? parentFolder : null,
-      directoryFiles: (state.ragEnabled && !state.singleDocumentFocus) ? directoryFiles : null,
-      conversationHistory: previousMessages,
-      imagePaths: imagePaths,
-      audioPath: audioPath,
-      workspaceRoot: state.ragEnabled ? workspaceRoot : null,
-      scopedFolderPath: state.ragEnabled ? scopedFolderPath : null,
-      onWorkspaceModified: onWorkspaceModified,
-      onProposedEdit: onProposedEdit,
-    );
-
     final buffer = StringBuffer();
-    try {
-      await for (final token in stream) {
-        buffer.write(token);
-        state = state.copyWith(
-          streamingBuffer: DiffService.repairMissingSpaces(DiffService.cleanSpecialTokens(buffer.toString())),
-          isModelLoaded: _aiService.isModelLoaded,
+    String? audioPathForStream = audioPath;
+
+    // Two-stage voice-as-prompt pipeline:
+    // 1) Transcribe the spoken audio cleanly with Gemma 4 audio encoder
+    // 2) Execute the transcribed words as a full AI Chat prompt with RAG, workspace tools & inline diffs
+    if (hasAudioAttachment) {
+      try {
+        final transcript = await _aiService.transcribeAudio(
+          File(audioPath),
+          config: state.config,
         );
+        final cleanTranscript = transcript.trim();
+        if (cleanTranscript.isNotEmpty) {
+          final updatedUserContent = shownUserText.contains(cleanTranscript)
+              ? shownUserText
+              : '$shownUserText\n"$cleanTranscript"';
+          userMsg = ChatMessage(
+            id: userMsg.id,
+            chatId: userMsg.chatId,
+            sender: userMsg.sender,
+            content: updatedUserContent,
+            timestamp: userMsg.timestamp,
+          );
+          if (mounted) {
+            final updatedMsgs = List<ChatMessage>.from(state.messages);
+            if (updatedMsgs.isNotEmpty && updatedMsgs.last.id == userMsg.id) {
+              updatedMsgs[updatedMsgs.length - 1] = userMsg;
+            }
+            state = state.copyWith(
+              messages: updatedMsgs,
+              streamingBuffer: '',
+              isModelLoaded: _aiService.isModelLoaded,
+            );
+          }
+          _dbService.insertMessage(userMsg);
+
+          if (isPureTranscriptionInstruction(cleanText)) {
+            buffer.write(cleanTranscript);
+            audioPathForStream = null;
+          } else {
+            effectivePrompt = composeVoicePrompt(
+              typedText: cleanText,
+              transcript: cleanTranscript,
+            );
+            audioPathForStream = null;
+          }
+        }
+      } catch (e) {
+        buffer.write('Unable to transcribe voice prompt: $e');
+        audioPathForStream = null;
       }
-    } catch (e) {
-      if (buffer.isEmpty) {
-        buffer.write(
-          'Unable to generate a response right now. Check that your local model file is selected and loaded in AI settings.',
-        );
+    }
+
+    if (buffer.isEmpty) {
+      final stream = _aiService.generateStream(
+        prompt: effectivePrompt,
+        systemPrompt: systemPrompt,
+        config: state.config,
+        ragEnabled: state.ragEnabled,
+        singleDocumentFocus: state.singleDocumentFocus,
+        currentDocUri: state.ragEnabled ? currentDocUri : null,
+        currentDocContent: state.ragEnabled ? currentDocContent : null,
+        parentFolder: state.ragEnabled ? parentFolder : null,
+        directoryFiles: (state.ragEnabled && !state.singleDocumentFocus) ? directoryFiles : null,
+        conversationHistory: previousMessages,
+        imagePaths: imagePaths,
+        audioPath: audioPathForStream,
+        workspaceRoot: state.ragEnabled ? workspaceRoot : null,
+        scopedFolderPath: state.ragEnabled ? scopedFolderPath : null,
+        onWorkspaceModified: onWorkspaceModified,
+        onProposedEdit: onProposedEdit,
+      );
+
+      try {
+        await for (final token in stream) {
+          buffer.write(token);
+          state = state.copyWith(
+            streamingBuffer: DiffService.repairMissingSpaces(DiffService.cleanSpecialTokens(buffer.toString())),
+            isModelLoaded: _aiService.isModelLoaded,
+          );
+        }
+      } catch (e) {
+        if (buffer.isEmpty) {
+          buffer.write(
+            'Unable to generate a response right now. Check that your local model file is selected and loaded in AI settings.',
+          );
+        }
       }
     }
 
@@ -562,6 +648,20 @@ class AiNotifier extends StateNotifier<AiState> {
 
   /// Transcribes speech from an audio file into markdown notes
   Future<String> transcribeAudioFile(File audioFile) async {
-    return await _aiService.transcribeAudio(audioFile);
+    try {
+      final result = await _aiService.transcribeAudio(
+        audioFile,
+        config: state.config,
+      );
+      if (mounted) {
+        state = state.copyWith(isModelLoaded: _aiService.isModelLoaded);
+      }
+      return result;
+    } catch (_) {
+      if (mounted) {
+        state = state.copyWith(isModelLoaded: _aiService.isModelLoaded);
+      }
+      rethrow;
+    }
   }
 }

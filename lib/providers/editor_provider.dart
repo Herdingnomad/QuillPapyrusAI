@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/material.dart' show Color, TextRange;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +10,7 @@ import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/saf_storage_service.dart';
 import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/services/skill_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/services/widget_service.dart';
 import 'package:quill_papyrus_ai/providers/skill_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
@@ -199,25 +201,41 @@ class EditorNotifier extends StateNotifier<EditorState> {
 
   /// Reads content via SAF, checks for uncommitted Hot Exit draft, adds tab or switches to existing tab
   Future<void> openFile(String uri, String fileName) async {
-    final index = state.tabs.indexWhere((tab) => tab.uri == uri);
+    var resolvedUri = uri;
+    var resolvedName = fileName;
+    if (TextBundleService.isTextBundlePath(uri) && Directory(uri).existsSync()) {
+      final mdFile = await TextBundleService.findMarkdownFile(uri);
+      if (mdFile != null) {
+        resolvedUri = mdFile.path;
+        resolvedName = p.basename(uri);
+      }
+    }
+
+    final index = state.tabs.indexWhere((tab) => tab.uri == resolvedUri || p.equals(tab.uri, resolvedUri));
     if (index != -1) {
       switchTab(index);
       return;
     }
 
-    final lowerName = fileName.toLowerCase();
+    final lowerName = resolvedName.toLowerCase();
     final isBinary = lowerName.endsWith('.pdf') ||
         lowerName.endsWith('.zip') ||
-        lowerName.endsWith('.textpack');
+        lowerName.endsWith('.textpack') ||
+        lowerName.endsWith('.wav') ||
+        lowerName.endsWith('.m4a') ||
+        lowerName.endsWith('.aac') ||
+        lowerName.endsWith('.mp3') ||
+        lowerName.endsWith('.ogg') ||
+        lowerName.endsWith('.flac');
 
     try {
-      final diskContent = isBinary ? uri : await _storage.readFile(uri);
+      final diskContent = isBinary ? resolvedUri : await _storage.readFile(resolvedUri);
       String initialContent = diskContent;
       String savedContent = diskContent;
       int cursor = 0;
 
       if (!isBinary) {
-        final draft = await DatabaseService.instance.getDraft(uri);
+        final draft = await DatabaseService.instance.getDraft(resolvedUri);
         if (draft != null) {
           final draftContent = draft['content'] as String?;
           if (draftContent != null && draftContent != diskContent) {
@@ -225,14 +243,14 @@ class EditorNotifier extends StateNotifier<EditorState> {
             cursor = (draft['cursor_position'] as int?) ?? 0;
             // savedContent remains diskContent so tab shows unsaved dirty dot
           } else {
-            await DatabaseService.instance.deleteDraft(uri);
+            await DatabaseService.instance.deleteDraft(resolvedUri);
           }
         }
       }
 
       final newTab = EditorTab(
-        uri: uri,
-        fileName: fileName,
+        uri: resolvedUri,
+        fileName: resolvedName,
         content: initialContent,
         savedContent: savedContent,
         cursorPosition: cursor,
@@ -245,10 +263,10 @@ class EditorNotifier extends StateNotifier<EditorState> {
     } catch (e) {
       // Create empty tab on error
       final fallbackTab = EditorTab(
-        uri: uri,
-        fileName: fileName,
-        content: isBinary ? uri : '',
-        savedContent: isBinary ? uri : '',
+        uri: resolvedUri,
+        fileName: resolvedName,
+        content: isBinary ? resolvedUri : '',
+        savedContent: isBinary ? resolvedUri : '',
       );
       state = state.copyWith(
         tabs: [...state.tabs, fallbackTab],
@@ -685,9 +703,10 @@ class EditorNotifier extends StateNotifier<EditorState> {
     }
 
     final activeTab = state.tabs[state.activeTabIndex];
-    final defaultTitle = title ?? (activeTab.fileName.endsWith('.md')
-        ? activeTab.fileName.substring(0, activeTab.fileName.length - 3)
-        : activeTab.fileName);
+    final defaultTitle = title ?? activeTab.fileName.replaceAll(
+      RegExp(r'\.(textbundle|markdown|md)$', caseSensitive: false),
+      '',
+    );
 
     final updatedContent = FrontMatterService.insertOrUpdateFullFrontMatter(
       activeTab.content,

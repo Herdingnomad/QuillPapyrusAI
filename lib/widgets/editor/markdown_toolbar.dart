@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
 import 'package:quill_papyrus_ai/providers/diff_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
@@ -634,6 +636,12 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
           case 'html':
             _handleThemedExport(context);
             break;
+          case 'export_textpack':
+            _handleTextBundleExport(context, extension: '.textpack');
+            break;
+          case 'export_zip':
+            _handleTextBundleExport(context, extension: '.zip');
+            break;
           case 'themes':
             showThemeManagerDialog(context, ref);
             break;
@@ -667,6 +675,26 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
               Icon(Icons.html_outlined, size: 16, color: GruvboxColors.aqua),
               const SizedBox(width: 8),
               Expanded(child: Text('Export Themed HTML', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'export_textpack',
+          child: Row(
+            children: [
+              Icon(Icons.unarchive_outlined, size: 16, color: GruvboxColors.purple),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Export as .textpack', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'export_zip',
+          child: Row(
+            children: [
+              Icon(Icons.folder_zip_outlined, size: 16, color: GruvboxColors.orange),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Export as .zip', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
             ],
           ),
         ),
@@ -1095,7 +1123,11 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
         config: aiConfig,
       );
 
-      final existingFmMatch = RegExp(r'^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?').firstMatch(activeTab.content);
+      if (!mounted) return;
+      final latestTab = ref.read(editorProvider).activeTab;
+      if (latestTab == null) return;
+
+      final existingFmMatch = RegExp(r'^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?').firstMatch(latestTab.content);
       final fmEnd = existingFmMatch?.end ?? 0;
       final frontMatterStr = FrontMatterService.generateFullFrontMatter(
         title: inferred.title,
@@ -1109,7 +1141,7 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
       final replacement = existingFmMatch != null ? '$frontMatterStr\n' : '$frontMatterStr\n\n';
 
       if (_insertDirectly) {
-        final updated = activeTab.content.replaceRange(0, fmEnd, replacement);
+        final updated = latestTab.content.replaceRange(0, fmEnd, replacement);
         ref.read(editorProvider.notifier).updateContent(updated);
         widget.controller.text = updated;
 
@@ -1128,7 +1160,7 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
         }
       } else {
         final proposal = DiffService.createProposal(
-          originalFullText: activeTab.content,
+          originalFullText: latestTab.content,
           proposedReplacement: replacement,
           selectionStart: 0,
           selectionEnd: fmEnd,
@@ -1427,7 +1459,9 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
                               }
                               statusController.text = inferred.status ?? statusController.text;
                             } catch (_) {}
-                            setModalState(() => isDetecting = false);
+                            if (dialogCtx.mounted) {
+                              setModalState(() => isDetecting = false);
+                            }
                           },
                   ),
                 ],
@@ -1599,6 +1633,83 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
         );
       },
     );
+  }
+
+  Future<void> _handleTextBundleExport(
+    BuildContext context, {
+    required String extension,
+  }) async {
+    final activeTab = ref.read(editorProvider).activeTab;
+    if (activeTab == null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg1,
+            content: Text('Open a .textbundle note first to export as $extension.', style: TextStyle(color: GruvboxColors.yellow)),
+          ),
+        );
+      }
+      return;
+    }
+
+    final bundleDir = TextBundleService.isTextBundlePath(activeTab.uri)
+        ? activeTab.uri
+        : TextBundleService.bundleRootForFile(activeTab.uri);
+
+    if (bundleDir == null || !await Directory(bundleDir).exists()) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg1,
+            content: Text(
+              'Active note is not a .textbundle. Convert it to .textbundle first to export as $extension.',
+              style: TextStyle(color: GruvboxColors.yellow),
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
+    try {
+      await ref.read(editorProvider.notifier).flushPendingWrites();
+
+      final bundleName = p.basename(bundleDir);
+      final stem = bundleName.replaceAll(RegExp(r'\.textbundle$', caseSensitive: false), '');
+      final parentDir = p.dirname(bundleDir);
+      var outputPath = p.join(parentDir, '$stem$extension');
+      int counter = 2;
+      while (await File(outputPath).exists()) {
+        outputPath = p.join(parentDir, '${stem}_$counter$extension');
+        counter++;
+      }
+
+      await TextBundleService.exportTextBundle(
+        bundleDirPath: bundleDir,
+        outputPath: outputPath,
+      );
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            content: Text(
+              'Exported ${p.basename(outputPath)}',
+              style: TextStyle(color: GruvboxColors.green),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GruvboxColors.bg2,
+            content: Text('Export failed: $e', style: TextStyle(color: GruvboxColors.red)),
+          ),
+        );
+      }
+    }
   }
 }
 

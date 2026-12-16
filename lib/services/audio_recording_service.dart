@@ -163,14 +163,40 @@ class AudioRecordingNotifier extends StateNotifier<AudioRecordingState> {
       _timer?.cancel();
       _ampSub?.cancel();
       final path = await _recorder?.stop();
+      final resolvedPath = (path != null && path.isNotEmpty)
+          ? path
+          : state.recordedFilePath;
+
+      if (resolvedPath == null || resolvedPath.isEmpty) {
+        state = state.copyWith(
+          status: AudioRecordingStatus.idle,
+          clearPath: true,
+          errorMessage: 'Recording did not produce an audio file.',
+        );
+        return null;
+      }
+
+      final file = File(resolvedPath);
+      if (!await file.exists() || await file.length() <= 0) {
+        state = state.copyWith(
+          status: AudioRecordingStatus.idle,
+          clearPath: true,
+          errorMessage:
+              'Recording file was missing or empty on disk. Check microphone and storage permissions.',
+        );
+        return null;
+      }
+
       state = state.copyWith(
         status: AudioRecordingStatus.stopped,
-        recordedFilePath: path ?? state.recordedFilePath,
+        recordedFilePath: resolvedPath,
+        clearError: true,
       );
-      return path ?? state.recordedFilePath;
+      return resolvedPath;
     } catch (e) {
       state = state.copyWith(
         status: AudioRecordingStatus.idle,
+        clearPath: true,
         errorMessage: 'Failed to stop recording: $e',
       );
       return null;

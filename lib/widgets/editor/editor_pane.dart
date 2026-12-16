@@ -31,6 +31,7 @@ import 'package:quill_papyrus_ai/widgets/editor/pacing_status_widget.dart';
 import 'package:quill_papyrus_ai/widgets/editor/sync_settings_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/sync_status_indicator.dart';
 import 'package:quill_papyrus_ai/widgets/pdf/pdf_viewer_widget.dart';
+import 'package:quill_papyrus_ai/widgets/preview/audio_player_card.dart';
 import 'package:quill_papyrus_ai/widgets/preview/markdown_preview.dart';
 
 class EditorPane extends ConsumerWidget {
@@ -931,6 +932,21 @@ class EditorPane extends ConsumerWidget {
                   return ArchiveViewerWidget(
                     filePath: activeTab.uri,
                     documentName: activeTab.fileName,
+                  );
+                }
+
+                if (activeTab != null && activeTab.isAudio) {
+                  return Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 560),
+                        child: AudioPlayerCard(
+                          audioPath: activeTab.uri,
+                          title: activeTab.fileName,
+                        ),
+                      ),
+                    ),
                   );
                 }
 

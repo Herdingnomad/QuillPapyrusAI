@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:path/path.dart' as p;
+import 'package:quill_papyrus_ai/services/asset_resolver_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/indexer_service.dart';
 import 'package:quill_papyrus_ai/services/pdf_service.dart';
@@ -44,6 +45,9 @@ class ProposedNoteEdit {
 /// Callback invoked when `replace_in_note` prepares an inline diff for user Accept/Reject review.
 typedef OnProposedNoteEdit = Future<void> Function(ProposedNoteEdit edit);
 
+/// Callback invoked when `transcribe_audio` or `read_file` transcribes a workspace audio file.
+typedef AudioTranscriber = Future<String> Function(File audioFile);
+
 /// Executes the 7 local, air-gapped workspace tools on behalf of the on-device AI:
 /// 1. `list_files`
 /// 2. `search_notes`
@@ -57,11 +61,17 @@ class WorkspaceToolExecutor {
   final SceneDigestService _sceneDigestService = SceneDigestService();
 
   /// Concise tool protocol injected into the system prompt when Workspace Access is enabled.
-  static String buildToolInstructions({String? scopedFolderName}) {
+  static String buildToolInstructions({
+    String? scopedFolderName,
+    String? activeDocRelPath,
+  }) {
     final scopeHint = (scopedFolderName != null && scopedFolderName.isNotEmpty)
         ? 'Active folder scope: "$scopedFolderName".'
         : 'Active scope: entire workspace.';
-    return '''You have local workspace tools to inspect, search, read, and safely create/append notes. $scopeHint
+    final activeDocHint = (activeDocRelPath != null && activeDocRelPath.isNotEmpty)
+        ? ' Currently open active document: "$activeDocRelPath" (when the user refers to "this file", "this document", "this note", or "here", ALWAYS use path="$activeDocRelPath").'
+        : '';
+    return '''You have local workspace tools to inspect, search, read, and safely create/append notes. $scopeHint$activeDocHint
 When calling a read/search tool, output ONLY a tool call block in this exact format:
 <tool_call>{"name": "TOOL_NAME", "arguments": {...}}</tool_call>
 
@@ -81,22 +91,24 @@ When updating or editing a specific section inside an existing note (opens an in
 </replace_in_note>
 
 Available tools:
-1. list_files: {"folder": "optional subfolder name"} — Lists markdown, text, and PDF files in the folder/workspace.
-2. search_notes: {"query": "keywords", "folder": "optional subfolder"} — Searches all notes for matching text.
-3. read_file: {"path": "relative path or filename.md/filename.pdf"} — Reads the full contents of one specific note or extracts text from a PDF file.
+1. list_files: {"folder": "optional subfolder name"} — Lists markdown (.md), TextBundle (.textbundle), text, PDF, and voice memo audio (.wav, .m4a, .mp3, .aac) files in the folder/workspace.
+2. search_notes: {"query": "keywords", "folder": "optional subfolder"} — Searches all notes (.md and .textbundle) for matching text.
+3. read_file: {"path": "relative path or filename.md/filename.textbundle/filename.pdf/Voice_....wav"} — Reads the full contents of one specific note (.md or .textbundle), extracts text from a PDF file, or transcribes an audio voice memo file.
 4. find_by_tag: {"tag": "tag_without_hash"} — Finds notes matching a #tag or frontmatter tag/topic.
 5. get_current_datetime: {} — Returns today's exact local date, day of week, and time.
-6. create_note: Creates a NEW note (never overwrites). Prefer <create_note path="note.md">...markdown...</create_note>.
-7. append_to_note: Appends text to the end of an existing note. Prefer <append_to_note path="note.md">...markdown...</append_to_note>.
-8. replace_in_note: Proposes a targeted in-place edit to a specific section of an existing note (opens inline diff for review). Use <replace_in_note path="note.md"><find>...</find><replace>...</replace></replace_in_note>.
+6. create_note: Creates a NEW note (never overwrites). Prefer <create_note path="note.md">...markdown...</create_note> or <create_note path="note.textbundle">...markdown...</create_note>.
+7. append_to_note: Appends text to the end of an existing note (.md or .textbundle). Prefer <append_to_note path="note.md">...markdown...</append_to_note>.
+8. replace_in_note: Proposes a targeted in-place edit (including YAML frontmatter updates) to an existing note (.md or .textbundle; opens inline diff for review). Use <replace_in_note path="note.textbundle"><find>...</find><replace>...</replace></replace_in_note>.
 9. analyze_folder: {"folder": "optional subfolder", "mode": "scenes|duplicates|overview"} — Scans EVERY file in a folder at once!
    - mode="scenes": Builds/reads cached AI scene beat summaries for ALL files in the folder so you can find semantically similar or repeated scenes/events (even when worded differently) across every chapter!
    - mode="duplicates": Detects exact or heavily word-overlapping passages across all files.
    - mode="overview": Returns word counts and headings for all files.
+10. transcribe_audio: {"path": "Assets/VoiceNotes/Voice_....wav or filename"} — Finds a saved voice memo / audio file in the workspace and transcribes its spoken audio into text.
 
 Rules:
+- Notes may be standard `.md` files OR `.textbundle` packages (self-contained folders with `text.markdown` + `assets/`). All tools automatically read and edit `.textbundle` packages when you pass `NoteName.textbundle` (or `NoteName.textbundle/text.markdown`).
 - For requests asking about similar scenes, repeated events, continuity, or comparing ALL files in a folder, ALWAYS call analyze_folder with mode="scenes" first (never read 20+ files one by one).
-- To modify an existing section or character description in place (instead of adding a duplicate section at the bottom), ALWAYS use <replace_in_note> with a short exact <find> snippet from the note.
+- To modify an existing section, character description, or YAML frontmatter in place (instead of adding a duplicate section at the bottom), ALWAYS use <replace_in_note> with a short exact <find> snippet from the note.
 - Output ONLY the tool call block when calling a tool (no extra commentary before it).
 - For very long documents, you may create the first part with <create_note> and add remaining sections with <append_to_note>.
 - After receiving a tool result, give a clear, complete final answer to the user.''';
@@ -353,10 +365,30 @@ Rules:
   static String normalizeNotePath(String pathArg) {
     var cleaned = pathArg.trim().replaceAll(r'\', '/');
     cleaned = cleaned.replaceAllMapped(
-      RegExp(r'\.\s+(md|txt|markdown)$', caseSensitive: false),
+      RegExp(r'\.\s+(md|txt|markdown|textbundle)$', caseSensitive: false),
       (m) => '.${m.group(1)!.toLowerCase()}',
     );
     return cleaned;
+  }
+
+  /// Returns a clean user-facing relative path for [file] inside [workspaceRoot].
+  /// For files inside a `.textbundle`, returns the `.textbundle` directory's relative path.
+  static String _displayRelPath(File file, String workspaceRoot) {
+    final bundleRoot = TextBundleService.bundleRootForFile(file.path);
+    final targetPath = bundleRoot ?? file.path;
+    return p.relative(targetPath, from: workspaceRoot).replaceAll(r'\', '/');
+  }
+
+  /// Returns the user-facing name for [file] (the `.textbundle` folder name when inside a bundle).
+  static String _displayFileName(File file) {
+    final bundleRoot = TextBundleService.bundleRootForFile(file.path);
+    return p.basename(bundleRoot ?? file.path);
+  }
+
+  /// Returns the parent folder name for indexing [file] (the bundle's parent folder when inside a bundle).
+  static String _indexParentFolder(File file) {
+    final bundleRoot = TextBundleService.bundleRootForFile(file.path);
+    return p.basename(p.dirname(bundleRoot ?? file.path));
   }
 
   /// Removes any tool-call blocks (closed or unclosed/truncated) from text shown to the user.
@@ -366,7 +398,7 @@ Rules:
         .replaceAll(RegExp(r'<(create_note|append_to_note|replace_in_note)\b[^>]*>[\s\S]*?</\1>', caseSensitive: false), '')
         .replaceAll(
           RegExp(
-            r'<(read_file|list_files|search_notes|find_by_tag|get_current_datetime|analyze_folder)\b[^>]*/?>(?:[\s\S]*?</\1>)?',
+            r'<(read_file|list_files|search_notes|find_by_tag|get_current_datetime|analyze_folder|transcribe_audio)\b[^>]*/?>(?:[\s\S]*?</\1>)?',
             caseSensitive: false,
           ),
           '',
@@ -382,7 +414,9 @@ Rules:
     required ParsedToolCall call,
     String? workspaceRoot,
     String? scopedFolderPath,
+    String? activeDocPath,
     SceneSummarizer? sceneSummarizer,
+    AudioTranscriber? audioTranscriber,
     OnProposedNoteEdit? onProposedEdit,
     int maxReadChars = 12000,
   }) async {
@@ -416,7 +450,19 @@ Rules:
           pathArg: pathArg,
           workspaceRoot: workspaceRoot,
           scopedFolderPath: scopedFolderPath,
+          activeDocPath: activeDocPath,
+          audioTranscriber: audioTranscriber,
           maxChars: maxReadChars,
+        );
+        return (result: res, didModifyFiles: false);
+
+      case 'transcribe_audio':
+        final pathArg = call.arguments['path']?.toString().trim() ?? '';
+        final res = await _transcribeAudio(
+          pathArg: pathArg,
+          workspaceRoot: workspaceRoot,
+          scopedFolderPath: scopedFolderPath,
+          audioTranscriber: audioTranscriber,
         );
         return (result: res, didModifyFiles: false);
 
@@ -447,6 +493,7 @@ Rules:
           content: content,
           workspaceRoot: workspaceRoot,
           scopedFolderPath: scopedFolderPath,
+          activeDocPath: activeDocPath,
         );
 
       case 'replace_in_note':
@@ -459,6 +506,7 @@ Rules:
           replaceText: replaceText,
           workspaceRoot: workspaceRoot,
           scopedFolderPath: scopedFolderPath,
+          activeDocPath: activeDocPath,
           onProposedEdit: onProposedEdit,
         );
 
@@ -542,21 +590,60 @@ Rules:
     return null;
   }
 
-  List<File> _collectMarkdownFiles(Directory dir, {bool includePdf = false}) {
+  List<File> _collectMarkdownFiles(
+    Directory dir, {
+    bool includePdf = false,
+    bool includeAudio = false,
+  }) {
     final files = <File>[];
     try {
       void walk(Directory current) {
+        if (TextBundleService.isTextBundlePath(current.path)) {
+          final mdFile = TextBundleService.findMarkdownFileSync(current.path);
+          if (mdFile != null) {
+            files.add(mdFile);
+          }
+          if (includeAudio) {
+            final assetsDir = Directory(p.join(current.path, 'assets'));
+            if (assetsDir.existsSync()) {
+              for (final asset in assetsDir.listSync(followLinks: false)) {
+                if (asset is File && AssetResolverService.isAudio(asset.path)) {
+                  files.add(asset);
+                }
+              }
+            }
+          }
+          return;
+        }
         for (final entity in current.listSync(followLinks: false)) {
           final name = p.basename(entity.path);
           final lower = name.toLowerCase();
           if (name.startsWith('.') || lower == 'models') continue;
           if (entity is Directory) {
-            walk(entity);
+            if (TextBundleService.isTextBundlePath(entity.path)) {
+              final mdFile = TextBundleService.findMarkdownFileSync(entity.path);
+              if (mdFile != null) {
+                files.add(mdFile);
+              }
+              if (includeAudio) {
+                final assetsDir = Directory(p.join(entity.path, 'assets'));
+                if (assetsDir.existsSync()) {
+                  for (final asset in assetsDir.listSync(followLinks: false)) {
+                    if (asset is File && AssetResolverService.isAudio(asset.path)) {
+                      files.add(asset);
+                    }
+                  }
+                }
+              }
+            } else {
+              walk(entity);
+            }
           } else if (entity is File &&
               (lower.endsWith('.md') ||
                   lower.endsWith('.markdown') ||
                   lower.endsWith('.txt') ||
-                  (includePdf && lower.endsWith('.pdf')))) {
+                  (includePdf && lower.endsWith('.pdf')) ||
+                  (includeAudio && AssetResolverService.isAudio(entity.path)))) {
             files.add(entity);
           }
         }
@@ -582,15 +669,15 @@ Rules:
       return 'No workspace folder is currently open.';
     }
 
-    final files = _collectMarkdownFiles(baseDir, includePdf: true);
+    final files = _collectMarkdownFiles(baseDir, includePdf: true, includeAudio: true);
     if (files.isEmpty) {
-      return 'No markdown, text, or PDF files found in ${p.basename(baseDir.path)}.';
+      return 'No markdown, text, PDF, or audio files found in ${p.basename(baseDir.path)}.';
     }
 
     final buf = StringBuffer();
     buf.writeln('Found ${files.length} file(s):');
     for (final f in files.take(200)) {
-      final rel = p.relative(f.path, from: workspaceRoot).replaceAll(r'\', '/');
+      final rel = _displayRelPath(f, workspaceRoot);
       buf.writeln('- $rel');
     }
     if (files.length > 200) {
@@ -650,7 +737,7 @@ Rules:
       final files = _collectMarkdownFiles(baseDir);
       for (final file in files) {
         if (matches.length >= 10) break;
-        final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
+        final rel = _displayRelPath(file, workspaceRoot);
         if (seenFiles.contains(rel.toLowerCase())) continue;
         try {
           final content = await file.readAsString();
@@ -683,6 +770,8 @@ Rules:
     required String pathArg,
     String? workspaceRoot,
     String? scopedFolderPath,
+    String? activeDocPath,
+    AudioTranscriber? audioTranscriber,
     int maxChars = 12000,
   }) async {
     if (pathArg.isEmpty) return 'Error: path parameter is required.';
@@ -694,14 +783,24 @@ Rules:
       pathArg: pathArg,
       workspaceRoot: workspaceRoot,
       scopedFolderPath: scopedFolderPath,
+      activeDocPath: activeDocPath,
       includePdf: true,
+      includeAudio: true,
     );
     if (file == null) {
       return 'File not found: "$pathArg". Call list_files to see exact file paths.';
     }
 
     try {
-      final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
+      final rel = _displayRelPath(file, workspaceRoot);
+      if (AssetResolverService.isAudio(file.path)) {
+        return await _transcribeResolvedAudioFile(
+          file: file,
+          relPath: rel,
+          audioTranscriber: audioTranscriber,
+        );
+      }
+
       if (file.path.toLowerCase().endsWith('.pdf')) {
         final pdfBytes = await file.readAsBytes();
         final extracted = PdfService.instance.extractTextFromPdf(pdfBytes);
@@ -723,6 +822,54 @@ Rules:
       return '=== $rel ===\n$content';
     } catch (e) {
       return 'Error reading "$pathArg": $e';
+    }
+  }
+
+  Future<String> _transcribeAudio({
+    required String pathArg,
+    String? workspaceRoot,
+    String? scopedFolderPath,
+    AudioTranscriber? audioTranscriber,
+  }) async {
+    if (pathArg.isEmpty) return 'Error: path parameter is required.';
+    if (workspaceRoot == null || workspaceRoot.isEmpty) {
+      return 'No workspace folder is currently open.';
+    }
+
+    final file = _resolveExistingFile(
+      pathArg: pathArg,
+      workspaceRoot: workspaceRoot,
+      scopedFolderPath: scopedFolderPath,
+      includeAudio: true,
+    );
+    if (file == null) {
+      return 'Audio file not found: "$pathArg". Call list_files to see available voice memos in Assets/VoiceNotes/.';
+    }
+    if (!AssetResolverService.isAudio(file.path)) {
+      return 'File "$pathArg" is not a supported audio file.';
+    }
+
+    final rel = _displayRelPath(file, workspaceRoot);
+    return await _transcribeResolvedAudioFile(
+      file: file,
+      relPath: rel,
+      audioTranscriber: audioTranscriber,
+    );
+  }
+
+  Future<String> _transcribeResolvedAudioFile({
+    required File file,
+    required String relPath,
+    AudioTranscriber? audioTranscriber,
+  }) async {
+    if (audioTranscriber == null) {
+      return '=== $relPath (Audio) ===\nAudio transcription is unavailable in this context. Tap Transcribe on the voice memo card or load a multimodal Gemma 4 model in AI Settings.';
+    }
+    try {
+      final transcript = await audioTranscriber(file);
+      return '=== $relPath (Audio Transcription) ===\n$transcript';
+    } catch (e) {
+      return 'Error transcribing "$relPath": $e';
     }
   }
 
@@ -756,7 +903,7 @@ Rules:
         ];
         final hasTag = fmTags.contains(cleanTag) || inlineRegex.hasMatch(content);
         if (hasTag) {
-          final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
+          final rel = _displayRelPath(file, workspaceRoot);
           final title = fm?.title != null && fm!.title!.isNotEmpty ? ' (${fm.title})' : '';
           results.add('- $rel$title');
         }
@@ -783,7 +930,9 @@ Rules:
     }
 
     var normalizedRel = normalizeNotePath(pathArg).replaceFirst(RegExp(r'^/+'), '');
-    if (!normalizedRel.toLowerCase().endsWith('.md') &&
+    final isBundleTarget = normalizedRel.toLowerCase().endsWith('.textbundle');
+    if (!isBundleTarget &&
+        !normalizedRel.toLowerCase().endsWith('.md') &&
         !normalizedRel.toLowerCase().endsWith('.txt')) {
       normalizedRel = '$normalizedRel.md';
     }
@@ -798,6 +947,32 @@ Rules:
     final fullPath = _safeJoin(baseDir, normalizedRel, confineTo: workspaceRoot);
     if (fullPath == null) {
       return (result: 'Error: Invalid path outside workspace.', didModifyFiles: false);
+    }
+
+    if (isBundleTarget) {
+      final bundleDir = Directory(fullPath);
+      if (await bundleDir.exists()) {
+        final rel = p.relative(bundleDir.path, from: workspaceRoot).replaceAll(r'\', '/');
+        return (
+          result: 'Error: "$rel" already exists. Use append_to_note or replace_in_note to update it without overwriting.',
+          didModifyFiles: false,
+        );
+      }
+      try {
+        await bundleDir.parent.create(recursive: true);
+        final mdFile = await TextBundleService.createTextBundle(
+          parentDir: bundleDir.parent.path,
+          title: p.basename(bundleDir.path),
+          initialContent: content,
+        );
+        final rel = _displayRelPath(mdFile, workspaceRoot);
+        try {
+          await _indexer.indexFile(mdFile.path, _displayFileName(mdFile), _indexParentFolder(mdFile), content);
+        } catch (_) {}
+        return (result: 'Created new TextBundle note: $rel (${content.length} chars).', didModifyFiles: true);
+      } catch (e) {
+        return (result: 'Error creating TextBundle note: $e', didModifyFiles: false);
+      }
     }
 
     final file = File(fullPath);
@@ -828,6 +1003,7 @@ Rules:
     required String content,
     String? workspaceRoot,
     String? scopedFolderPath,
+    String? activeDocPath,
   }) async {
     if (pathArg.isEmpty || content.trim().isEmpty) {
       return (
@@ -843,6 +1019,7 @@ Rules:
       pathArg: pathArg,
       workspaceRoot: workspaceRoot,
       scopedFolderPath: scopedFolderPath,
+      activeDocPath: activeDocPath,
     );
     if (file == null) {
       return (
@@ -858,10 +1035,9 @@ Rules:
           : (existing.endsWith('\n\n') ? '' : (existing.endsWith('\n') ? '\n' : '\n\n'));
       final updated = '$existing$separator${content.trim()}\n';
       await file.writeAsString(updated);
-      final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
+      final rel = _displayRelPath(file, workspaceRoot);
       try {
-        final parentFolder = p.basename(file.parent.path);
-        await _indexer.indexFile(file.path, p.basename(file.path), parentFolder, updated);
+        await _indexer.indexFile(file.path, _displayFileName(file), _indexParentFolder(file), updated);
       } catch (_) {}
       return (result: 'Appended to $rel successfully.', didModifyFiles: true);
     } catch (e) {
@@ -875,6 +1051,7 @@ Rules:
     required String replaceText,
     String? workspaceRoot,
     String? scopedFolderPath,
+    String? activeDocPath,
     OnProposedNoteEdit? onProposedEdit,
   }) async {
     if (pathArg.isEmpty || findText.trim().isEmpty) {
@@ -887,11 +1064,25 @@ Rules:
       return (result: 'No workspace folder is currently open.', didModifyFiles: false);
     }
 
-    final file = _resolveExistingFile(
+    var file = _resolveExistingFile(
       pathArg: pathArg,
       workspaceRoot: workspaceRoot,
       scopedFolderPath: scopedFolderPath,
+      activeDocPath: activeDocPath,
     );
+    if (file == null &&
+        activeDocPath != null &&
+        activeDocPath.isNotEmpty &&
+        File(activeDocPath).existsSync()) {
+      // If the LLM hallucinated a path while trying to edit the currently open note,
+      // check whether the <find> snippet exists in the active document.
+      try {
+        final activeText = await File(activeDocPath).readAsString();
+        if (_findTargetSpan(activeText, findText) != null) {
+          file = File(activeDocPath);
+        }
+      } catch (_) {}
+    }
     if (file == null) {
       return (
         result: 'Error: File "$pathArg" not found.',
@@ -902,25 +1093,26 @@ Rules:
     try {
       final existing = await file.readAsString();
       final span = _findTargetSpan(existing, findText);
+      final displayName = _displayFileName(file);
       if (span == null) {
         return (
           result:
-              'Error: Could not find the exact <find> snippet in "${p.basename(file.path)}". Call read_file first and copy an exact line or paragraph.',
+              'Error: Could not find the exact <find> snippet in "$displayName". Call read_file first and copy an exact line or paragraph.',
           didModifyFiles: false,
         );
       }
 
-      final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
+      final rel = _displayRelPath(file, workspaceRoot);
       if (onProposedEdit != null) {
         await onProposedEdit(
           ProposedNoteEdit(
             filePath: file.path,
-            fileName: p.basename(file.path),
+            fileName: displayName,
             originalFullText: existing,
             start: span.start,
             end: span.end,
             replacementText: replaceText,
-            actionTitle: 'AI Section Edit (${p.basename(file.path)})',
+            actionTitle: 'AI Section Edit ($displayName)',
           ),
         );
         return (
@@ -934,8 +1126,7 @@ Rules:
       final updated = existing.replaceRange(span.start, span.end, replaceText);
       await file.writeAsString(updated);
       try {
-        final parentFolder = p.basename(file.parent.path);
-        await _indexer.indexFile(file.path, p.basename(file.path), parentFolder, updated);
+        await _indexer.indexFile(file.path, displayName, _indexParentFolder(file), updated);
       } catch (_) {}
       return (result: 'Updated "$rel" successfully.', didModifyFiles: true);
     } catch (e) {
@@ -972,22 +1163,73 @@ Rules:
     return null;
   }
 
+  static bool _isActiveDocPlaceholder(String normalizedPath) {
+    final lower = normalizedPath.toLowerCase().trim();
+    const placeholders = {
+      'note.md',
+      'folder/note.md',
+      'current',
+      'current.md',
+      'current_note',
+      'current_note.md',
+      'current_document',
+      'current_document.md',
+      'current_file',
+      'current_file.md',
+      'active',
+      'active.md',
+      'active_note',
+      'active_note.md',
+      'active_document',
+      'active_document.md',
+      'this_note',
+      'this_note.md',
+      'this_document',
+      'this_document.md',
+      'this_file',
+      'this_file.md',
+      'document.md',
+      'file.md',
+    };
+    return placeholders.contains(lower);
+  }
+
   File? _resolveExistingFile({
     required String pathArg,
     required String workspaceRoot,
     String? scopedFolderPath,
+    String? activeDocPath,
     bool includePdf = false,
+    bool includeAudio = false,
   }) {
     final cleaned = normalizeNotePath(pathArg).replaceFirst(RegExp(r'^/+'), '');
 
+    // 0. Resolve generic active-document placeholders directly to the currently open file
+    if (activeDocPath != null &&
+        activeDocPath.isNotEmpty &&
+        _isActiveDocPlaceholder(cleaned) &&
+        File(activeDocPath).existsSync()) {
+      return File(activeDocPath);
+    }
+
     // 1. Direct relative path from scoped folder or workspace root
+    final lowerCleaned = cleaned.toLowerCase();
     final candidates = <String?>[
-      if (scopedFolderPath != null && scopedFolderPath.isNotEmpty)
+      if (scopedFolderPath != null && scopedFolderPath.isNotEmpty) ...[
         _safeJoin(scopedFolderPath, cleaned, confineTo: workspaceRoot),
+        if (!lowerCleaned.endsWith('.textbundle') && !lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.pdf'))
+          _safeJoin(scopedFolderPath, '$cleaned.textbundle', confineTo: workspaceRoot),
+        if (!lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.pdf') && !lowerCleaned.endsWith('.textbundle'))
+          _safeJoin(scopedFolderPath, '$cleaned.md', confineTo: workspaceRoot),
+      ],
       _safeJoin(workspaceRoot, cleaned, confineTo: workspaceRoot),
-      if (!cleaned.toLowerCase().endsWith('.md') && !cleaned.toLowerCase().endsWith('.pdf'))
+      if (includeAudio)
+        _safeJoin(workspaceRoot, p.join('Assets', 'VoiceNotes', p.basename(cleaned)), confineTo: workspaceRoot),
+      if (!lowerCleaned.endsWith('.textbundle') && !lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.pdf'))
+        _safeJoin(workspaceRoot, '$cleaned.textbundle', confineTo: workspaceRoot),
+      if (!lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.pdf') && !lowerCleaned.endsWith('.textbundle'))
         _safeJoin(workspaceRoot, '$cleaned.md', confineTo: workspaceRoot),
-      if (includePdf && !cleaned.toLowerCase().endsWith('.pdf') && !cleaned.toLowerCase().endsWith('.md'))
+      if (includePdf && !lowerCleaned.endsWith('.pdf') && !lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.textbundle'))
         _safeJoin(workspaceRoot, '$cleaned.pdf', confineTo: workspaceRoot),
     ];
     for (final c in candidates) {
@@ -1002,9 +1244,10 @@ Rules:
       }
     }
 
-    // 2. Basename match inside scoped folder, then workspace root
+    // 2. Basename match inside scoped folder, then workspace root (handles .md, .textbundle, .pdf, and audio)
     final targetLower = p.basename(cleaned).toLowerCase();
     final targetWithMd = targetLower.endsWith('.md') ? targetLower : '$targetLower.md';
+    final targetWithBundle = targetLower.endsWith('.textbundle') ? targetLower : '$targetLower.textbundle';
     final targetWithPdf = targetLower.endsWith('.pdf') ? targetLower : '$targetLower.pdf';
     final searchDirs = [
       if (scopedFolderPath != null && scopedFolderPath.isNotEmpty && Directory(scopedFolderPath).existsSync())
@@ -1012,9 +1255,14 @@ Rules:
       Directory(workspaceRoot),
     ];
     for (final dir in searchDirs) {
-      for (final f in _collectMarkdownFiles(dir, includePdf: includePdf)) {
-        final base = p.basename(f.path).toLowerCase();
-        if (base == targetLower || base == targetWithMd || (includePdf && base == targetWithPdf)) {
+      for (final f in _collectMarkdownFiles(dir, includePdf: includePdf, includeAudio: includeAudio)) {
+        final base = _displayFileName(f).toLowerCase();
+        final rawBase = p.basename(f.path).toLowerCase();
+        if (base == targetLower ||
+            base == targetWithMd ||
+            base == targetWithBundle ||
+            rawBase == targetLower ||
+            (includePdf && base == targetWithPdf)) {
           return f;
         }
       }
@@ -1023,15 +1271,15 @@ Rules:
     // 3. Singular/plural & punctuation-insensitive fallback (e.g. "Character Profile.md" -> "Character Profiles.md")
     String stem(String name) => name
         .toLowerCase()
-        .replaceFirst(RegExp(r'\.(md|txt|markdown|pdf)$'), '')
+        .replaceFirst(RegExp(r'\.(md|txt|markdown|textbundle|pdf|wav|m4a|mp3|aac|ogg|flac)$'), '')
         .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
         .trim();
     final targetStem = stem(targetLower);
     if (targetStem.length >= 3) {
       final fuzzyMatches = <File>[];
       for (final dir in searchDirs) {
-        for (final f in _collectMarkdownFiles(dir, includePdf: includePdf)) {
-          final fStem = stem(p.basename(f.path));
+        for (final f in _collectMarkdownFiles(dir, includePdf: includePdf, includeAudio: includeAudio)) {
+          final fStem = stem(_displayFileName(f));
           if (fStem == targetStem ||
               fStem == '${targetStem}s' ||
               '${fStem}s' == targetStem) {
@@ -1092,7 +1340,7 @@ Rules:
       try {
         final raw = await file.readAsString();
         final body = FrontMatterService.stripFrontMatter(raw).trim();
-        final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
+        final rel = _displayRelPath(file, workspaceRoot);
         final words = body.isEmpty ? 0 : body.split(RegExp(r'\s+')).length;
         final headings = RegExp(r'^#{1,3}\s+(.+)$', multiLine: true)
             .allMatches(body)

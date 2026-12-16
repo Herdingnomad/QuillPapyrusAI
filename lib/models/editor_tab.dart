@@ -27,7 +27,16 @@ class EditorTab with Equatable {
     final lower = fileName.toLowerCase();
     return lower.endsWith('.zip') || lower.endsWith('.textpack');
   }
-  bool get isBinaryViewer => isPdf || isArchive;
+  bool get isAudio {
+    final lower = fileName.toLowerCase();
+    return lower.endsWith('.wav') ||
+        lower.endsWith('.m4a') ||
+        lower.endsWith('.aac') ||
+        lower.endsWith('.mp3') ||
+        lower.endsWith('.ogg') ||
+        lower.endsWith('.flac');
+  }
+  bool get isBinaryViewer => isPdf || isArchive || isAudio;
   bool get isDirty => !isBinaryViewer && content != savedContent;
   bool get canUndo => undoStack.isNotEmpty;
   bool get canRedo => redoStack.isNotEmpty;

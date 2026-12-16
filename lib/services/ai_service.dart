@@ -11,6 +11,7 @@ import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/models/journal_ingest_models.dart';
 import 'package:quill_papyrus_ai/services/native_litert_bridge.dart';
 import 'package:quill_papyrus_ai/services/rag_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/services/workspace_tool_executor.dart';
 
 class AiService {
@@ -120,6 +121,65 @@ class AiService {
     return null;
   }
 
+  /// Finds a companion `mmproj-*.gguf` multimodal projector in the same directory as [modelPath]
+  /// so Windows/Linux `llama-server` enables native Gemma 4 vision and audio input automatically.
+  static String? findCompanionMmprojFile(String modelPath) {
+    try {
+      final dir = Directory(p.dirname(modelPath));
+      if (!dir.existsSync()) return null;
+      final modelLower = p.basename(modelPath).toLowerCase();
+      final candidates = <File>[];
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is File) {
+          final base = p.basename(entity.path).toLowerCase();
+          if (base.endsWith('.gguf') && base.contains('mmproj')) {
+            candidates.add(entity);
+          }
+        }
+      }
+      if (candidates.isEmpty) return null;
+      if (candidates.length == 1) return candidates.first.path;
+
+      // Prefer a projector matching the model's size tag (e.g. e2b, e4b, 2b, 4b)
+      final sizeTag = RegExp(r'(e?2b|e?4b|12b|27b)').firstMatch(modelLower)?.group(1);
+      if (sizeTag != null) {
+        for (final c in candidates) {
+          if (p.basename(c.path).toLowerCase().contains(sizeTag)) {
+            return c.path;
+          }
+        }
+      }
+      candidates.sort((a, b) => a.path.compareTo(b.path));
+      return candidates.first.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// On Windows/Linux, converts non-WAV audio (e.g. legacy `.m4a`/`.aac`/`.ogg`)
+  /// to 16kHz mono PCM WAV via `ffmpeg` if available on PATH; otherwise returns [rawPath].
+  static Future<String> _prepareDesktopAudioFile(String rawPath) async {
+    final lower = rawPath.toLowerCase();
+    if (lower.endsWith('.wav') || lower.endsWith('.mp3')) {
+      return rawPath;
+    }
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final outPath = p.join(
+        tempDir.path,
+        'quill_desktop_audio_${DateTime.now().millisecondsSinceEpoch}.wav',
+      );
+      final result = await Process.run(
+        'ffmpeg',
+        ['-y', '-i', rawPath, '-ar', '16000', '-ac', '1', '-f', 'wav', outPath],
+      ).timeout(const Duration(seconds: 20));
+      if (result.exitCode == 0 && await File(outPath).exists() && await File(outPath).length() > 0) {
+        return outPath;
+      }
+    } catch (_) {}
+    return rawPath;
+  }
+
   /// Checks if a local HTTP endpoint is responding on a given port and path
   static Future<bool> _checkPortResponding(int port, String path) async {
     try {
@@ -196,56 +256,37 @@ class AiService {
       } catch (_) {}
 
       // Allocate real KV cache with explicit maxNumTokens + multimodal backends, falling back gracefully
-      String engineId;
-      try {
-        engineId = await _liteRtBridge.createEngine(
-          modelPath: modelPath,
-          backend: 'gpu',
-          visionBackend: 'gpu',
-          audioBackend: 'cpu',
-          maxNumTokens: contextSize,
-          cacheDir: cacheDir,
-        );
-      } catch (gpuMultiErr) {
-        debugPrint('LiteRT-LM GPU+vision+audio init failed, trying GPU+vision(gpu): $gpuMultiErr');
+      // Prioritize keeping audioBackend enabled even if GPU vision fails on a device.
+      final attempts = <({String backend, String? vision, String? audio, String label})>[
+        (backend: 'gpu', vision: 'gpu', audio: 'cpu', label: 'GPU+vision(gpu)+audio(cpu)'),
+        (backend: 'gpu', vision: 'cpu', audio: 'cpu', label: 'GPU+vision(cpu)+audio(cpu)'),
+        (backend: 'gpu', vision: null, audio: 'cpu', label: 'GPU+audio(cpu)'),
+        (backend: 'cpu', vision: null, audio: 'cpu', label: 'CPU+audio(cpu)'),
+        (backend: 'gpu', vision: 'gpu', audio: null, label: 'GPU+vision(gpu)'),
+        (backend: 'gpu', vision: 'cpu', audio: null, label: 'GPU+vision(cpu)'),
+        (backend: 'gpu', vision: null, audio: null, label: 'GPU text-only'),
+        (backend: 'cpu', vision: null, audio: null, label: 'CPU text-only'),
+      ];
+      String? engineId;
+      Object? lastAttemptErr;
+      for (final attempt in attempts) {
         try {
           engineId = await _liteRtBridge.createEngine(
             modelPath: modelPath,
-            backend: 'gpu',
-            visionBackend: 'gpu',
+            backend: attempt.backend,
+            visionBackend: attempt.vision,
+            audioBackend: attempt.audio,
             maxNumTokens: contextSize,
             cacheDir: cacheDir,
           );
-        } catch (gpuVisErr) {
-          debugPrint('LiteRT-LM GPU+vision(gpu) failed, trying GPU+vision(cpu): $gpuVisErr');
-          try {
-            engineId = await _liteRtBridge.createEngine(
-              modelPath: modelPath,
-              backend: 'gpu',
-              visionBackend: 'cpu',
-              maxNumTokens: contextSize,
-              cacheDir: cacheDir,
-            );
-          } catch (cpuVisErr) {
-            debugPrint('LiteRT-LM GPU+vision(cpu) failed, trying GPU text-only: $cpuVisErr');
-            try {
-              engineId = await _liteRtBridge.createEngine(
-                modelPath: modelPath,
-                backend: 'gpu',
-                maxNumTokens: contextSize,
-                cacheDir: cacheDir,
-              );
-            } catch (gpuErr) {
-              debugPrint('LiteRT-LM GPU init failed, falling back to CPU: $gpuErr');
-              engineId = await _liteRtBridge.createEngine(
-                modelPath: modelPath,
-                backend: 'cpu',
-                maxNumTokens: contextSize,
-                cacheDir: cacheDir,
-              );
-            }
-          }
+          break;
+        } catch (err) {
+          lastAttemptErr = err;
+          debugPrint('LiteRT-LM ${attempt.label} init failed: $err');
         }
+      }
+      if (engineId == null) {
+        throw StateError('All LiteRT-LM backend configurations failed: $lastAttemptErr');
       }
 
       _nativeEngineId = engineId;
@@ -319,10 +360,12 @@ class AiService {
       }
 
       _windowsServerPort = defaultWindowsPort;
+      final mmprojPath = findCompanionMmprojFile(modelPath);
       _windowsServerProcess = await Process.start(
         serverExe,
         [
           '-m', modelPath,
+          if (mmprojPath != null) ...['--mmproj', mmprojPath],
           '--port', '$_windowsServerPort',
           '-c', '$contextSize',
           '-ngl', '99',
@@ -675,6 +718,22 @@ class AiService {
     return localFiles.first.path;
   }
 
+  /// Default prompt used for direct voice-to-markdown transcription.
+  static const String defaultAudioTranscriptionPrompt =
+      'Transcribe this audio recording accurately into clean, concise Markdown. Preserve the speaker\'s exact meaning and remove only obvious filler words. Do not add headers, commentary, or action items unless the speaker explicitly asks for them.';
+
+  /// Returns true when an attached audio clip should be processed directly by the
+  /// multimodal audio encoder without injecting workspace file tools (preventing
+  /// small on-device models from calling `transcribe_audio`/`read_file` on a temp clip).
+  static bool shouldSuppressToolsForAttachedAudio(String prompt) {
+    final lower = prompt.trim().toLowerCase();
+    if (lower.isEmpty) return true;
+    final mentionsWorkspaceAction = RegExp(
+      r'\b(save|create|append|update|edit|replace|insert|write|search|find|folder|vault|note|file)\b',
+    ).hasMatch(lower);
+    return !mentionsWorkspaceAction;
+  }
+
   /// Streaming multi-turn token generator with full conversation memory formatted for Gemma
   Stream<String> generateStream({
     required String prompt,
@@ -730,21 +789,46 @@ class AiService {
           } catch (_) {}
 
           if (isLoaded && _nativeEngineId != null) {
+            final validImages = (imagePaths ?? const <String>[])
+                .where((path) => path.isNotEmpty && File(path).existsSync())
+                .toList();
+            final hasAudio = audioPath != null &&
+                audioPath.isNotEmpty &&
+                File(audioPath).existsSync();
+
             const defaultInstruction =
                 'You are Quill & Papyrus AI, a private on-device markdown assistant. Always output natural, grammatically correct English with proper spacing between words.';
             final systemBuffer = StringBuffer(defaultInstruction);
             if (systemPrompt != null && systemPrompt.isNotEmpty) {
               systemBuffer.write('\n\n$systemPrompt');
             }
+            final suppressToolsForAudio =
+                hasAudio && shouldSuppressToolsForAttachedAudio(prompt);
             final toolsEnabled = ragEnabled &&
+                !suppressToolsForAudio &&
                 workspaceRoot != null &&
                 workspaceRoot.isNotEmpty;
             if (toolsEnabled) {
+              String? activeDocRel;
+              if (currentDocUri != null && currentDocUri.isNotEmpty) {
+                final bundleRoot = TextBundleService.bundleRootForFile(currentDocUri);
+                final targetPath = bundleRoot ?? currentDocUri;
+                if (targetPath.startsWith(workspaceRoot)) {
+                  activeDocRel = p.relative(targetPath, from: workspaceRoot).replaceAll(r'\', '/');
+                } else {
+                  activeDocRel = p.basename(targetPath);
+                }
+              }
               systemBuffer.write(
-                '\n\n${WorkspaceToolExecutor.buildToolInstructions(scopedFolderName: parentFolder)}',
+                '\n\n${WorkspaceToolExecutor.buildToolInstructions(scopedFolderName: parentFolder, activeDocRelPath: activeDocRel)}',
               );
             }
-            if (ragContext.isNotEmpty) {
+            if (hasAudio) {
+              systemBuffer.write(
+                '\n\nAn audio recording is already attached directly to this user message. Listen to and process the attached audio directly; do NOT call list_files, read_file, or transcribe_audio to search for this attached recording.',
+              );
+            }
+            if (ragContext.isNotEmpty && !suppressToolsForAudio) {
               systemBuffer.write('\n\n$ragContext');
             }
 
@@ -807,13 +891,6 @@ class AiService {
                 topP: config.topP,
               );
 
-              final validImages = (imagePaths ?? const <String>[])
-                  .where((path) => path.isNotEmpty && File(path).existsSync())
-                  .toList();
-              final hasAudio = audioPath != null &&
-                  audioPath.isNotEmpty &&
-                  File(audioPath).existsSync();
-
               if (validImages.isNotEmpty || hasAudio) {
                 final contents = <Map<String, dynamic>>[
                   for (final imgPath in validImages)
@@ -824,7 +901,7 @@ class AiService {
                     'text': prompt.trim().isNotEmpty
                         ? prompt.trim()
                         : (hasAudio
-                            ? 'Transcribe this audio clearly into clean Markdown.'
+                            ? defaultAudioTranscriptionPrompt
                             : 'Analyze this image and extract any text or key details into clean Markdown.'),
                   },
                 ];
@@ -838,25 +915,41 @@ class AiService {
                     : null;
 
                 if (multimodalToolCall != null) {
-                  final exec = await _toolExecutor.execute(
-                    call: multimodalToolCall,
-                    workspaceRoot: workspaceRoot,
-                    scopedFolderPath: scopedFolderPath,
-                    sceneSummarizer: summarizeFileScenes,
-                    onProposedEdit: onProposedEdit,
-                    maxReadChars: maxToolReadChars,
-                  );
-                  if (exec.didModifyFiles) {
-                    onWorkspaceModified?.call();
-                  }
-                  lastToolSummary = exec.result;
-                  final commentary = WorkspaceToolExecutor.stripToolCallBlocks(rawCleaned);
-                  final output = commentary.isNotEmpty
-                      ? '$commentary\n\n${exec.result}'
-                      : exec.result;
-                  if (output.isNotEmpty) {
-                    receivedToken = true;
-                    yield output;
+                  // If the model mistakenly tried to look up the already-attached audio clip
+                  // in the workspace, transcribe the attached file directly instead.
+                  if (hasAudio && multimodalToolCall.name == 'transcribe_audio') {
+                    final transcript = await transcribeAudio(
+                      File(audioPath),
+                      config: config,
+                    );
+                    if (transcript.isNotEmpty) {
+                      receivedToken = true;
+                      yield transcript;
+                    }
+                  } else {
+                    final exec = await _toolExecutor.execute(
+                      call: multimodalToolCall,
+                      workspaceRoot: workspaceRoot,
+                      scopedFolderPath: scopedFolderPath,
+                      activeDocPath: currentDocUri,
+                      sceneSummarizer: summarizeFileScenes,
+                      audioTranscriber: (audioFile) =>
+                          transcribeAudio(audioFile, config: config),
+                      onProposedEdit: onProposedEdit,
+                      maxReadChars: maxToolReadChars,
+                    );
+                    if (exec.didModifyFiles) {
+                      onWorkspaceModified?.call();
+                    }
+                    lastToolSummary = exec.result;
+                    final commentary = WorkspaceToolExecutor.stripToolCallBlocks(rawCleaned);
+                    final output = commentary.isNotEmpty
+                        ? '$commentary\n\n${exec.result}'
+                        : exec.result;
+                    if (output.isNotEmpty) {
+                      receivedToken = true;
+                      yield output;
+                    }
                   }
                 } else {
                   final text = WorkspaceToolExecutor.stripToolCallBlocks(rawCleaned);
@@ -985,7 +1078,10 @@ class AiService {
                       call: toolCall,
                       workspaceRoot: workspaceRoot,
                       scopedFolderPath: scopedFolderPath,
+                      activeDocPath: currentDocUri,
                       sceneSummarizer: summarizeFileScenes,
+                      audioTranscriber: (audioFile) =>
+                          transcribeAudio(audioFile, config: config),
                       onProposedEdit: onProposedEdit,
                       maxReadChars: maxToolReadChars,
                     );
@@ -1073,22 +1169,222 @@ class AiService {
       }
 
       if (serverReady) {
+        final validImages = (imagePaths ?? const <String>[])
+            .where((path) => path.isNotEmpty && File(path).existsSync())
+            .toList();
+        final hasAudio = audioPath != null &&
+            audioPath.isNotEmpty &&
+            File(audioPath).existsSync();
+        final suppressToolsForAudio =
+            hasAudio && shouldSuppressToolsForAttachedAudio(prompt);
+        final toolsEnabled = ragEnabled &&
+            !suppressToolsForAudio &&
+            workspaceRoot != null &&
+            workspaceRoot.isNotEmpty;
+
+        final systemBuf = StringBuffer();
+        if (systemPrompt != null && systemPrompt.isNotEmpty) {
+          systemBuf.writeln(systemPrompt);
+        }
+        if (toolsEnabled) {
+          String? activeDocRel;
+          if (currentDocUri != null && currentDocUri.isNotEmpty) {
+            final bundleRoot = TextBundleService.bundleRootForFile(currentDocUri);
+            final targetPath = bundleRoot ?? currentDocUri;
+            if (targetPath.startsWith(workspaceRoot)) {
+              activeDocRel = p.relative(targetPath, from: workspaceRoot).replaceAll(r'\', '/');
+            } else {
+              activeDocRel = p.basename(targetPath);
+            }
+          }
+          if (systemBuf.isNotEmpty) systemBuf.writeln();
+          systemBuf.write(
+            WorkspaceToolExecutor.buildToolInstructions(
+              scopedFolderName: parentFolder,
+              activeDocRelPath: activeDocRel,
+            ),
+          );
+        }
+        if (hasAudio) {
+          if (systemBuf.isNotEmpty) systemBuf.writeln();
+          systemBuf.write(
+            'An audio recording is already attached directly to this user message. Listen to and process the attached audio directly; do NOT call list_files, read_file, or transcribe_audio to search for this attached recording.',
+          );
+        }
+
+        final desktopSystemPrompt = systemBuf.toString().trim();
+        final effectiveRag = suppressToolsForAudio ? '' : ragContext;
+        final activeCtx = _loadedContextSize ?? config.contextSize;
+        final maxToolReadChars = activeCtx >= 16384
+            ? 20000
+            : (activeCtx >= 8192 ? 12000 : 5000);
+
         bool receivedToken = false;
+        String? lastToolSummary;
+        final toolLoopHistory = List<ChatMessage>.from(conversationHistory ?? const <ChatMessage>[]);
+        var nextTurnPrompt = prompt;
+        const maxToolRounds = 5;
+
         try {
-          await for (final token in _streamWindowsChatCompletions(
-            port: activePort,
-            prompt: prompt,
-            systemPrompt: systemPrompt,
-            ragContext: ragContext,
-            config: config,
-            conversationHistory: conversationHistory,
-          )) {
-            receivedToken = true;
-            yield token;
+          for (int round = 0; round <= maxToolRounds; round++) {
+            if (_cancelRequested) break;
+            final turnBuffer = StringBuffer();
+            String pendingTagTail = '';
+            bool insideToolBlock = false;
+            bool emittedAnythingThisTurn = false;
+
+            await for (final raw in _streamWindowsChatCompletions(
+              port: activePort,
+              prompt: nextTurnPrompt,
+              systemPrompt: desktopSystemPrompt.isNotEmpty ? desktopSystemPrompt : null,
+              ragContext: effectiveRag,
+              config: config,
+              conversationHistory: toolLoopHistory,
+              imagePaths: round == 0 ? validImages : null,
+              audioPath: round == 0 ? audioPath : null,
+            )) {
+              if (_cancelRequested) break;
+              if (raw.isEmpty) continue;
+              turnBuffer.write(raw);
+
+              if (DiffService.hasRepetitionLoop(turnBuffer.toString())) {
+                debugPrint('Desktop LLM repetition loop detected; stopping generation.');
+                break;
+              }
+
+              if (!toolsEnabled) {
+                receivedToken = true;
+                emittedAnythingThisTurn = true;
+                yield raw;
+                continue;
+              }
+
+              if (insideToolBlock) continue;
+
+              final combined = pendingTagTail + raw;
+              final ltIdx = combined.indexOf('<');
+              if (ltIdx == -1) {
+                pendingTagTail = '';
+                emittedAnythingThisTurn = true;
+                receivedToken = true;
+                yield combined;
+              } else {
+                if (ltIdx > 0) {
+                  final before = combined.substring(0, ltIdx);
+                  emittedAnythingThisTurn = true;
+                  receivedToken = true;
+                  yield before;
+                }
+                final fromLt = combined.substring(ltIdx);
+                final lowerFromLt = fromLt.toLowerCase();
+                const toolPrefixes = [
+                  '<tool_call',
+                  '<create_note',
+                  '<append_to_note',
+                  '<replace_in_note',
+                  '<read_file',
+                  '<list_files',
+                  '<search_notes',
+                  '<find_by_tag',
+                  '<get_current_datetime',
+                  '<analyze_folder',
+                  '<transcribe_audio',
+                ];
+                final matchesPrefix = toolPrefixes.any(
+                  (pfx) => pfx.startsWith(lowerFromLt) || lowerFromLt.startsWith(pfx),
+                );
+                if (matchesPrefix) {
+                  if (toolPrefixes.any((pfx) => lowerFromLt.startsWith(pfx))) {
+                    insideToolBlock = true;
+                    pendingTagTail = '';
+                  } else {
+                    pendingTagTail = fromLt;
+                  }
+                } else {
+                  pendingTagTail = '';
+                  emittedAnythingThisTurn = true;
+                  receivedToken = true;
+                  yield fromLt;
+                }
+              }
+            }
+
+            if (!insideToolBlock && pendingTagTail.isNotEmpty) {
+              emittedAnythingThisTurn = true;
+              receivedToken = true;
+              yield pendingTagTail;
+            }
+
+            final fullTurn = turnBuffer.toString();
+            final toolCall = toolsEnabled
+                ? WorkspaceToolExecutor.extractToolCall(fullTurn)
+                : null;
+
+            if (toolCall != null && round < maxToolRounds) {
+              final exec = await _toolExecutor.execute(
+                call: toolCall,
+                workspaceRoot: workspaceRoot,
+                scopedFolderPath: scopedFolderPath,
+                activeDocPath: currentDocUri,
+                sceneSummarizer: summarizeFileScenes,
+                audioTranscriber: (audioFile) =>
+                    transcribeAudio(audioFile, config: config),
+                onProposedEdit: onProposedEdit,
+                maxReadChars: maxToolReadChars,
+              );
+              if (exec.didModifyFiles) {
+                onWorkspaceModified?.call();
+              }
+              lastToolSummary = exec.result;
+              final safeToolResult = exec.result.length > maxToolReadChars
+                  ? '${exec.result.substring(0, maxToolReadChars)}\n...[trimmed to fit context]'
+                  : exec.result;
+              _lastRagContext = _lastRagContext.isEmpty
+                  ? safeToolResult
+                  : '$_lastRagContext\n\n$safeToolResult';
+
+              final now = DateTime.now();
+              toolLoopHistory.add(ChatMessage(
+                id: 'tool_u_$round',
+                chatId: 'desktop_tool_loop',
+                sender: MessageSender.user,
+                content: nextTurnPrompt,
+                timestamp: now,
+              ));
+              toolLoopHistory.add(ChatMessage(
+                id: 'tool_a_$round',
+                chatId: 'desktop_tool_loop',
+                sender: MessageSender.assistant,
+                content: fullTurn,
+                timestamp: now,
+              ));
+
+              if (emittedAnythingThisTurn) {
+                yield '\n\n';
+              }
+              nextTurnPrompt =
+                  'Tool result for ${toolCall.name}:\n$safeToolResult\n\nNow give the final answer to the user clearly and concisely based on this result.';
+              continue;
+            }
+
+            if (!emittedAnythingThisTurn) {
+              final cleaned = DiffService.cleanSpecialTokens(
+                WorkspaceToolExecutor.stripToolCallBlocks(fullTurn),
+              );
+              if (cleaned.isNotEmpty) {
+                receivedToken = true;
+                yield cleaned;
+              }
+            }
+            break;
           }
         } catch (_) {}
 
         if (receivedToken) {
+          return;
+        }
+        if (lastToolSummary != null && lastToolSummary.isNotEmpty) {
+          yield lastToolSummary;
           return;
         }
       }
@@ -1111,7 +1407,7 @@ class AiService {
     }
   }
 
-  /// Streams token-by-token completions from local Windows llama-server or LM Studio OpenAI-compatible endpoint
+  /// Streams token-by-token completions from local Windows/Linux llama-server or LM Studio OpenAI-compatible endpoint
   Stream<String> _streamWindowsChatCompletions({
     required int port,
     required String prompt,
@@ -1119,6 +1415,8 @@ class AiService {
     required String ragContext,
     required AiModelConfig config,
     List<ChatMessage>? conversationHistory,
+    List<String>? imagePaths,
+    String? audioPath,
   }) async* {
     const defaultInstruction =
         'You are Quill & Papyrus AI, a personal on-device markdown writing assistant. Always output natural, grammatically correct English with proper spacing between words.';
@@ -1133,7 +1431,7 @@ class AiService {
       systemWithRag.writeln(ragContext);
     }
 
-    final messages = <Map<String, String>>[];
+    final messages = <Map<String, dynamic>>[];
     messages.add({'role': 'system', 'content': systemWithRag.toString().trim()});
 
     if (conversationHistory != null && conversationHistory.isNotEmpty) {
@@ -1152,7 +1450,45 @@ class AiService {
     }
 
     final cleanPrompt = DiffService.repairMissingSpaces(DiffService.cleanSpecialTokens(prompt)).trim();
-    messages.add({'role': 'user', 'content': cleanPrompt});
+    final validImages = (imagePaths ?? const <String>[])
+        .where((path) => path.isNotEmpty && File(path).existsSync())
+        .toList();
+    final hasAudio = audioPath != null &&
+        audioPath.isNotEmpty &&
+        File(audioPath).existsSync();
+
+    if (hasAudio || validImages.isNotEmpty) {
+      final parts = <Map<String, dynamic>>[
+        {'type': 'text', 'text': cleanPrompt},
+      ];
+      for (final imgPath in validImages) {
+        final imgBytes = await File(imgPath).readAsBytes();
+        final ext = p.extension(imgPath).toLowerCase().replaceFirst('.', '');
+        final mime = ext == 'png'
+            ? 'image/png'
+            : (ext == 'webp' ? 'image/webp' : 'image/jpeg');
+        parts.add({
+          'type': 'image_url',
+          'image_url': {'url': 'data:$mime;base64,${base64Encode(imgBytes)}'},
+        });
+      }
+      if (hasAudio) {
+        final preparedPath = await _prepareDesktopAudioFile(audioPath);
+        final audioBytes = await File(preparedPath).readAsBytes();
+        final ext = p.extension(preparedPath).toLowerCase().replaceFirst('.', '');
+        final format = ext.isNotEmpty ? ext : 'wav';
+        parts.add({
+          'type': 'input_audio',
+          'input_audio': {
+            'data': base64Encode(audioBytes),
+            'format': format,
+          },
+        });
+      }
+      messages.add({'role': 'user', 'content': parts});
+    } else {
+      messages.add({'role': 'user', 'content': cleanPrompt});
+    }
 
     final payload = {
       'messages': messages,
@@ -1171,10 +1507,14 @@ class AiService {
       final response = await request.close();
 
       if (response.statusCode != 200) {
+        if (hasAudio) {
+          yield '⚠️ The local desktop AI server (port $port) rejected the audio payload (HTTP ${response.statusCode}). Load a multimodal audio-capable model (such as Gemma 4 E2B/E4B with audio projector) to transcribe voice memos on desktop.';
+        }
         return;
       }
 
       await for (final line in response.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (_cancelRequested) break;
         final trimmed = line.trim();
         if (trimmed.isEmpty) continue;
         if (trimmed.startsWith('data: ')) {
@@ -1276,32 +1616,61 @@ class AiService {
   }
 
   /// Transcribes speech from an audio file into markdown text.
-  /// On Android with LiteRT-LM loaded and a 16kHz WAV file, passes the real audio
-  /// directly to Gemma 4's native audio encoder.
-  Future<String> transcribeAudio(File audioFile) async {
-    final fileName = p.basename(audioFile.path);
-    final stat = await audioFile.stat();
-    final modified = stat.modified;
-    final timeStr = '${modified.hour.toString().padLeft(2, '0')}:${modified.minute.toString().padLeft(2, '0')}';
-
-    if (isModelLoaded) {
-      final isWav = audioFile.path.toLowerCase().endsWith('.wav');
-      final prompt = (Platform.isAndroid && isWav)
-          ? 'Transcribe this audio recording accurately into clean Markdown. Fix obvious filler words only if needed, preserve the speaker\'s meaning, and list any clear action items at the end.'
-          : 'Transcribe and organize the thoughts from voice recording "$fileName" recorded at $timeStr. Format key talking points and next steps in clean markdown.';
-      final buffer = StringBuffer();
-      await for (final token in generateStream(
-        prompt: prompt,
-        ragEnabled: false,
-        audioPath: (Platform.isAndroid && isWav) ? audioFile.path : null,
-      )) {
-        buffer.write(token);
-      }
-      final result = buffer.toString().trim();
-      if (result.isNotEmpty) return result;
+  /// Automatically loads the configured on-device model if not yet loaded,
+  /// and passes the real audio file directly to Gemma 4's native audio encoder
+  /// (Android LiteRT-LM automatically normalizes WAV/M4A/AAC/MP3 to 16kHz PCM WAV).
+  Future<String> transcribeAudio(
+    File audioFile, {
+    AiModelConfig config = const AiModelConfig(),
+  }) async {
+    if (!await audioFile.exists()) {
+      throw FileSystemException('Voice memo file not found', audioFile.path);
+    }
+    final fileSize = await audioFile.length();
+    if (fileSize <= 0) {
+      throw StateError('Voice memo file is empty: ${p.basename(audioFile.path)}');
     }
 
-    return 'Voice memo recorded at $timeStr ($fileName). Notes and thoughts captured on-device ready for review and synthesis.';
+    bool ready = isModelLoaded;
+    if (!ready) {
+      if (_isDesktopLocalServer && await _checkPortResponding(1234, '/v1/models')) {
+        ready = true;
+      } else {
+        String? modelPath = isValidModelPathForPlatform(config.customModelPath)
+            ? config.customModelPath
+            : null;
+        modelPath ??= isValidModelPathForPlatform(_loadedModelPath)
+            ? _loadedModelPath
+            : await resolveModelPath(config);
+        if (modelPath != null && modelPath.isNotEmpty && await File(modelPath).exists()) {
+          ready = await loadNativeModel(modelPath, contextSize: config.contextSize);
+        }
+      }
+    }
+
+    if (!ready) {
+      throw StateError(
+        'No local AI model is loaded. Open AI Settings to select and load a multimodal model (e.g. Gemma 4 E2B/E4B) to transcribe voice memos.',
+      );
+    }
+
+    final buffer = StringBuffer();
+    await for (final token in generateStream(
+      prompt: defaultAudioTranscriptionPrompt,
+      config: config,
+      ragEnabled: false,
+      audioPath: audioFile.path,
+    )) {
+      buffer.write(token);
+    }
+
+    final cleaned = DiffService.repairMissingSpaces(
+      DiffService.cleanSpecialTokens(buffer.toString()).trim(),
+    ).trim();
+    if (cleaned.isEmpty) {
+      throw StateError('The AI model returned an empty transcription.');
+    }
+    return cleaned;
   }
 
   /// Analyzes a journal page image or PDF capture with Gemma Vision/LLM prompt to transcribe text and detect drawings
@@ -1421,7 +1790,10 @@ class AiService {
         }
       }
       if (inferredTitle.isEmpty && fallbackTitle != null && fallbackTitle.isNotEmpty) {
-        inferredTitle = fallbackTitle.endsWith('.md') ? fallbackTitle.substring(0, fallbackTitle.length - 3) : fallbackTitle;
+        inferredTitle = fallbackTitle.replaceAll(
+          RegExp(r'\.(textbundle|markdown|md)$', caseSensitive: false),
+          '',
+        );
       }
       if (inferredTitle.isEmpty) {
         inferredTitle = 'Journal Entry - ${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
