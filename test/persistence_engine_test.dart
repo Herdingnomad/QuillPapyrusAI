@@ -104,8 +104,8 @@ void main() {
       await Future.delayed(const Duration(milliseconds: 100));
       expect(await testFile.readAsString(), '# Title\nInitial.');
 
-      // Wait for 500ms debounced write-back duration to complete
-      for (int i = 0; i < 20; i++) {
+      // Wait for debounced write-back duration (1500ms) to complete
+      for (int i = 0; i < 30; i++) {
         await Future.delayed(const Duration(milliseconds: 100));
         if (await testFile.exists()) {
           try {

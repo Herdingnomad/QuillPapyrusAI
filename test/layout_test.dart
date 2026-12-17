@@ -143,6 +143,9 @@ void main() {
 
         expect(centerWidthAt2200 - centerWidthAt1600, closeTo(600.0, 0.5));
         expect(writingWidthAt2200, equals(centerWidthAt2200));
+
+        // Drain the 1500ms debounced write-back timer before widget teardown
+        await tester.pump(EditorNotifier.writeBackDebounceDuration + const Duration(milliseconds: 50));
       },
     );
 

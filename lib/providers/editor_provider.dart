@@ -120,7 +120,7 @@ class EditorNotifier extends StateNotifier<EditorState> {
   final SafStorageService _storage;
   final void Function(String uri, String content)? onFileSaved;
 
-  static const Duration hotExitDebounceDuration = Duration(milliseconds: 250);
+  static const Duration hotExitDebounceDuration = Duration(milliseconds: 150);
   static const Duration writeBackDebounceDuration = Duration(milliseconds: 1500);
 
   final Map<String, Timer> _hotExitTimers = {};
