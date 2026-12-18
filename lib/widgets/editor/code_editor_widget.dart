@@ -1,7 +1,6 @@
 import 'dart:async' show Timer;
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
-import 'package:quill_papyrus_ai/models/search_models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,10 +16,15 @@ import 'package:quill_papyrus_ai/widgets/dialogs/quick_open_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/global_search_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/snapshot_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/find_replace_bar.dart';
+import 'package:quill_papyrus_ai/widgets/editor/live_asset_parser.dart';
+import 'package:quill_papyrus_ai/widgets/editor/live_document_editor.dart';
+import 'package:quill_papyrus_ai/widgets/editor/live_markdown_controller.dart';
 import 'package:quill_papyrus_ai/widgets/editor/markdown_toolbar.dart';
 import 'package:quill_papyrus_ai/widgets/editor/mobile_keyboard_accessory_bar.dart';
 import 'package:quill_papyrus_ai/providers/find_replace_provider.dart';
 import 'package:quill_papyrus_ai/providers/pacing_provider.dart';
+
+export 'package:quill_papyrus_ai/widgets/editor/live_markdown_controller.dart';
 
 class CodeEditorWidget extends ConsumerStatefulWidget {
   const CodeEditorWidget({super.key});
@@ -31,6 +35,7 @@ class CodeEditorWidget extends ConsumerStatefulWidget {
 
 class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
   late MarkdownTextEditingController _controller;
+  MarkdownTextEditingController? _activeSegmentController;
   late UndoHistoryController _undoController;
   final ScrollController _scrollController = ScrollController();
   int _currentLine = 1;
@@ -377,7 +382,22 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
     });
 
     final editorFont = ref.watch(layoutProvider.select((s) => s.editorFont));
-    final textStyle = editorFont.editorStyle(color: GruvboxColors.fg);
+    final isLivePreview = ref.watch(editorProvider.select((s) => s.viewMode == EditorViewMode.live));
+    final activeDocUri = ref.watch(editorProvider.select((s) => s.activeTab?.uri));
+    final activeContent = ref.watch(editorProvider.select((s) => s.activeTab?.content ?? _controller.text));
+    final useInterleavedAssets = isLivePreview && LiveAssetParser.hasLiveBlocks(activeContent);
+    if (!useInterleavedAssets) {
+      _activeSegmentController = null;
+    }
+    final toolbarController =
+        (useInterleavedAssets && _activeSegmentController != null)
+            ? _activeSegmentController!
+            : _controller;
+    _controller.isLivePreview = isLivePreview;
+    _controller.editorFont = editorFont;
+    final textStyle = isLivePreview
+        ? editorFont.previewBodyStyle(color: GruvboxColors.fg)
+        : editorFont.editorStyle(color: GruvboxColors.fg);
 
     return CallbackShortcuts(
       bindings: {
@@ -486,7 +506,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                 // Typesetter's Ribbon (hidden in Zen Mode for 100% clean canvas)
                 if (!isZenMode)
                   MarkdownToolbar(
-                    controller: _controller,
+                    controller: toolbarController,
                     undoController: _undoController,
                     onSave: () {
                       ref.read(editorProvider.notifier).saveActiveFile();
@@ -515,8 +535,9 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                     isDark: isDark,
                     child: LayoutBuilder(
                       builder: (context, constraints) {
-                        final gutterWidth = isZenMode ? 0.0 : 42.0;
-                        final horizontalPad = isZenMode ? 24.0 : 14.0;
+                        final showGutter = !isZenMode && !isLivePreview;
+                        final gutterWidth = showGutter ? 42.0 : 0.0;
+                        final horizontalPad = isLivePreview ? 24.0 : (isZenMode ? 24.0 : 14.0);
                         // Calculate available width for text inside the editor padding
                         final editorWidth =
                             (constraints.maxWidth - gutterWidth - (horizontalPad * 2))
@@ -525,8 +546,8 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                         return Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            // Seamless Margin Gutter (same paper plane, no vertical wall)
-                            if (!isZenMode)
+                            // Seamless Margin Gutter (Source & Split modes only; hidden in Live Preview & Zen Mode)
+                            if (showGutter)
                               SizedBox(
                                 width: gutterWidth,
                                 child: AnimatedBuilder(
@@ -551,82 +572,138 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                 ),
                               ),
 
-                            // Text field
+                            // Text field or Interleaved Live Asset Document Editor
                             Expanded(
-                              child: Padding(
-                                padding: EdgeInsets.symmetric(horizontal: horizontalPad),
-                                child: TextField(
-                                  controller: _controller,
-                                  undoController: _undoController,
-                                  scrollController: _scrollController,
-                                  maxLines: null,
-                                  expands: true,
-                                  style: textStyle,
-                                  cursorColor: GruvboxColors.accent,
-                                  cursorWidth: 1.75,
-                                  cursorRadius: const Radius.circular(1),
-                                  spellCheckConfiguration: (!kIsWeb &&
-                                          !Platform.environment.containsKey('FLUTTER_TEST') &&
-                                          (Platform.isAndroid || Platform.isIOS))
-                                      ? const SpellCheckConfiguration()
-                                      : const SpellCheckConfiguration.disabled(),
-                                  decoration: InputDecoration(
-                                    border: InputBorder.none,
-                                    focusedBorder: InputBorder.none,
-                                    enabledBorder: InputBorder.none,
-                                    filled: false,
-                                    contentPadding: EdgeInsets.symmetric(
-                                      vertical: isZenMode ? 20.0 : 12.0,
+                              child: useInterleavedAssets
+                                  ? LiveDocumentEditor(
+                                      text: activeContent,
+                                      currentDocUri: activeDocUri,
+                                      textStyle: textStyle,
+                                      editorFont: editorFont,
+                                      scrollController: _scrollController,
+                                      horizontalPad: horizontalPad,
+                                      verticalPad: (isZenMode || isLivePreview) ? 20.0 : 12.0,
+                                      grammarIssues: _controller.grammarIssues,
+                                      searchMatches: _controller.searchMatches,
+                                      currentSearchMatchIndex: _controller.currentSearchMatchIndex,
+                                      activeHighlightRange: _controller.activeHighlightRange,
+                                      activeHighlightColor: _controller.activeHighlightColor,
+                                      onActiveControllerChanged: (segCtrl) {
+                                        if (_activeSegmentController != segCtrl && mounted) {
+                                          setState(() {
+                                            _activeSegmentController = segCtrl;
+                                          });
+                                        }
+                                      },
+                                      onDocumentChanged: (newFullText) {
+                                        final currentWordCount = newFullText.trim().isEmpty
+                                            ? 0
+                                            : newFullText.trim().split(RegExp(r'\s+')).length;
+                                        if (_lastLoadedUri != null && _lastWordCount != currentWordCount) {
+                                          ref
+                                              .read(pacingProvider.notifier)
+                                              .logEditDelta(_lastWordCount, currentWordCount);
+                                          _lastWordCount = currentWordCount;
+                                        }
+                                        _isUpdatingFromProvider = true;
+                                        _controller.text = newFullText;
+                                        _controller.grammarIssues =
+                                            GrammarService.instance.analyze(newFullText);
+                                        _isUpdatingFromProvider = false;
+                                        ref.read(editorProvider.notifier).updateContent(newFullText);
+                                      },
+                                      onCursorChanged: (line, col) {
+                                        if (_currentLine != line && mounted) {
+                                          setState(() {
+                                            _currentLine = line;
+                                          });
+                                        }
+                                        ref.read(editorProvider.notifier).updateCursor(line, col);
+                                      },
+                                      contextMenuBuilder: (context, editableTextState) {
+                                        final List<ContextMenuButtonItem> buttonItems =
+                                            editableTextState.contextMenuButtonItems;
+                                        return AdaptiveTextSelectionToolbar.buttonItems(
+                                          anchors: editableTextState.contextMenuAnchors,
+                                          buttonItems: buttonItems,
+                                        );
+                                      },
+                                    )
+                                  : Padding(
+                                      padding: EdgeInsets.symmetric(horizontal: horizontalPad),
+                                      child: TextField(
+                                        controller: _controller,
+                                        undoController: _undoController,
+                                        scrollController: _scrollController,
+                                        maxLines: null,
+                                        expands: true,
+                                        style: textStyle,
+                                        cursorColor: GruvboxColors.accent,
+                                        cursorWidth: 1.75,
+                                        cursorRadius: const Radius.circular(1),
+                                        spellCheckConfiguration: (!kIsWeb &&
+                                                !Platform.environment.containsKey('FLUTTER_TEST') &&
+                                                (Platform.isAndroid || Platform.isIOS))
+                                            ? const SpellCheckConfiguration()
+                                            : const SpellCheckConfiguration.disabled(),
+                                        decoration: InputDecoration(
+                                          border: InputBorder.none,
+                                          focusedBorder: InputBorder.none,
+                                          enabledBorder: InputBorder.none,
+                                          filled: false,
+                                          contentPadding: EdgeInsets.symmetric(
+                                            vertical: (isZenMode || isLivePreview) ? 20.0 : 12.0,
+                                          ),
+                                        ),
+                                        contextMenuBuilder: (context, editableTextState) {
+                                          final List<ContextMenuButtonItem> buttonItems =
+                                              editableTextState.contextMenuButtonItems;
+
+                                          final selection = _controller.selection;
+                                          final hasSelection =
+                                              selection.isValid && !selection.isCollapsed;
+
+                                          if (hasSelection) {
+                                            buttonItems.addAll([
+                                              ContextMenuButtonItem(
+                                                label: '🪄 Fix Grammar',
+                                                onPressed: () {
+                                                  ContextMenuController.removeAny();
+                                                  _runAiAction('grammar');
+                                                },
+                                              ),
+                                              ContextMenuButtonItem(
+                                                label: '📝 Summarize',
+                                                onPressed: () {
+                                                  ContextMenuController.removeAny();
+                                                  _runAiAction('summarize');
+                                                },
+                                              ),
+                                              ContextMenuButtonItem(
+                                                label: '💡 Expand',
+                                                onPressed: () {
+                                                  ContextMenuController.removeAny();
+                                                  _runAiAction('expand');
+                                                },
+                                              ),
+                                              ContextMenuButtonItem(
+                                                label: '📋 Action Items',
+                                                onPressed: () {
+                                                  ContextMenuController.removeAny();
+                                                  _runAiAction('action_items');
+                                                },
+                                              ),
+                                            ]);
+                                          }
+
+                                          return AdaptiveTextSelectionToolbar.buttonItems(
+                                            anchors: editableTextState.contextMenuAnchors,
+                                            buttonItems: buttonItems,
+                                          );
+                                        },
+                                      ),
                                     ),
-                                  ),
-                                contextMenuBuilder: (context, editableTextState) {
-                                  final List<ContextMenuButtonItem> buttonItems =
-                                      editableTextState.contextMenuButtonItems;
-
-                                  final selection = _controller.selection;
-                                  final hasSelection = selection.isValid && !selection.isCollapsed;
-
-                                  if (hasSelection) {
-                                    buttonItems.addAll([
-                                      ContextMenuButtonItem(
-                                        label: '🪄 Fix Grammar',
-                                        onPressed: () {
-                                          ContextMenuController.removeAny();
-                                          _runAiAction('grammar');
-                                        },
-                                      ),
-                                      ContextMenuButtonItem(
-                                        label: '📝 Summarize',
-                                        onPressed: () {
-                                          ContextMenuController.removeAny();
-                                          _runAiAction('summarize');
-                                        },
-                                      ),
-                                      ContextMenuButtonItem(
-                                        label: '💡 Expand',
-                                        onPressed: () {
-                                          ContextMenuController.removeAny();
-                                          _runAiAction('expand');
-                                        },
-                                      ),
-                                      ContextMenuButtonItem(
-                                        label: '📋 Action Items',
-                                        onPressed: () {
-                                          ContextMenuController.removeAny();
-                                          _runAiAction('action_items');
-                                        },
-                                      ),
-                                    ]);
-                                  }
-
-                                  return AdaptiveTextSelectionToolbar.buttonItems(
-                                    anchors: editableTextState.contextMenuAnchors,
-                                    buttonItems: buttonItems,
-                                  );
-                                },
-                              ),
                             ),
-                          ),
                         ],
                       );
                     },
@@ -644,7 +721,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
 
                     if (!isZenMode && (isMobileDevice || isNarrowScreen || isKeyboardVisible)) {
                       return MobileKeyboardAccessoryBar(
-                        controller: _controller,
+                        controller: toolbarController,
                         undoController: _undoController,
                         onDismissKeyboard: isKeyboardVisible
                             ? () => FocusScope.of(context).unfocus()
@@ -740,256 +817,5 @@ class _LineGutterPainter extends CustomPainter {
         oldDelegate.scrollOffset != scrollOffset ||
         oldDelegate.editorWidth != editorWidth ||
         oldDelegate.editorTextStyle != editorTextStyle;
-  }
-}
-
-class _StyleInterval {
-  final int start;
-  final int end;
-  final TextStyle style;
-  _StyleInterval(this.start, this.end, this.style);
-}
-
-class _GrammarInterval {
-  final int start;
-  final int end;
-  final GrammarIssue issue;
-  _GrammarInterval(this.start, this.end, this.issue);
-}
-
-class _HighlightInterval {
-  final int start;
-  final int end;
-  final Color color;
-  _HighlightInterval(this.start, this.end, this.color);
-}
-
-class _SearchMatchInterval {
-  final int start;
-  final int end;
-  final bool isCurrent;
-  _SearchMatchInterval(this.start, this.end, this.isCurrent);
-}
-
-class MarkdownTextEditingController extends TextEditingController {
-  List<GrammarIssue> grammarIssues = [];
-  List<SearchMatch> searchMatches = [];
-  int currentSearchMatchIndex = -1;
-  TextRange? activeHighlightRange;
-  Color? activeHighlightColor;
-
-  void updateActiveHighlight(TextRange? range, Color? color) {
-    activeHighlightRange = range;
-    activeHighlightColor = color;
-    notifyListeners();
-  }
-
-  void updateSearchMatches({
-    required List<SearchMatch> matches,
-    required int currentIndex,
-  }) {
-    searchMatches = matches;
-    currentSearchMatchIndex = currentIndex;
-    notifyListeners();
-  }
-
-  static final RegExp _markdownRegex = RegExp(
-    r'(^#{1,6}\s+.*$|\*\*.*?\*\*|\*.*?\*|`.*?`|\[\[.*?\]\]|^>.*$|^\s*-\s+.*$|\[.*?\]\(.*?\)|^-{3,}$)',
-    multiLine: true,
-  );
-
-  TextStyle _getMarkdownStyle(String match, TextStyle? baseStyle) {
-    final TextStyle style = baseStyle ?? TextStyle(color: GruvboxColors.fg);
-    if (match.startsWith('#')) {
-      return style.copyWith(
-        color: GruvboxColors.fg0,
-        fontWeight: FontWeight.w700,
-      );
-    } else if (match.startsWith('**') && match.endsWith('**')) {
-      return style.copyWith(
-        color: GruvboxColors.fg0,
-        fontWeight: FontWeight.w700,
-      );
-    } else if (match.startsWith('*') && match.endsWith('*')) {
-      return style.copyWith(
-        color: GruvboxColors.fg2,
-        fontStyle: FontStyle.italic,
-      );
-    } else if (match.startsWith('`') && match.endsWith('`')) {
-      return AppTypography.codeMono(
-        GruvboxColors.accent,
-        fontSize: (style.fontSize ?? 15.0) * 0.88,
-        backgroundColor: GruvboxColors.bg1.withValues(alpha: 0.78),
-        height: style.height ?? 1.6,
-      );
-    } else if (match.startsWith('[[') && match.endsWith(']]')) {
-      return style.copyWith(
-        color: GruvboxColors.accent,
-        decoration: TextDecoration.underline,
-        decorationColor: GruvboxColors.accent.withValues(alpha: 0.6),
-      );
-    } else if (match.startsWith('>')) {
-      return style.copyWith(
-        color: GruvboxColors.fgMuted,
-        fontStyle: FontStyle.italic,
-      );
-    } else if (match.trimLeft().startsWith('-') && !match.startsWith('---')) {
-      return style.copyWith(color: GruvboxColors.fg2);
-    } else if (match.startsWith('[') && match.contains('](')) {
-      return style.copyWith(
-        color: GruvboxColors.accent,
-        decoration: TextDecoration.underline,
-        decorationColor: GruvboxColors.accent.withValues(alpha: 0.55),
-      );
-    } else if (match.startsWith('---')) {
-      return style.copyWith(color: GruvboxColors.fgMuted);
-    }
-    return style;
-  }
-
-  @override
-  TextSpan buildTextSpan({
-    required BuildContext context,
-    TextStyle? style,
-    required bool withComposing,
-  }) {
-    final String currentText = text;
-    if (currentText.isEmpty) {
-      return TextSpan(style: style, text: '');
-    }
-
-    final Set<int> boundaries = {0, currentText.length};
-
-    final List<_StyleInterval> mdIntervals = [];
-    for (final match in _markdownRegex.allMatches(currentText)) {
-      boundaries.add(match.start);
-      boundaries.add(match.end);
-      mdIntervals.add(_StyleInterval(match.start, match.end, _getMarkdownStyle(match[0]!, style)));
-    }
-
-    final List<_GrammarInterval> issueIntervals = [];
-    for (final issue in grammarIssues) {
-      final start = issue.offset.clamp(0, currentText.length);
-      final end = (issue.offset + issue.length).clamp(0, currentText.length);
-      if (start < end) {
-        boundaries.add(start);
-        boundaries.add(end);
-        issueIntervals.add(_GrammarInterval(start, end, issue));
-      }
-    }
-
-    final List<_SearchMatchInterval> searchIntervals = [];
-    for (final sm in searchMatches) {
-      final start = sm.startOffset.clamp(0, currentText.length);
-      final end = sm.endOffset.clamp(0, currentText.length);
-      if (start < end) {
-        boundaries.add(start);
-        boundaries.add(end);
-        final isCurrent = sm.index == currentSearchMatchIndex;
-        searchIntervals.add(_SearchMatchInterval(start, end, isCurrent));
-      }
-    }
-
-    _HighlightInterval? highlightInterval;
-    if (activeHighlightRange != null && activeHighlightRange!.isValid) {
-      final hStart = activeHighlightRange!.start.clamp(0, currentText.length);
-      final hEnd = activeHighlightRange!.end.clamp(0, currentText.length);
-      if (hStart < hEnd) {
-        boundaries.add(hStart);
-        boundaries.add(hEnd);
-        highlightInterval = _HighlightInterval(hStart, hEnd, activeHighlightColor ?? GruvboxColors.green);
-      }
-    }
-
-    final sortedPoints = boundaries.toList()..sort();
-    final List<TextSpan> children = [];
-
-    for (int i = 0; i < sortedPoints.length - 1; i++) {
-      final start = sortedPoints[i];
-      final end = sortedPoints[i + 1];
-      if (start >= end) continue;
-
-      final chunk = currentText.substring(start, end);
-
-      TextStyle sliceStyle = style ?? TextStyle(color: GruvboxColors.fg);
-      for (final md in mdIntervals) {
-        if (start >= md.start && end <= md.end) {
-          sliceStyle = md.style;
-          break;
-        }
-      }
-
-      // Check if inside a grammar or spelling issue
-      GrammarIssue? matchedIssue;
-      for (final gi in issueIntervals) {
-        if (start >= gi.start && end <= gi.end) {
-          matchedIssue = gi.issue;
-          break;
-        }
-      }
-
-      if (matchedIssue != null) {
-        Color wavyColor;
-        switch (matchedIssue.type) {
-          case GrammarIssueType.spelling:
-          case GrammarIssueType.repeatedWord:
-          case GrammarIssueType.homophone:
-            wavyColor = GruvboxColors.red;
-            break;
-          case GrammarIssueType.capitalization:
-          case GrammarIssueType.doublePunctuation:
-          case GrammarIssueType.punctuationSpacing:
-            wavyColor = GruvboxColors.yellow;
-            break;
-          case GrammarIssueType.cliche:
-          case GrammarIssueType.passiveVoice:
-            wavyColor = GruvboxColors.aqua;
-            break;
-        }
-        sliceStyle = sliceStyle.copyWith(
-          decoration: TextDecoration.underline,
-          decorationStyle: TextDecorationStyle.wavy,
-          decorationColor: wavyColor,
-        );
-      }
-
-      // Check if inside a search match
-      _SearchMatchInterval? matchedSearch;
-      for (final smi in searchIntervals) {
-        if (start >= smi.start && end <= smi.end) {
-          matchedSearch = smi;
-          break;
-        }
-      }
-
-      if (matchedSearch != null) {
-        if (matchedSearch.isCurrent) {
-          // Vivid, glowing highlight for the currently focused search instance
-          sliceStyle = sliceStyle.copyWith(
-            backgroundColor: GruvboxColors.yellow.withValues(alpha: 0.75),
-            color: GruvboxColors.bgHard,
-            fontWeight: FontWeight.bold,
-          );
-        } else {
-          // Secondary subtle highlight for all other matching instances
-          sliceStyle = sliceStyle.copyWith(
-            backgroundColor: GruvboxColors.yellow.withValues(alpha: 0.28),
-          );
-        }
-      }
-
-      // Check if inside active change highlight
-      if (highlightInterval != null && start >= highlightInterval.start && end <= highlightInterval.end) {
-        sliceStyle = sliceStyle.copyWith(
-          backgroundColor: highlightInterval.color.withValues(alpha: 0.38),
-          color: GruvboxColors.fg0,
-          fontWeight: FontWeight.bold,
-        );
-      }
-
-      children.add(TextSpan(text: chunk, style: sliceStyle));
-    }
-
-    return TextSpan(style: style, children: children);
   }
 }

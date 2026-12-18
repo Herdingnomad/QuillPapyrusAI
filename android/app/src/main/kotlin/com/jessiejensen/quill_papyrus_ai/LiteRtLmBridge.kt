@@ -19,11 +19,15 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -56,6 +60,10 @@ class LiteRtLmBridge(
     private val engineHasAudio = ConcurrentHashMap<String, Boolean>()
     private val conversations = ConcurrentHashMap<String, Conversation>()
     private val conversationEngineMap = ConcurrentHashMap<String, String>()
+    private val activeStreamJobs = ConcurrentHashMap<String, Job>()
+    // Serializes all native LiteRT-LM JNI operations so conversation.close() or
+    // concurrent inference calls can never free C++ state under an active worker thread.
+    private val inferenceMutex = Mutex()
     private var eventSink: EventChannel.EventSink? = null
 
     init {
@@ -123,40 +131,52 @@ class LiteRtLmBridge(
 
     private fun handleDisposeEngine(call: MethodCall, result: MethodChannel.Result) {
         val engineId = call.argument<String>("engineId") ?: ""
-        conversationEngineMap.entries
-            .filter { it.value == engineId }
-            .forEach { (convId, _) ->
-                try {
-                    conversations.remove(convId)?.close()
-                } catch (_: Exception) {}
-                conversationEngineMap.remove(convId)
+        scope.launch {
+            val convIds = conversationEngineMap.entries
+                .filter { it.value == engineId }
+                .map { it.key }
+            for (convId in convIds) {
+                activeStreamJobs.remove(convId)?.cancel()
             }
-        try {
-            engines.remove(engineId)?.close()
-        } catch (_: Exception) {}
-        engineHasVision.remove(engineId)
-        engineHasAudio.remove(engineId)
-        result.success(null)
+            inferenceMutex.withLock {
+                for (convId in convIds) {
+                    try {
+                        conversations.remove(convId)?.close()
+                    } catch (_: Exception) {}
+                    conversationEngineMap.remove(convId)
+                }
+                try {
+                    engines.remove(engineId)?.close()
+                } catch (_: Exception) {}
+                engineHasVision.remove(engineId)
+                engineHasAudio.remove(engineId)
+            }
+            withContext(Dispatchers.Main) {
+                result.success(null)
+            }
+        }
     }
 
     private fun handleCreateConversation(call: MethodCall, result: MethodChannel.Result) {
         scope.launch {
             try {
                 val engineId = call.argument<String>("engineId")!!
-                val engine = engines[engineId]
-                    ?: throw IllegalStateException("Engine not found: $engineId")
                 @Suppress("UNCHECKED_CAST")
                 val configMap = call.argument<Map<String, Any>>("config")
 
-                val conversation = if (configMap != null) {
-                    engine.createConversation(parseConversationConfig(configMap))
-                } else {
-                    engine.createConversation()
+                val convId = inferenceMutex.withLock {
+                    val engine = engines[engineId]
+                        ?: throw IllegalStateException("Engine not found: $engineId")
+                    val conversation = if (configMap != null) {
+                        engine.createConversation(parseConversationConfig(configMap))
+                    } else {
+                        engine.createConversation()
+                    }
+                    val id = UUID.randomUUID().toString()
+                    conversations[id] = conversation
+                    conversationEngineMap[id] = engineId
+                    id
                 }
-
-                val convId = UUID.randomUUID().toString()
-                conversations[convId] = conversation
-                conversationEngineMap[convId] = engineId
 
                 withContext(Dispatchers.Main) {
                     result.success(convId)
@@ -171,11 +191,20 @@ class LiteRtLmBridge(
 
     private fun handleDisposeConversation(call: MethodCall, result: MethodChannel.Result) {
         val convId = call.argument<String>("conversationId") ?: ""
-        try {
-            conversations.remove(convId)?.close()
-        } catch (_: Exception) {}
-        conversationEngineMap.remove(convId)
-        result.success(null)
+        scope.launch {
+            // Cancel any in-flight stream first, then wait for inferenceMutex before
+            // closing the native Conversation so liblitertlm_jni.so never hits a null pointer.
+            activeStreamJobs.remove(convId)?.cancel()
+            inferenceMutex.withLock {
+                try {
+                    conversations.remove(convId)?.close()
+                } catch (_: Exception) {}
+                conversationEngineMap.remove(convId)
+            }
+            withContext(Dispatchers.Main) {
+                result.success(null)
+            }
+        }
     }
 
     private fun handleSendMessage(call: MethodCall, result: MethodChannel.Result) {
@@ -184,14 +213,16 @@ class LiteRtLmBridge(
                 val convId = call.argument<String>("conversationId")!!
                 @Suppress("UNCHECKED_CAST")
                 val contentsList = call.argument<List<Map<String, Any>>>("contents")!!
-                val conversation = conversations[convId]
-                    ?: throw IllegalStateException("Conversation not found: $convId")
                 val engineId = conversationEngineMap[convId]
                 validateModalitiesForEngine(engineId, contentsList)
-
                 val contents = parseContents(contentsList)
-                val response = conversation.sendMessage(contents)
-                val text = extractText(response)
+
+                val text = inferenceMutex.withLock {
+                    val conversation = conversations[convId]
+                        ?: throw IllegalStateException("Conversation not found: $convId")
+                    val response = conversation.sendMessage(contents)
+                    extractText(response)
+                }
 
                 withContext(Dispatchers.Main) {
                     result.success(mapOf("text" to text))
@@ -205,49 +236,72 @@ class LiteRtLmBridge(
     }
 
     private fun handleStartMessageStream(call: MethodCall, result: MethodChannel.Result) {
-        scope.launch {
+        val convId = call.argument<String>("conversationId")
+        @Suppress("UNCHECKED_CAST")
+        val contentsList = call.argument<List<Map<String, Any>>>("contents")
+        if (convId == null || contentsList == null) {
+            result.error("STREAM_ERROR", "Missing conversationId or contents", null)
+            return
+        }
+
+        val job = scope.launch {
+            var methodResultSent = false
             try {
-                val convId = call.argument<String>("conversationId")!!
-                @Suppress("UNCHECKED_CAST")
-                val contentsList = call.argument<List<Map<String, Any>>>("contents")!!
-                val conversation = conversations[convId]
-                    ?: throw IllegalStateException("Conversation not found: $convId")
-
                 val contents = parseContents(contentsList)
-                val flow = conversation.sendMessageAsync(contents)
+                inferenceMutex.withLock {
+                    val conversation = conversations[convId]
+                        ?: throw IllegalStateException("Conversation not found: $convId")
 
-                withContext(Dispatchers.Main) {
-                    result.success(null)
-                }
+                    val flow = conversation.sendMessageAsync(contents)
 
-                flow.collect { message: Message ->
-                    val text = extractText(message)
+                    withContext(Dispatchers.Main) {
+                        methodResultSent = true
+                        result.success(null)
+                    }
+
+                    flow.collect { message: Message ->
+                        val text = extractText(message)
+                        withContext(Dispatchers.Main) {
+                            eventSink?.success(
+                                mapOf(
+                                    "conversationId" to convId,
+                                    "text" to text,
+                                    "done" to false,
+                                )
+                            )
+                        }
+                    }
+
                     withContext(Dispatchers.Main) {
                         eventSink?.success(
                             mapOf(
                                 "conversationId" to convId,
-                                "text" to text,
-                                "done" to false,
+                                "text" to "",
+                                "done" to true,
                             )
                         )
                     }
                 }
-
-                withContext(Dispatchers.Main) {
-                    eventSink?.success(
-                        mapOf(
-                            "conversationId" to convId,
-                            "text" to "",
-                            "done" to true,
-                        )
-                    )
+            } catch (e: CancellationException) {
+                if (!methodResultSent) {
+                    withContext(Dispatchers.Main) {
+                        result.success(null)
+                    }
                 }
+                throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    eventSink?.error("STREAM_ERROR", e.message ?: e.toString(), null)
+                    if (!methodResultSent) {
+                        result.error("STREAM_ERROR", e.message ?: e.toString(), null)
+                    } else {
+                        eventSink?.error("STREAM_ERROR", e.message ?: e.toString(), null)
+                    }
                 }
+            } finally {
+                activeStreamJobs.remove(convId)
             }
         }
+        activeStreamJobs[convId] = job
     }
 
     private fun parseBackend(name: String): Backend = when (name.lowercase()) {

@@ -860,15 +860,26 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                       ),
                     ),
                     const SizedBox(width: 12),
-                    // Insert into document
+                    // Insert into document (or update YAML frontmatter at line 1)
                     InkWell(
                       onTap: () => _insertIntoDoc(cleanMsg, activeTab),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.input, size: 12, color: GruvboxColors.yellow),
-                          SizedBox(width: 2),
-                          Text('Insert', style: TextStyle(color: GruvboxColors.yellow, fontSize: 10)),
+                          Icon(
+                            DiffService.extractFrontMatterBlock(cleanMsg) != null
+                                ? Icons.vertical_align_top_rounded
+                                : Icons.input,
+                            size: 12,
+                            color: GruvboxColors.yellow,
+                          ),
+                          const SizedBox(width: 2),
+                          Text(
+                            DiffService.extractFrontMatterBlock(cleanMsg) != null
+                                ? 'Update Frontmatter'
+                                : 'Insert',
+                            style: TextStyle(color: GruvboxColors.yellow, fontSize: 10),
+                          ),
                         ],
                       ),
                     ),
@@ -1283,15 +1294,23 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     if (activeTab == null) return;
     try {
       final content = activeTab.content.toString();
-      final cleanContent = DiffService.extractCleanAiContent(aiText);
+      final extractedFm = DiffService.extractFrontMatterBlock(aiText);
+      final cleanContent = extractedFm ?? DiffService.extractCleanAiContent(aiText);
       final target = DiffService.findTargetRange(
         documentContent: content,
         replacementText: cleanContent,
       );
 
+      String proposedText = cleanContent;
+      if (extractedFm != null) {
+        proposedText = target.end > 0
+            ? '${extractedFm.trim()}\n'
+            : (content.trimLeft().isEmpty ? '${extractedFm.trim()}\n' : '${extractedFm.trim()}\n\n');
+      }
+
       final proposal = DiffService.createProposal(
         originalFullText: content,
-        proposedReplacement: cleanContent,
+        proposedReplacement: proposedText,
         selectionStart: target.start,
         selectionEnd: target.end,
         actionTitle: target.title,
@@ -1311,6 +1330,22 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     if (activeTab == null) return;
     try {
       final content = activeTab.content.toString();
+      final extractedFm = DiffService.extractFrontMatterBlock(aiText);
+      if (extractedFm != null) {
+        final updated = DiffService.applyFrontMatterToDocument(
+          documentContent: content,
+          frontMatterBlock: extractedFm,
+        );
+        ref.read(editorProvider.notifier).updateContent(updated);
+        _showGruvboxToast(
+          context,
+          'Updated YAML frontmatter at line 1',
+          color: GruvboxColors.green,
+          duration: const Duration(seconds: 2),
+        );
+        return;
+      }
+
       final cleanAi = DiffService.repairMissingSpaces(
         DiffService.cleanSpecialTokens(aiText),
       );

@@ -246,27 +246,30 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> with WidgetsBindi
             const SingleActivator(LogicalKeyboardKey.keyJ, meta: true): () {
               ref.read(layoutProvider.notifier).toggleRightPane();
             },
-            // View Mode shortcuts: Ctrl+1 (Source), Ctrl+2 (Split), Ctrl+3 (Preview)
+            // View Mode shortcuts: Ctrl+1 (Live), Ctrl+2 (Source), Ctrl+3 (Split), Ctrl+4 (Preview)
             const SingleActivator(LogicalKeyboardKey.digit1, control: true): () {
-              ref.read(editorProvider.notifier).setViewMode(EditorViewMode.source);
+              ref.read(editorProvider.notifier).setViewMode(EditorViewMode.live);
             },
             const SingleActivator(LogicalKeyboardKey.digit2, control: true): () {
-              ref.read(editorProvider.notifier).setViewMode(EditorViewMode.split);
+              ref.read(editorProvider.notifier).setViewMode(EditorViewMode.source);
             },
             const SingleActivator(LogicalKeyboardKey.digit3, control: true): () {
+              ref.read(editorProvider.notifier).setViewMode(EditorViewMode.split);
+            },
+            const SingleActivator(LogicalKeyboardKey.digit4, control: true): () {
               ref.read(editorProvider.notifier).setViewMode(EditorViewMode.preview);
             },
-            // Toggle Edit / Preview: Ctrl+E / Cmd+E
+            // Toggle Live / Source Edit Mode: Ctrl+E / Cmd+E
             const SingleActivator(LogicalKeyboardKey.keyE, control: true): () {
               final currentMode = ref.read(editorProvider).viewMode;
               ref.read(editorProvider.notifier).setViewMode(
-                currentMode == EditorViewMode.source ? EditorViewMode.preview : EditorViewMode.source,
+                currentMode == EditorViewMode.live ? EditorViewMode.source : EditorViewMode.live,
               );
             },
             const SingleActivator(LogicalKeyboardKey.keyE, meta: true): () {
               final currentMode = ref.read(editorProvider).viewMode;
               ref.read(editorProvider.notifier).setViewMode(
-                currentMode == EditorViewMode.source ? EditorViewMode.preview : EditorViewMode.source,
+                currentMode == EditorViewMode.live ? EditorViewMode.source : EditorViewMode.live,
               );
             },
           },

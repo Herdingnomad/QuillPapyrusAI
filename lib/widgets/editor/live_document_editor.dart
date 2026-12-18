@@ -1,0 +1,527 @@
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:quill_papyrus_ai/models/search_models.dart';
+import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
+import 'package:quill_papyrus_ai/services/grammar_service.dart';
+import 'package:quill_papyrus_ai/theme/app_typography.dart';
+import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
+import 'package:quill_papyrus_ai/widgets/editor/live_asset_card.dart';
+import 'package:quill_papyrus_ai/widgets/editor/live_asset_parser.dart';
+import 'package:quill_papyrus_ai/widgets/editor/live_frontmatter_card.dart';
+import 'package:quill_papyrus_ai/widgets/editor/live_markdown_controller.dart';
+
+/// Interleaved Live View document editor that renders editable Markdown text
+/// segments seamlessly alongside live inline photos, playable voice recordings,
+/// and clickable linked file cards.
+class LiveDocumentEditor extends StatefulWidget {
+  final String text;
+  final String? currentDocUri;
+  final TextStyle textStyle;
+  final EditorFontFamily editorFont;
+  final ScrollController scrollController;
+  final double horizontalPad;
+  final double verticalPad;
+  final List<GrammarIssue> grammarIssues;
+  final List<SearchMatch> searchMatches;
+  final int currentSearchMatchIndex;
+  final TextRange? activeHighlightRange;
+  final Color? activeHighlightColor;
+  final ValueChanged<String> onDocumentChanged;
+  final void Function(int line, int column) onCursorChanged;
+  final ValueChanged<MarkdownTextEditingController> onActiveControllerChanged;
+  final EditableTextContextMenuBuilder? contextMenuBuilder;
+
+  const LiveDocumentEditor({
+    super.key,
+    required this.text,
+    required this.currentDocUri,
+    required this.textStyle,
+    required this.editorFont,
+    required this.scrollController,
+    required this.horizontalPad,
+    required this.verticalPad,
+    required this.grammarIssues,
+    required this.searchMatches,
+    required this.currentSearchMatchIndex,
+    required this.activeHighlightRange,
+    required this.activeHighlightColor,
+    required this.onDocumentChanged,
+    required this.onCursorChanged,
+    required this.onActiveControllerChanged,
+    this.contextMenuBuilder,
+  });
+
+  @override
+  State<LiveDocumentEditor> createState() => _LiveDocumentEditorState();
+}
+
+class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
+  List<LiveDocBlock> _blocks = const [];
+  final List<MarkdownTextEditingController> _textControllers = [];
+  final List<FocusNode> _textFocusNodes = [];
+  final Map<int, TextEditingController> _assetSourceControllers = {};
+  final Set<int> _editingAssetIndices = {};
+
+  String _currentFullText = '';
+  bool _isSyncing = false;
+  int _activeTextSegIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentFullText = widget.text;
+    _rebuildBlocksAndSyncControllers(notifyActive: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant LiveDocumentEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final bool textChanged = widget.text != _currentFullText;
+    final bool overlaysChanged = widget.editorFont != oldWidget.editorFont ||
+        widget.grammarIssues != oldWidget.grammarIssues ||
+        widget.searchMatches != oldWidget.searchMatches ||
+        widget.currentSearchMatchIndex != oldWidget.currentSearchMatchIndex ||
+        widget.activeHighlightRange != oldWidget.activeHighlightRange ||
+        widget.activeHighlightColor != oldWidget.activeHighlightColor;
+
+    if (textChanged) {
+      _currentFullText = widget.text;
+      _rebuildBlocksAndSyncControllers(notifyActive: false);
+    } else if (overlaysChanged) {
+      _syncOverlaysToControllers();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _textControllers) {
+      c.dispose();
+    }
+    for (final f in _textFocusNodes) {
+      f.dispose();
+    }
+    for (final c in _assetSourceControllers.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _rebuildBlocksAndSyncControllers({required bool notifyActive}) {
+    _isSyncing = true;
+    _blocks = LiveAssetParser.parse(_currentFullText);
+
+    final textBlocks = _blocks.whereType<LiveTextBlock>().toList();
+
+    // Grow controllers/focus nodes if needed
+    while (_textControllers.length < textBlocks.length) {
+      final idx = _textControllers.length;
+      final ctrl = MarkdownTextEditingController(
+        isLivePreview: true,
+        editorFont: widget.editorFont,
+      );
+      final focus = FocusNode();
+      focus.addListener(() {
+        if (focus.hasFocus && mounted) {
+          _activeTextSegIndex = idx;
+          widget.onActiveControllerChanged(ctrl);
+        }
+      });
+      ctrl.addListener(() => _onTextSegmentChanged(idx));
+      _textControllers.add(ctrl);
+      _textFocusNodes.add(focus);
+    }
+
+    // Shrink surplus controllers/focus nodes
+    while (_textControllers.length > textBlocks.length) {
+      _textControllers.removeLast().dispose();
+      _textFocusNodes.removeLast().dispose();
+    }
+
+    // Sync each text controller's text preserving valid cursor selection
+    for (int i = 0; i < textBlocks.length; i++) {
+      final block = textBlocks[i];
+      final ctrl = _textControllers[i];
+      if (ctrl.text != block.text) {
+        final prevSel = ctrl.selection;
+        final clampedOffset = prevSel.isValid
+            ? prevSel.baseOffset.clamp(0, block.text.length)
+            : block.text.length;
+        ctrl.value = TextEditingValue(
+          text: block.text,
+          selection: TextSelection.collapsed(offset: clampedOffset),
+        );
+      }
+    }
+
+    // Prune any asset source editing indices that no longer point to a standalone asset block
+    _editingAssetIndices.removeWhere(
+      (idx) => idx < 0 || idx >= _blocks.length || _blocks[idx] is! LiveAssetBlock,
+    );
+    final staleKeys = _assetSourceControllers.keys
+        .where((k) => !_editingAssetIndices.contains(k))
+        .toList();
+    for (final k in staleKeys) {
+      _assetSourceControllers.remove(k)?.dispose();
+    }
+    for (final idx in _editingAssetIndices) {
+      final block = _blocks[idx] as LiveAssetBlock;
+      final ctrl = _assetSourceControllers[idx];
+      if (ctrl != null && ctrl.text != block.rawLine) {
+        ctrl.text = block.rawLine;
+      }
+    }
+
+    _syncOverlaysToControllers();
+    _isSyncing = false;
+
+    if (notifyActive && _textControllers.isNotEmpty) {
+      _activeTextSegIndex = _activeTextSegIndex.clamp(0, _textControllers.length - 1);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _textControllers.isNotEmpty) {
+          widget.onActiveControllerChanged(
+            _textControllers[_activeTextSegIndex.clamp(0, _textControllers.length - 1)],
+          );
+        }
+      });
+    }
+  }
+
+  void _syncOverlaysToControllers() {
+    final textBlocks = _blocks.whereType<LiveTextBlock>().toList();
+    for (int i = 0; i < textBlocks.length && i < _textControllers.length; i++) {
+      final block = textBlocks[i];
+      final ctrl = _textControllers[i];
+      ctrl.editorFont = widget.editorFont;
+      ctrl.isLivePreview = true;
+
+      // Slice grammar issues into this segment's local coordinates
+      final segIssues = <GrammarIssue>[];
+      for (final issue in widget.grammarIssues) {
+        final iEnd = issue.offset + issue.length;
+        if (issue.offset >= block.startOffset && iEnd <= block.endOffset) {
+          segIssues.add(GrammarIssue(
+            id: issue.id,
+            offset: issue.offset - block.startOffset,
+            length: issue.length,
+            line: issue.line,
+            column: issue.column,
+            type: issue.type,
+            message: issue.message,
+            matchedText: issue.matchedText,
+            replacements: issue.replacements,
+            severity: issue.severity,
+          ));
+        }
+      }
+      ctrl.grammarIssues = segIssues;
+
+      // Slice search matches
+      final segMatches = <SearchMatch>[];
+      int segCurrentIdx = -1;
+      for (final sm in widget.searchMatches) {
+        if (sm.startOffset >= block.startOffset && sm.endOffset <= block.endOffset) {
+          if (sm.index == widget.currentSearchMatchIndex) {
+            segCurrentIdx = sm.index;
+          }
+          segMatches.add(SearchMatch(
+            index: sm.index,
+            startOffset: sm.startOffset - block.startOffset,
+            endOffset: sm.endOffset - block.startOffset,
+            matchedText: sm.matchedText,
+            line: sm.line,
+            column: sm.column,
+          ));
+        }
+      }
+      ctrl.searchMatches = segMatches;
+      ctrl.currentSearchMatchIndex = segCurrentIdx;
+
+      // Slice active highlight range
+      final h = widget.activeHighlightRange;
+      if (h != null && h.isValid && h.start >= block.startOffset && h.end <= block.endOffset) {
+        ctrl.activeHighlightRange = TextRange(
+          start: h.start - block.startOffset,
+          end: h.end - block.startOffset,
+        );
+        ctrl.activeHighlightColor = widget.activeHighlightColor;
+      } else {
+        ctrl.activeHighlightRange = null;
+        ctrl.activeHighlightColor = null;
+      }
+    }
+  }
+
+  void _onTextSegmentChanged(int segIdx) {
+    if (_isSyncing) return;
+    final textBlocks = _blocks.whereType<LiveTextBlock>().toList();
+    if (segIdx < 0 || segIdx >= textBlocks.length || segIdx >= _textControllers.length) return;
+
+    final block = textBlocks[segIdx];
+    final ctrl = _textControllers[segIdx];
+    final newSegText = ctrl.text;
+
+    if (newSegText == block.text) {
+      // Only cursor moved — update line/col status bar
+      _reportCursor(block.startOffset + (ctrl.selection.isValid ? ctrl.selection.baseOffset : 0));
+      return;
+    }
+
+    late final String updatedFull;
+    if (block.isVirtualTrailing) {
+      if (newSegText.isEmpty) return;
+      final prefix = _currentFullText.endsWith('\n') ? _currentFullText : '$_currentFullText\n';
+      updatedFull = '$prefix$newSegText';
+    } else {
+      updatedFull = _currentFullText.replaceRange(block.startOffset, block.endOffset, newSegText);
+    }
+
+    _currentFullText = updatedFull;
+    final globalCursor = block.startOffset +
+        (ctrl.selection.isValid ? ctrl.selection.baseOffset.clamp(0, newSegText.length) : 0);
+
+    // Re-parse blocks so newly typed asset embeds appear live immediately
+    final hadSameBlockCount = LiveAssetParser.parse(updatedFull).length == _blocks.length;
+    if (hadSameBlockCount) {
+      // Fast path: update block offsets cleanly without losing focus
+      _rebuildBlocksAndSyncControllers(notifyActive: false);
+    } else {
+      setState(() {
+        _rebuildBlocksAndSyncControllers(notifyActive: false);
+      });
+    }
+
+    widget.onDocumentChanged(updatedFull);
+    _reportCursor(globalCursor);
+  }
+
+  void _onFrontMatterStructuredChanged(FrontMatterData updatedData) {
+    if (_isSyncing) return;
+    final updatedFull = FrontMatterService.addOrUpdateFrontMatter(_currentFullText, updatedData);
+    if (updatedFull == _currentFullText) return;
+    _currentFullText = updatedFull;
+    setState(() {
+      _rebuildBlocksAndSyncControllers(notifyActive: false);
+    });
+    widget.onDocumentChanged(updatedFull);
+  }
+
+  void _onFrontMatterRawChanged(int blockIdx, String newRawBlock) {
+    if (_isSyncing) return;
+    if (blockIdx < 0 || blockIdx >= _blocks.length) return;
+    final block = _blocks[blockIdx];
+    if (block is! LiveFrontMatterBlock) return;
+    if (newRawBlock == block.rawBlock) return;
+
+    final updatedFull =
+        _currentFullText.replaceRange(block.startOffset, block.endOffset, newRawBlock);
+    _currentFullText = updatedFull;
+    setState(() {
+      _rebuildBlocksAndSyncControllers(notifyActive: false);
+    });
+    widget.onDocumentChanged(updatedFull);
+  }
+
+  void _onAssetSourceEdited(int blockIdx, String newLine) {
+    if (_isSyncing) return;
+    if (blockIdx < 0 || blockIdx >= _blocks.length) return;
+    final block = _blocks[blockIdx];
+    if (block is! LiveAssetBlock || !block.isStandaloneLine) return;
+    if (newLine == block.rawLine) return;
+
+    final updatedFull = _currentFullText.replaceRange(block.startOffset, block.endOffset, newLine);
+    _currentFullText = updatedFull;
+    setState(() {
+      _rebuildBlocksAndSyncControllers(notifyActive: false);
+    });
+    widget.onDocumentChanged(updatedFull);
+  }
+
+  void _removeStandaloneAssetBlock(int blockIdx) {
+    if (blockIdx < 0 || blockIdx >= _blocks.length) return;
+    final block = _blocks[blockIdx];
+    if (block is! LiveAssetBlock || !block.isStandaloneLine) return;
+
+    int delStart = block.startOffset;
+    int delEnd = block.endOffset;
+    // Also consume one adjacent newline so removing an asset doesn't leave stray blank lines
+    if (delEnd < _currentFullText.length && _currentFullText[delEnd] == '\n') {
+      delEnd += 1;
+    } else if (delStart > 0 && _currentFullText[delStart - 1] == '\n') {
+      delStart -= 1;
+    }
+
+    final updatedFull = _currentFullText.replaceRange(delStart, delEnd, '');
+    _editingAssetIndices.remove(blockIdx);
+    _assetSourceControllers.remove(blockIdx)?.dispose();
+    _currentFullText = updatedFull;
+    setState(() {
+      _rebuildBlocksAndSyncControllers(notifyActive: true);
+    });
+    widget.onDocumentChanged(updatedFull);
+  }
+
+  void _toggleAssetSourceEdit(int blockIdx) {
+    if (blockIdx < 0 || blockIdx >= _blocks.length) return;
+    final block = _blocks[blockIdx];
+    if (block is! LiveAssetBlock || !block.isStandaloneLine) return;
+
+    setState(() {
+      if (_editingAssetIndices.contains(blockIdx)) {
+        _editingAssetIndices.remove(blockIdx);
+        _assetSourceControllers.remove(blockIdx)?.dispose();
+      } else {
+        _editingAssetIndices.add(blockIdx);
+        _assetSourceControllers[blockIdx] = TextEditingController(text: block.rawLine);
+      }
+    });
+  }
+
+  void _reportCursor(int globalOffset) {
+    final safeOffset = globalOffset.clamp(0, _currentFullText.length);
+    final before = _currentFullText.substring(0, safeOffset);
+    final line = '\n'.allMatches(before).length + 1;
+    final lastNl = before.lastIndexOf('\n');
+    final col = safeOffset - (lastNl == -1 ? 0 : lastNl + 1) + 1;
+    widget.onCursorChanged(line, col);
+  }
+
+  void _focusTrailingSegment() {
+    if (_textFocusNodes.isEmpty) return;
+    final lastIdx = _textFocusNodes.length - 1;
+    _textFocusNodes[lastIdx].requestFocus();
+    final ctrl = _textControllers[lastIdx];
+    ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool enableNativeSpellCheck = !kIsWeb &&
+        !Platform.environment.containsKey('FLUTTER_TEST') &&
+        (Platform.isAndroid || Platform.isIOS);
+
+    int textSegCounter = 0;
+    final List<Widget> children = [];
+
+    for (int blockIdx = 0; blockIdx < _blocks.length; blockIdx++) {
+      final block = _blocks[blockIdx];
+
+      if (block is LiveFrontMatterBlock) {
+        children.add(
+          LiveFrontMatterCard(
+            key: const ValueKey('live_frontmatter_card'),
+            data: block.data,
+            rawBlock: block.rawBlock,
+            onStructuredChanged: _onFrontMatterStructuredChanged,
+            onRawBlockChanged: (raw) => _onFrontMatterRawChanged(blockIdx, raw),
+          ),
+        );
+      } else if (block is LiveTextBlock) {
+        final segIdx = textSegCounter++;
+        final ctrl = _textControllers[segIdx];
+        final focusNode = _textFocusNodes[segIdx];
+
+        children.add(
+          TextField(
+            key: ValueKey('live_text_seg_$segIdx'),
+            controller: ctrl,
+            focusNode: focusNode,
+            maxLines: null,
+            style: widget.textStyle,
+            cursorColor: GruvboxColors.accent,
+            cursorWidth: 1.75,
+            cursorRadius: const Radius.circular(1),
+            spellCheckConfiguration: enableNativeSpellCheck
+                ? const SpellCheckConfiguration()
+                : const SpellCheckConfiguration.disabled(),
+            decoration: InputDecoration(
+              border: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              isDense: true,
+              filled: false,
+              hintText: block.isVirtualTrailing ? 'Continue writing...' : null,
+              hintStyle: widget.textStyle.copyWith(
+                color: GruvboxColors.fgMuted.withValues(alpha: 0.35),
+              ),
+              contentPadding: const EdgeInsets.symmetric(vertical: 2.0),
+            ),
+            contextMenuBuilder: widget.contextMenuBuilder,
+          ),
+        );
+      } else if (block is LiveAssetBlock) {
+        final isEditingSource = _editingAssetIndices.contains(blockIdx);
+
+        if (isEditingSource && block.isStandaloneLine) {
+          final srcCtrl = _assetSourceControllers[blockIdx] ??=
+              TextEditingController(text: block.rawLine);
+          children.add(
+            Container(
+              margin: const EdgeInsets.only(top: 6.0, bottom: 2.0),
+              padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
+              decoration: BoxDecoration(
+                color: GruvboxColors.bgHard.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(6.0),
+                border: Border.all(color: GruvboxColors.accent.withValues(alpha: 0.45)),
+              ),
+              child: TextField(
+                controller: srcCtrl,
+                autofocus: true,
+                style: AppTypography.codeMono(GruvboxColors.fg, fontSize: 12.5),
+                cursorColor: GruvboxColors.accent,
+                decoration: InputDecoration(
+                  border: InputBorder.none,
+                  isDense: true,
+                  contentPadding: EdgeInsets.zero,
+                  hintText: '![caption](path/to/asset)',
+                  hintStyle: AppTypography.codeMono(GruvboxColors.fgMuted, fontSize: 12.5),
+                ),
+                onChanged: (val) => _onAssetSourceEdited(blockIdx, val),
+                onSubmitted: (_) => _toggleAssetSourceEdit(blockIdx),
+              ),
+            ),
+          );
+        }
+
+        for (final asset in block.assets) {
+          children.add(
+            LiveAssetCard(
+              asset: asset,
+              currentDocUri: widget.currentDocUri,
+              isEditingSource: isEditingSource,
+              onToggleEditSource:
+                  block.isStandaloneLine ? () => _toggleAssetSourceEdit(blockIdx) : null,
+              onRemoveAsset:
+                  block.isStandaloneLine ? () => _removeStandaloneAssetBlock(blockIdx) : null,
+            ),
+          );
+        }
+      }
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: _focusTrailingSegment,
+          child: SingleChildScrollView(
+            controller: widget.scrollController,
+            padding: EdgeInsets.symmetric(
+              horizontal: widget.horizontalPad,
+              vertical: widget.verticalPad,
+            ),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: (constraints.maxHeight - widget.verticalPad * 2).clamp(0.0, double.infinity),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

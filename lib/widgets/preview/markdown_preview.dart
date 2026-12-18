@@ -321,7 +321,7 @@ class MarkdownPreview extends ConsumerWidget {
         Positioned.fill(
           child: GestureDetector(
             onDoubleTap: () {
-              ref.read(editorProvider.notifier).setViewMode(EditorViewMode.source);
+              ref.read(editorProvider.notifier).setViewMode(EditorViewMode.live);
             },
             child: previewBody,
           ),
@@ -334,7 +334,7 @@ class MarkdownPreview extends ConsumerWidget {
             child: InkWell(
               borderRadius: BorderRadius.circular(20),
               onTap: () {
-                ref.read(editorProvider.notifier).setViewMode(EditorViewMode.source);
+                ref.read(editorProvider.notifier).setViewMode(EditorViewMode.live);
               },
               child: FrostedChrome(
                 borderRadius: BorderRadius.circular(20),

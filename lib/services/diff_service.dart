@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'package:quill_papyrus_ai/models/diff_model.dart';
+import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 
 class DiffService {
   /// Computes a word/token-level diff between original and proposed text.
@@ -174,13 +175,105 @@ class DiffService {
     );
   }
 
+  /// Extracts a standalone YAML frontmatter block (`---\n...\n---`) from an AI
+  /// response when the response is generating/updating frontmatter rather than
+  /// a full multi-section document. Returns `null` if no pure frontmatter block
+  /// is detected.
+  static String? extractFrontMatterBlock(String rawAiResponse) {
+    final cleaned = cleanSpecialTokens(rawAiResponse).trim();
+    if (cleaned.isEmpty) return null;
+
+    // 1. Check explicit ```yaml / ```yml / ``` code fences first
+    final yamlFenceRegex = RegExp(
+      r'```(?:yaml|yml)?\s*\n([\s\S]*?)\n```',
+      caseSensitive: false,
+      multiLine: true,
+    );
+    for (final match in yamlFenceRegex.allMatches(cleaned)) {
+      final body = match.group(1)?.trim() ?? '';
+      if (body.isEmpty) continue;
+
+      // Reject if the fence contains a full markdown document after closing ---
+      final normalized = _normalizePureFrontMatter(body);
+      if (normalized != null) {
+        return normalized;
+      }
+    }
+
+    // 2. Check unfenced --- ... --- block (possibly surrounded by conversational prose)
+    final fmBlockRegex = RegExp(r'^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)', multiLine: true);
+    final fmMatch = fmBlockRegex.firstMatch(cleaned);
+    if (fmMatch != null) {
+      final candidate = '---\n${fmMatch.group(1)!.trim()}\n---';
+      final afterBlock = cleaned.substring(fmMatch.end).trim();
+      // If there are markdown headings (# ...) after the frontmatter, it's a full
+      // document template rather than a frontmatter-only update.
+      final hasMarkdownBodyAfter = RegExp(r'^#{1,6}\s+', multiLine: true).hasMatch(afterBlock);
+      if (!hasMarkdownBodyAfter && FrontMatterService.parse('$candidate\n') != null) {
+        return candidate;
+      }
+    }
+
+    return null;
+  }
+
+  /// Normalizes a YAML block into `---\n...\n---` if it parses as valid
+  /// frontmatter and has no trailing markdown document body after closing `---`.
+  static String? _normalizePureFrontMatter(String block) {
+    final trimmed = block.trim();
+    if (trimmed.isEmpty) return null;
+
+    if (trimmed.startsWith('---')) {
+      final fmMatch = RegExp(r'^---\r?\n([\s\S]*?)\r?\n---([\s\S]*)$').firstMatch(trimmed);
+      if (fmMatch == null) return null;
+      final trailing = fmMatch.group(2)!.trim();
+      if (trailing.isNotEmpty) return null; // Full document with body after ---
+      final candidate = '---\n${fmMatch.group(1)!.trim()}\n---';
+      return FrontMatterService.parse('$candidate\n') != null ? candidate : null;
+    }
+
+    // Bare YAML key/value lines inside a ```yaml fence (without --- delimiters)
+    if (!RegExp(r'^#{1,6}\s+', multiLine: true).hasMatch(trimmed)) {
+      final candidate = '---\n$trimmed\n---';
+      final parsed = FrontMatterService.parse('$candidate\n');
+      if (parsed != null && parsed.customFields.isNotEmpty) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  /// Replaces existing YAML frontmatter at line 1 of [documentContent], or
+  /// prepends [frontMatterBlock] at line 1 if no frontmatter exists yet.
+  static String applyFrontMatterToDocument({
+    required String documentContent,
+    required String frontMatterBlock,
+  }) {
+    final normalizedFm = frontMatterBlock.trim();
+    final strippedBody = FrontMatterService.stripFrontMatter(documentContent);
+    final trimmedLeadingBody = strippedBody.replaceFirst(RegExp(r'^\r?\n+'), '');
+    if (trimmedLeadingBody.isEmpty) {
+      return '$normalizedFm\n';
+    }
+    return '$normalizedFm\n\n$trimmedLeadingBody';
+  }
+
   /// Extracts clean markdown content from an AI assistant response,
   /// stripping out conversational greetings, model badges, and markdown code fences.
   static String extractCleanAiContent(String rawAiResponse) {
+    final extractedFm = extractFrontMatterBlock(rawAiResponse);
+    if (extractedFm != null) {
+      return extractedFm;
+    }
+
     var text = cleanSpecialTokens(rawAiResponse);
 
-    // 1. If wrapped in a code fence (```markdown ... ``` or ``` ... ```), extract just the block
-    final codeBlockRegex = RegExp(r'```(?:markdown|md)?\s*\n([\s\S]*?)\n```', multiLine: true);
+    // 1. If wrapped in a code fence (```markdown ... ``` or ```yaml ... ``` or ``` ... ```), extract just the block
+    final codeBlockRegex = RegExp(
+      r'```(?:markdown|md|yaml|yml)?\s*\n([\s\S]*?)\n```',
+      caseSensitive: false,
+      multiLine: true,
+    );
     final match = codeBlockRegex.firstMatch(text);
     if (match != null && match.group(1) != null) {
       return cleanSpecialTokens(match.group(1)!.trim());

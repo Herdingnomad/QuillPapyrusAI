@@ -16,7 +16,7 @@ import 'package:quill_papyrus_ai/providers/skill_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 
 /// Available modes for the editor view
-enum EditorViewMode { source, split, preview }
+enum EditorViewMode { live, source, split, preview }
 
 /// Alias for backwards compatibility if referenced
 typedef ViewMode = EditorViewMode;
@@ -36,7 +36,7 @@ class EditorState with Equatable {
   const EditorState({
     this.tabs = const [],
     this.activeTabIndex = -1,
-    this.viewMode = EditorViewMode.source,
+    this.viewMode = EditorViewMode.live,
     this.cursorLine = 1,
     this.cursorColumn = 1,
     this.activeHighlightRange,

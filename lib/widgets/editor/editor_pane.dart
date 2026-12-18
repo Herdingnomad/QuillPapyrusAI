@@ -633,6 +633,13 @@ class EditorPane extends ConsumerWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           _ViewModeButton(
+                            icon: Icons.edit_note_rounded,
+                            tooltip: 'Live View',
+                            isActive: editorState.viewMode == EditorViewMode.live,
+                            onTap: () =>
+                                ref.read(editorProvider.notifier).setViewMode(EditorViewMode.live),
+                          ),
+                          _ViewModeButton(
                             icon: Icons.notes_rounded,
                             tooltip: 'Source View',
                             isActive: editorState.viewMode == EditorViewMode.source,
@@ -956,7 +963,8 @@ class EditorPane extends ConsumerWidget {
                     constraints.maxWidth >= 960;
                 final Widget editorRow = Row(
                   children: [
-                    if (editorState.viewMode == EditorViewMode.source ||
+                    if (editorState.viewMode == EditorViewMode.live ||
+                        editorState.viewMode == EditorViewMode.source ||
                         editorState.viewMode == EditorViewMode.split)
                       const Expanded(child: CodeEditorWidget()),
                     if (editorState.viewMode == EditorViewMode.split)
