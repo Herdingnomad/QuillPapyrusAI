@@ -121,118 +121,140 @@ class _SnapshotManagerDialogState extends ConsumerState<SnapshotManagerDialog> {
   Widget build(BuildContext context) {
     final snapState = ref.watch(snapshotProvider);
     final snapshots = snapState.snapshots;
+    final isCompact = MediaQuery.sizeOf(context).width < 620;
+
+    final listBox = Container(
+      decoration: BoxDecoration(
+        color: GruvboxColors.bg1,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: GruvboxColors.bg3),
+      ),
+      child: snapshots.isEmpty
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: Text(
+                  'No snapshots saved yet.\nTap "Take Snapshot" to checkpoint this document.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 13),
+                ),
+              ),
+            )
+          : ListView.builder(
+              itemCount: snapshots.length,
+              itemBuilder: (context, index) {
+                final snap = snapshots[index];
+                final isSelected = _selectedSnapshot?.id == snap.id;
+                return _buildSnapshotItem(snap, isSelected);
+              },
+            ),
+    );
+
+    final diffBox = Container(
+      decoration: BoxDecoration(
+        color: GruvboxColors.bg1,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: GruvboxColors.bg3),
+      ),
+      child: _selectedSnapshot == null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: Text(
+                  isCompact
+                      ? 'Select a snapshot above to inspect differences'
+                      : 'Select a snapshot on the left to inspect differences',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 13),
+                ),
+              ),
+            )
+          : _buildDiffView(_selectedSnapshot!),
+    );
+
+    final innerContent = SafeArea(
+      child: Padding(
+        padding: EdgeInsets.all(isCompact ? 12.0 : 16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Header
+            Row(
+              children: [
+                Icon(Icons.history, color: GruvboxColors.accent, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Snapshots: ${widget.fileName}',
+                    style: TextStyle(
+                      color: GruvboxColors.fg,
+                      fontSize: isCompact ? 14.5 : 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: GruvboxColors.accent,
+                    foregroundColor: GruvboxColors.bgHard,
+                    padding: EdgeInsets.symmetric(horizontal: isCompact ? 10 : 12, vertical: 8),
+                  ),
+                  icon: const Icon(Icons.camera_alt, size: 15),
+                  label: Text(isCompact ? 'Snapshot' : 'Take Snapshot Now'),
+                  onPressed: _promptNewSnapshot,
+                ),
+                const SizedBox(width: 6),
+                IconButton(
+                  tooltip: 'Close dialog',
+                  icon: Icon(Icons.close, color: GruvboxColors.fgMuted, size: 20),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // Body: Responsive Split (Desktop/Foldable) vs Stacked (Phone)
+            Expanded(
+              child: isCompact
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(height: 170, child: listBox),
+                        const SizedBox(height: 10),
+                        Expanded(child: diffBox),
+                      ],
+                    )
+                  : Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(width: 280, child: listBox),
+                        const SizedBox(width: 12),
+                        Expanded(child: diffBox),
+                      ],
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (isCompact) {
+      return Dialog.fullscreen(
+        backgroundColor: GruvboxColors.bg,
+        child: innerContent,
+      );
+    }
 
     return Dialog(
       backgroundColor: GruvboxColors.bg,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(10),
         side: BorderSide(color: GruvboxColors.bg3),
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 860, maxHeight: 600),
-        child: Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Header
-              Row(
-                children: [
-                  Icon(Icons.history, color: GruvboxColors.yellow, size: 22),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Snapshots: ${widget.fileName}',
-                      style: TextStyle(
-                        color: GruvboxColors.fg,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: GruvboxColors.yellow,
-                      foregroundColor: GruvboxColors.bg,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    ),
-                    icon: const Icon(Icons.camera_alt, size: 16),
-                    label: const Text('Take Snapshot Now'),
-                    onPressed: _promptNewSnapshot,
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                    icon: Icon(Icons.close, color: GruvboxColors.gray, size: 20),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-
-              // Body: Split view (Timeline on Left, Diff on Right)
-              Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Left Timeline
-                    SizedBox(
-                      width: 280,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: GruvboxColors.bg1,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: GruvboxColors.bg3),
-                        ),
-                        child: snapshots.isEmpty
-                            ? Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(16.0),
-                                  child: Text(
-                                    'No snapshots saved yet.\nClick "Take Snapshot Now" to checkpoint this document.',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(color: GruvboxColors.gray, fontSize: 13),
-                                  ),
-                                ),
-                              )
-                            : ListView.builder(
-                                itemCount: snapshots.length,
-                                itemBuilder: (context, index) {
-                                  final snap = snapshots[index];
-                                  final isSelected = _selectedSnapshot?.id == snap.id;
-                                  return _buildSnapshotItem(snap, isSelected);
-                                },
-                              ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-
-                    // Right Diff / Preview Pane
-                    Expanded(
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: GruvboxColors.bg1,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: GruvboxColors.bg3),
-                        ),
-                        child: _selectedSnapshot == null
-                            ? Center(
-                                child: Text(
-                                  'Select a snapshot on the left to inspect differences',
-                                  style: TextStyle(color: GruvboxColors.gray, fontSize: 13),
-                                ),
-                              )
-                            : _buildDiffView(_selectedSnapshot!),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+        child: innerContent,
       ),
     );
   }
@@ -272,7 +294,39 @@ class _SnapshotManagerDialogState extends ConsumerState<SnapshotManagerDialog> {
                 const Spacer(),
                 Text(
                   '${snap.wordCount} words',
-                  style: TextStyle(color: GruvboxColors.gray, fontSize: 11),
+                  style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11),
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'Delete snapshot',
+                  icon: Icon(Icons.delete_outline, size: 15, color: GruvboxColors.fgMuted),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                  onPressed: () async {
+                    final confirm = await showDialog<bool>(
+                      context: context,
+                      builder: (dCtx) => AlertDialog(
+                        backgroundColor: GruvboxColors.bg1,
+                        title: Text('Delete Snapshot?', style: TextStyle(color: GruvboxColors.fg, fontSize: 15)),
+                        content: Text('Delete snapshot from $timeStr?', style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 13)),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(dCtx, false), child: Text('Cancel', style: TextStyle(color: GruvboxColors.fgMuted))),
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(backgroundColor: GruvboxColors.red, foregroundColor: GruvboxColors.bgHard),
+                            onPressed: () => Navigator.pop(dCtx, true),
+                            child: const Text('Delete'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirm == true) {
+                      await ref.read(snapshotProvider.notifier).deleteSnapshot(snap.id, widget.fileUri);
+                      if (mounted && _selectedSnapshot?.id == snap.id) {
+                        setState(() => _selectedSnapshot = null);
+                      }
+                    }
+                  },
                 ),
               ],
             ),

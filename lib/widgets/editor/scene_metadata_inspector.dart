@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/models/manuscript_metadata.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 
 class SceneMetadataInspector extends ConsumerStatefulWidget {
@@ -17,9 +18,15 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
   late TextEditingController _timelineController;
   late TextEditingController _targetController;
   late TextEditingController _synopsisController;
+  late FocusNode _titleFocus;
+  late FocusNode _povFocus;
+  late FocusNode _timelineFocus;
+  late FocusNode _targetFocus;
+  late FocusNode _synopsisFocus;
   SceneDraftStatus _status = SceneDraftStatus.draft;
 
   String? _loadedUri;
+  String? _lastSyncedContent;
 
   @override
   void initState() {
@@ -29,6 +36,11 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
     _timelineController = TextEditingController();
     _targetController = TextEditingController();
     _synopsisController = TextEditingController();
+    _titleFocus = FocusNode();
+    _povFocus = FocusNode();
+    _timelineFocus = FocusNode();
+    _targetFocus = FocusNode();
+    _synopsisFocus = FocusNode();
   }
 
   @override
@@ -38,6 +50,11 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
     _timelineController.dispose();
     _targetController.dispose();
     _synopsisController.dispose();
+    _titleFocus.dispose();
+    _povFocus.dispose();
+    _timelineFocus.dispose();
+    _targetFocus.dispose();
+    _synopsisFocus.dispose();
     super.dispose();
   }
 
@@ -45,14 +62,19 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
     final activeTab = ref.read(editorProvider).activeTab;
     if (activeTab == null) return;
 
-    if (activeTab.uri != _loadedUri) {
+    final uriChanged = activeTab.uri != _loadedUri;
+    final contentChanged = activeTab.content != _lastSyncedContent;
+    if (uriChanged || contentChanged) {
       _loadedUri = activeTab.uri;
+      _lastSyncedContent = activeTab.content;
       final meta = ManuscriptMetadata.extractFromMarkdown(activeTab.content, fallbackTitle: activeTab.fileName);
-      _titleController.text = meta.title;
-      _povController.text = meta.pov ?? '';
-      _timelineController.text = meta.timeline ?? '';
-      _targetController.text = meta.targetWords != null ? meta.targetWords.toString() : '';
-      _synopsisController.text = meta.synopsis ?? '';
+      if (uriChanged || !_titleFocus.hasFocus) _titleController.text = meta.title;
+      if (uriChanged || !_povFocus.hasFocus) _povController.text = meta.pov ?? '';
+      if (uriChanged || !_timelineFocus.hasFocus) _timelineController.text = meta.timeline ?? '';
+      if (uriChanged || !_targetFocus.hasFocus) {
+        _targetController.text = meta.targetWords != null ? meta.targetWords.toString() : '';
+      }
+      if (uriChanged || !_synopsisFocus.hasFocus) _synopsisController.text = meta.synopsis ?? '';
       _status = meta.status;
     }
   }
@@ -73,11 +95,13 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
     );
 
     final newContent = updated.applyToMarkdown(activeTab.content);
+    _lastSyncedContent = newContent;
     ref.read(editorProvider.notifier).updateContent(newContent);
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(themeProvider);
     _syncFromActiveDoc();
     final activeTab = ref.watch(editorProvider).activeTab;
 
@@ -115,15 +139,17 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
           _buildField(
             label: 'Title',
             controller: _titleController,
+            focusNode: _titleFocus,
             hint: 'e.g. Project Overview',
             onChanged: (_) => _applyMetadata(),
           ),
 
           // Category / Owner
           _buildField(
-            label: 'Owner / Context',
+            label: 'POV / Context',
             controller: _povController,
-            hint: 'e.g. Personal, Work',
+            focusNode: _povFocus,
+            hint: 'e.g. Character POV, Personal, Work',
             onChanged: (_) => _applyMetadata(),
           ),
 
@@ -131,6 +157,7 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
           _buildField(
             label: 'Date / Timeline',
             controller: _timelineController,
+            focusNode: _timelineFocus,
             hint: 'e.g. 2026-11-26',
             onChanged: (_) => _applyMetadata(),
           ),
@@ -139,7 +166,7 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
           const SizedBox(height: 8),
           Text(
             'Draft Status',
-            style: TextStyle(color: GruvboxColors.gray, fontSize: 11, fontWeight: FontWeight.bold),
+            style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 4),
           Row(
@@ -148,10 +175,10 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
               Color color;
               switch (s) {
                 case SceneDraftStatus.idea:
-                  color = GruvboxColors.blue;
+                  color = GruvboxColors.fgMuted;
                   break;
                 case SceneDraftStatus.draft:
-                  color = GruvboxColors.yellow;
+                  color = GruvboxColors.accent;
                   break;
                 case SceneDraftStatus.revised:
                   color = GruvboxColors.orange;
@@ -201,6 +228,7 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
           _buildField(
             label: 'Target Word Count',
             controller: _targetController,
+            focusNode: _targetFocus,
             hint: 'e.g. 2500',
             keyboardType: TextInputType.number,
             onChanged: (_) => _applyMetadata(),
@@ -210,7 +238,7 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
           const SizedBox(height: 8),
           Text(
             'Summary',
-            style: TextStyle(color: GruvboxColors.gray, fontSize: 11, fontWeight: FontWeight.bold),
+            style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 4),
           Container(
@@ -223,14 +251,15 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             child: TextField(
               controller: _synopsisController,
+              focusNode: _synopsisFocus,
               maxLines: null,
               expands: true,
               style: TextStyle(color: GruvboxColors.fg, fontSize: 12),
-              cursorColor: GruvboxColors.yellow,
+              cursorColor: GruvboxColors.accent,
               decoration: InputDecoration(
                 isDense: true,
-                hintText: 'Brief summary of conflict, action, and outcome...',
-                hintStyle: TextStyle(color: GruvboxColors.gray, fontSize: 12),
+                hintText: 'Brief summary or synopsis...',
+                hintStyle: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12),
                 border: InputBorder.none,
               ),
               onChanged: (_) => _applyMetadata(),
@@ -244,6 +273,7 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
   Widget _buildField({
     required String label,
     required TextEditingController controller,
+    FocusNode? focusNode,
     required String hint,
     TextInputType? keyboardType,
     required ValueChanged<String> onChanged,
@@ -255,11 +285,11 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
         children: [
           Text(
             label,
-            style: TextStyle(color: GruvboxColors.gray, fontSize: 11, fontWeight: FontWeight.bold),
+            style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 4),
           Container(
-            height: 32,
+            constraints: const BoxConstraints(minHeight: 36),
             decoration: BoxDecoration(
               color: GruvboxColors.bg1,
               borderRadius: BorderRadius.circular(4),
@@ -269,14 +299,15 @@ class _SceneMetadataInspectorState extends ConsumerState<SceneMetadataInspector>
             alignment: Alignment.center,
             child: TextField(
               controller: controller,
+              focusNode: focusNode,
               keyboardType: keyboardType,
               style: TextStyle(color: GruvboxColors.fg, fontSize: 12),
-              cursorColor: GruvboxColors.yellow,
+              cursorColor: GruvboxColors.accent,
               decoration: InputDecoration(
                 isDense: true,
-                contentPadding: const EdgeInsets.symmetric(vertical: 6),
+                contentPadding: const EdgeInsets.symmetric(vertical: 8),
                 hintText: hint,
-                hintStyle: TextStyle(color: GruvboxColors.gray, fontSize: 11),
+                hintStyle: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11),
                 border: InputBorder.none,
               ),
               onChanged: onChanged,

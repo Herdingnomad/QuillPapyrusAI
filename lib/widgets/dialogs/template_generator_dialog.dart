@@ -305,7 +305,12 @@ class _TemplateGeneratorDialogState extends ConsumerState<TemplateGeneratorDialo
                       }
                     }
                   } else {
-                    ref.read(editorProvider.notifier).updateContent(generatedDoc);
+                    final activeTab = ref.read(editorProvider).activeTab;
+                    final current = activeTab?.content ?? '';
+                    final merged = current.trim().isEmpty
+                        ? generatedDoc
+                        : '${current.trimRight()}\n\n$generatedDoc';
+                    ref.read(editorProvider.notifier).updateContent(merged);
                   }
 
                   if (mounted) {

@@ -158,6 +158,7 @@ class DiffService {
     required int selectionStart,
     required int selectionEnd,
     String actionTitle = 'AI Proposed Edit',
+    String? targetDocUri,
   }) {
     final cleanProposed = cleanSpecialTokens(proposedReplacement);
     final safeStart = selectionStart.clamp(0, originalFullText.length);
@@ -172,6 +173,7 @@ class DiffService {
       selectionStart: safeStart,
       selectionEnd: safeEnd,
       actionTitle: actionTitle,
+      targetDocUri: targetDocUri,
     );
   }
 

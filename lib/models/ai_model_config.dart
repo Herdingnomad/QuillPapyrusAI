@@ -73,6 +73,12 @@ class AiModelConfig with Equatable {
   final int maxTokens;
   final int contextSize;
   final String? customModelPath;
+  final bool useLmStudio;
+  final String lmStudioBaseUrl;
+  final String lmStudioApiKey;
+  final String lmStudioModelId;
+
+  static const String defaultLmStudioUrl = 'http://127.0.0.1:1234';
 
   const AiModelConfig({
     this.modelType = GemmaModelType.gemma4E4B,
@@ -81,7 +87,39 @@ class AiModelConfig with Equatable {
     this.maxTokens = 2048,
     this.contextSize = 8192,
     this.customModelPath,
+    this.useLmStudio = false,
+    this.lmStudioBaseUrl = defaultLmStudioUrl,
+    this.lmStudioApiKey = '',
+    this.lmStudioModelId = '',
   });
+
+  /// Normalizes a user-entered LM Studio IP / host / URL (e.g. `192.168.1.50`,
+  /// `192.168.1.50:1234`, `http://localhost:1234/v1`) into `http(s)://host:port`.
+  static String normalizeLmStudioUrl(String raw) {
+    var trimmed = raw.trim();
+    if (trimmed.isEmpty) return defaultLmStudioUrl;
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      trimmed = 'http://$trimmed';
+    }
+    trimmed = trimmed.replaceAll(RegExp(r'/+$'), '');
+    if (trimmed.endsWith('/v1/chat/completions')) {
+      trimmed = trimmed.substring(0, trimmed.length - '/v1/chat/completions'.length);
+    } else if (trimmed.endsWith('/v1/models')) {
+      trimmed = trimmed.substring(0, trimmed.length - '/v1/models'.length);
+    } else if (trimmed.endsWith('/v1')) {
+      trimmed = trimmed.substring(0, trimmed.length - '/v1'.length);
+    }
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed != null && parsed.host.isNotEmpty) {
+      final hasExplicitPort = parsed.hasPort;
+      final port = hasExplicitPort ? parsed.port : 1234;
+      final host = parsed.host.contains(':') && !parsed.host.startsWith('[')
+          ? '[${parsed.host}]'
+          : parsed.host;
+      return '${parsed.scheme}://$host:$port';
+    }
+    return trimmed;
+  }
 
   AiModelConfig copyWith({
     GemmaModelType? modelType,
@@ -90,6 +128,10 @@ class AiModelConfig with Equatable {
     int? maxTokens,
     int? contextSize,
     String? customModelPath,
+    bool? useLmStudio,
+    String? lmStudioBaseUrl,
+    String? lmStudioApiKey,
+    String? lmStudioModelId,
   }) {
     return AiModelConfig(
       modelType: modelType ?? this.modelType,
@@ -98,9 +140,24 @@ class AiModelConfig with Equatable {
       maxTokens: maxTokens ?? this.maxTokens,
       contextSize: contextSize ?? this.contextSize,
       customModelPath: customModelPath ?? this.customModelPath,
+      useLmStudio: useLmStudio ?? this.useLmStudio,
+      lmStudioBaseUrl: lmStudioBaseUrl ?? this.lmStudioBaseUrl,
+      lmStudioApiKey: lmStudioApiKey ?? this.lmStudioApiKey,
+      lmStudioModelId: lmStudioModelId ?? this.lmStudioModelId,
     );
   }
 
   @override
-  List<Object?> get props => [modelType, temperature, topP, maxTokens, contextSize, customModelPath];
+  List<Object?> get props => [
+        modelType,
+        temperature,
+        topP,
+        maxTokens,
+        contextSize,
+        customModelPath,
+        useLmStudio,
+        lmStudioBaseUrl,
+        lmStudioApiKey,
+        lmStudioModelId,
+      ];
 }

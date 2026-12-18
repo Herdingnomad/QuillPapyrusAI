@@ -25,7 +25,7 @@ class QuillPapyrusApp extends ConsumerWidget {
       themeAnimationCurve: Curves.easeOutCubic,
       themeMode: activeTheme.isDark ? ThemeMode.dark : ThemeMode.light,
       debugShowCheckedModeBanner: false,
-      home: const AdaptiveShell(),
+      home: AdaptiveShell(),
     );
   }
 }

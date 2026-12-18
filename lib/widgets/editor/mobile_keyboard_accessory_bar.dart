@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
+import 'package:quill_papyrus_ai/providers/diff_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
@@ -27,6 +28,7 @@ class MobileKeyboardAccessoryBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    Theme.of(context);
     final activeFont = ref.watch(layoutProvider.select((s) => s.editorFont));
 
     return FrostedChrome(
@@ -432,16 +434,27 @@ class MobileKeyboardAccessoryBar extends ConsumerWidget {
       );
 
       final clean = DiffService.extractCleanAiContent(result);
+      final finalContent = clean.isNotEmpty ? clean : result;
       if (hasSelection) {
-        final newText = controller.text.replaceRange(selection.start, selection.end, clean);
-        controller.value = TextEditingValue(
-          text: newText,
-          selection: TextSelection.collapsed(offset: selection.start + clean.length),
+        final proposal = DiffService.createProposal(
+          originalFullText: controller.text,
+          proposedReplacement: finalContent,
+          selectionStart: selection.start,
+          selectionEnd: selection.end,
+          actionTitle: 'AI Edit (Selection)',
+          targetDocUri: activeTab?.uri,
         );
-        ref.read(editorProvider.notifier).updateContent(newText);
+        ref.read(diffProvider.notifier).showProposal(proposal);
       } else {
-        MarkdownFormattingHelper.insertSnippet(controller, '\n\n$clean');
-        ref.read(editorProvider.notifier).updateContent(controller.text);
+        final proposal = DiffService.createProposal(
+          originalFullText: controller.text,
+          proposedReplacement: finalContent,
+          selectionStart: controller.text.length,
+          selectionEnd: controller.text.length,
+          actionTitle: 'AI Suggestion',
+          targetDocUri: activeTab?.uri,
+        );
+        ref.read(diffProvider.notifier).showProposal(proposal);
       }
     } catch (e) {
       if (context.mounted) {

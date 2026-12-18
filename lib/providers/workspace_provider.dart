@@ -141,19 +141,61 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     }
   }
 
-  /// Removes a tag from the workspace
+  /// Helper to rewrite tags or topics in affected markdown files on disk & open tabs
+  Future<void> _rewriteFrontmatterList({
+    required List<String> affectedUris,
+    required bool isTag,
+    required String oldValue,
+    String? newValue,
+  }) async {
+    for (final fileUri in affectedUris) {
+      try {
+        final content = await _storage.readFile(fileUri);
+        final fm = FrontMatterService.parse(content);
+        if (fm == null) continue;
+        final list = List<String>.from(isTag ? fm.tags : fm.topics);
+        list.removeWhere((item) => item.toLowerCase() == oldValue.toLowerCase());
+        if (newValue != null && newValue.isNotEmpty && !list.contains(newValue)) {
+          list.add(newValue);
+        }
+        final updatedFm = FrontMatterData(
+          title: fm.title,
+          date: fm.date,
+          dayOfWeek: fm.dayOfWeek,
+          mood: fm.mood,
+          status: fm.status,
+          tags: isTag ? list : fm.tags,
+          topics: isTag ? fm.topics : list,
+        );
+        final updatedContent = FrontMatterService.addOrUpdateFrontMatter(content, updatedFm);
+        if (updatedContent != content) {
+          await _storage.writeFile(fileUri, updatedContent);
+          _ref?.read(editorProvider.notifier).reloadFile(fileUri);
+        }
+      } catch (_) {
+        // Skip unreadable or binary entries
+      }
+    }
+  }
+
+  /// Removes a tag from the workspace (and persists removal to affected .md files)
   void deleteWorkspaceTag(String tag) {
     final clean = tag.trim().replaceAll('#', '');
+    final affected = List<String>.from(state.tagIndex[clean] ?? const []);
     final updated = List<String>.from(state.tags)..remove(clean);
     final updatedIndex = Map<String, List<String>>.from(state.tagIndex)..remove(clean);
     state = state.copyWith(tags: updated, tagIndex: updatedIndex);
+    if (affected.isNotEmpty) {
+      unawaited(_rewriteFrontmatterList(affectedUris: affected, isTag: true, oldValue: clean));
+    }
   }
 
-  /// Renames a tag in the workspace
+  /// Renames a tag in the workspace (and persists rename to affected .md files)
   void updateWorkspaceTag(String oldTag, String newTag) {
     final cleanOld = oldTag.trim().replaceAll('#', '');
     final cleanNew = newTag.trim().replaceAll('#', '');
     if (cleanNew.isEmpty) return;
+    final affected = List<String>.from(state.tagIndex[cleanOld] ?? const []);
     final updated = List<String>.from(state.tags)..remove(cleanOld);
     if (!updated.contains(cleanNew)) {
       updated.add(cleanNew);
@@ -161,8 +203,11 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     updated.sort();
     final updatedIndex = Map<String, List<String>>.from(state.tagIndex);
     final files = updatedIndex.remove(cleanOld) ?? [];
-    updatedIndex[cleanNew] = files;
+    updatedIndex[cleanNew] = {...(updatedIndex[cleanNew] ?? const <String>[]), ...files}.toList();
     state = state.copyWith(tags: updated, tagIndex: updatedIndex);
+    if (affected.isNotEmpty) {
+      unawaited(_rewriteFrontmatterList(affectedUris: affected, isTag: true, oldValue: cleanOld, newValue: cleanNew));
+    }
   }
 
   /// Adds a topic to the workspace
@@ -175,19 +220,24 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     }
   }
 
-  /// Removes a topic from the workspace
+  /// Removes a topic from the workspace (and persists removal to affected .md files)
   void deleteWorkspaceTopic(String topic) {
     final clean = topic.trim().replaceAll('@', '');
+    final affected = List<String>.from(state.topicIndex[clean] ?? const []);
     final updated = List<String>.from(state.topics)..remove(clean);
     final updatedIndex = Map<String, List<String>>.from(state.topicIndex)..remove(clean);
     state = state.copyWith(topics: updated, topicIndex: updatedIndex);
+    if (affected.isNotEmpty) {
+      unawaited(_rewriteFrontmatterList(affectedUris: affected, isTag: false, oldValue: clean));
+    }
   }
 
-  /// Renames a topic in the workspace
+  /// Renames a topic in the workspace (and persists rename to affected .md files)
   void updateWorkspaceTopic(String oldTopic, String newTopic) {
     final cleanOld = oldTopic.trim().replaceAll('@', '');
     final cleanNew = newTopic.trim().replaceAll('@', '');
     if (cleanNew.isEmpty) return;
+    final affected = List<String>.from(state.topicIndex[cleanOld] ?? const []);
     final updated = List<String>.from(state.topics)..remove(cleanOld);
     if (!updated.contains(cleanNew)) {
       updated.add(cleanNew);
@@ -195,8 +245,11 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     updated.sort();
     final updatedIndex = Map<String, List<String>>.from(state.topicIndex);
     final files = updatedIndex.remove(cleanOld) ?? [];
-    updatedIndex[cleanNew] = files;
+    updatedIndex[cleanNew] = {...(updatedIndex[cleanNew] ?? const <String>[]), ...files}.toList();
     state = state.copyWith(topics: updated, topicIndex: updatedIndex);
+    if (affected.isNotEmpty) {
+      unawaited(_rewriteFrontmatterList(affectedUris: affected, isTag: false, oldValue: cleanOld, newValue: cleanNew));
+    }
   }
 
   /// Toggles a directory's expanded state in the tree view
@@ -242,7 +295,7 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
       return newUri;
     } catch (e) {
       state = state.copyWith(
-        status: WorkspaceStatus.error,
+        status: state.fileTree != null ? WorkspaceStatus.loaded : WorkspaceStatus.error,
         errorMessage: e.toString(),
       );
       return null;
@@ -258,7 +311,7 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
       return newUri;
     } catch (e) {
       state = state.copyWith(
-        status: WorkspaceStatus.error,
+        status: state.fileTree != null ? WorkspaceStatus.loaded : WorkspaceStatus.error,
         errorMessage: e.toString(),
       );
       return null;
@@ -276,11 +329,20 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
       if (state.selectedFileUri == uri) {
         state = state.copyWith(selectedFileUri: null);
       }
-      _ref?.read(editorProvider.notifier).closeTab(uri);
+      final editor = _ref?.read(editorProvider);
+      if (editor != null) {
+        final toClose = editor.tabs
+            .where((t) => t.uri == uri || t.uri.startsWith('$uri/') || t.uri.startsWith('$uri\\'))
+            .map((t) => t.uri)
+            .toList();
+        for (final tabUri in toClose) {
+          _ref?.read(editorProvider.notifier).closeTab(tabUri);
+        }
+      }
       await refreshWorkspace();
     } catch (e) {
       state = state.copyWith(
-        status: WorkspaceStatus.error,
+        status: state.fileTree != null ? WorkspaceStatus.loaded : WorkspaceStatus.error,
         errorMessage: e.toString(),
       );
     }
@@ -299,7 +361,7 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
       return false;
     } catch (e) {
       state = state.copyWith(
-        status: WorkspaceStatus.error,
+        status: state.fileTree != null ? WorkspaceStatus.loaded : WorkspaceStatus.error,
         errorMessage: e.toString(),
       );
       return false;
@@ -316,7 +378,7 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
       await refreshWorkspace();
     } catch (e) {
       state = state.copyWith(
-        status: WorkspaceStatus.error,
+        status: state.fileTree != null ? WorkspaceStatus.loaded : WorkspaceStatus.error,
         errorMessage: e.toString(),
       );
     }

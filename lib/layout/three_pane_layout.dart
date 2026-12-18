@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/theme/app_motion.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
@@ -38,6 +39,7 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(themeProvider);
     final layoutState = ref.watch(layoutProvider);
 
     return LayoutBuilder(
@@ -98,21 +100,29 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Left Pane (Zero duration when dragging for instant 60/120Hz tracking; smooth when toggling)
-            AnimatedContainer(
-              duration: _isDraggingLeft ? Duration.zero : _animationDuration,
-              curve: _animationCurve,
-              width: leftWidth,
-              child: ClipRect(
-                child: OverflowBox(
-                  minWidth: minLeftPx,
-                  maxWidth: 1200.0,
-                  alignment: Alignment.centerLeft,
-                  child: SizedBox(
-                    width: leftWidth > 0 ? leftWidth : _lastOpenLeftWidth.clamp(minLeftPx, 1200.0),
-                    child: ColoredBox(
-                      color: GruvboxColors.bgHard,
-                      child: widget.leftPane,
+            // Left Pane (Excluded from focus & screen-reader trees when collapsed)
+            ExcludeFocus(
+              excluding: !layoutState.isLeftPaneVisible,
+              child: ExcludeSemantics(
+                excluding: !layoutState.isLeftPaneVisible,
+                child: FocusTraversalGroup(
+                  child: AnimatedContainer(
+                    duration: _isDraggingLeft ? Duration.zero : _animationDuration,
+                    curve: _animationCurve,
+                    width: leftWidth,
+                    child: ClipRect(
+                      child: OverflowBox(
+                        minWidth: minLeftPx,
+                        maxWidth: 1200.0,
+                        alignment: Alignment.centerLeft,
+                        child: SizedBox(
+                          width: leftWidth > 0 ? leftWidth : _lastOpenLeftWidth.clamp(minLeftPx, 1200.0),
+                          child: ColoredBox(
+                            color: GruvboxColors.bgHard,
+                            child: widget.leftPane,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -122,7 +132,7 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
             // Left Edge Rail / Expander (Visible when Left Pane is hidden, suppressed in Zen Mode)
             if (!layoutState.isLeftPaneVisible && !layoutState.isZenMode)
               TactilePressable(
-                tooltip: 'Show Files Explorer (Ctrl+B) • Click or drag to open',
+                tooltip: 'Show Files Explorer (Ctrl+Shift+E) • Click or drag to open',
                 onTap: () => ref.read(layoutProvider.notifier).setLeftPaneVisible(true),
                 pressedScale: 0.96,
                 child: Material(
@@ -192,9 +202,11 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
 
             // Center Editor Pane (Expands dynamically to fill workspace)
             Expanded(
-              child: ColoredBox(
-                color: GruvboxColors.bg,
-                child: widget.centerPane,
+              child: FocusTraversalGroup(
+                child: ColoredBox(
+                  color: GruvboxColors.bg,
+                  child: widget.centerPane,
+                ),
               ),
             ),
 
@@ -238,7 +250,7 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
             // Right Edge Rail / Expander (Visible when Right Pane is hidden, suppressed in Zen Mode)
             if (!layoutState.isRightPaneVisible && !layoutState.isZenMode)
               TactilePressable(
-                tooltip: 'Show AI Assistant & Sidecar (Ctrl+J) • Click or drag to open',
+                tooltip: 'Show Studio & AI Assistant (Ctrl+J) • Click or drag to open',
                 onTap: () => ref.read(layoutProvider.notifier).setRightPaneVisible(true),
                 pressedScale: 0.96,
                 child: Material(
@@ -269,21 +281,29 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
                 ),
               ),
 
-            // Right Pane (Zero duration when dragging for instant 60/120Hz tracking; smooth when toggling)
-            AnimatedContainer(
-              duration: _isDraggingRight ? Duration.zero : _animationDuration,
-              curve: _animationCurve,
-              width: rightWidth,
-              child: ClipRect(
-                child: OverflowBox(
-                  minWidth: minRightPx,
-                  maxWidth: 1200.0,
-                  alignment: Alignment.centerRight,
-                  child: SizedBox(
-                    width: rightWidth > 0 ? rightWidth : _lastOpenRightWidth.clamp(minRightPx, 1200.0),
-                    child: ColoredBox(
-                      color: GruvboxColors.bgHard,
-                      child: widget.rightPane,
+            // Right Pane (Excluded from focus & screen-reader trees when collapsed)
+            ExcludeFocus(
+              excluding: !layoutState.isRightPaneVisible,
+              child: ExcludeSemantics(
+                excluding: !layoutState.isRightPaneVisible,
+                child: FocusTraversalGroup(
+                  child: AnimatedContainer(
+                    duration: _isDraggingRight ? Duration.zero : _animationDuration,
+                    curve: _animationCurve,
+                    width: rightWidth,
+                    child: ClipRect(
+                      child: OverflowBox(
+                        minWidth: minRightPx,
+                        maxWidth: 1200.0,
+                        alignment: Alignment.centerRight,
+                        child: SizedBox(
+                          width: rightWidth > 0 ? rightWidth : _lastOpenRightWidth.clamp(minRightPx, 1200.0),
+                          child: ColoredBox(
+                            color: GruvboxColors.bgHard,
+                            child: widget.rightPane,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -324,6 +344,7 @@ class _PaneResizeDividerState extends State<_PaneResizeDivider> {
 
   @override
   Widget build(BuildContext context) {
+    Theme.of(context);
     final active = _isHovered || widget.isDragging;
 
     return MouseRegion(

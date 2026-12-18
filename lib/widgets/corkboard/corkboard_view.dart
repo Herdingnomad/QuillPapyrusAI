@@ -4,6 +4,7 @@ import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/models/manuscript_metadata.dart';
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/corkboard_service.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
@@ -361,6 +362,7 @@ class _CorkboardViewState extends ConsumerState<CorkboardView> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(themeProvider);
     ref.listen<EditorState>(editorProvider, _syncLiveTabChanges);
 
     final isDark = GruvboxColors.activeTheme.isDark;
@@ -481,7 +483,7 @@ class _CorkboardViewState extends ConsumerState<CorkboardView> {
                     ],
                   )
                 : Text(
-                    '${_cards.length} ${_cards.length == 1 ? 'doc' : 'docs'}'
+                    '${widget.folderNode.name}  •  ${_cards.length} ${_cards.length == 1 ? 'doc' : 'docs'}'
                     '${missingCount > 0 ? ' · $missingCount without summary' : ''}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,

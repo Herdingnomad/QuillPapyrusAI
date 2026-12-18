@@ -41,9 +41,28 @@ class DiffNotifier extends StateNotifier<DiffState> {
     state = state.copyWith(proposal: () => null);
   }
 
+  bool _ensureTargetTabActive(InlineDiffProposal proposal) {
+    final targetUri = proposal.targetDocUri;
+    if (targetUri == null) return _ref.read(editorProvider).activeTab != null;
+
+    final editor = _ref.read(editorProvider);
+    if (editor.activeTab?.uri == targetUri) return true;
+
+    final idx = editor.tabs.indexWhere((t) => t.uri == targetUri);
+    if (idx == -1) return false;
+
+    _ref.read(editorProvider.notifier).switchTab(idx);
+    return true;
+  }
+
   void acceptDiff() {
     final proposal = state.proposal;
     if (proposal == null) return;
+
+    if (!_ensureTargetTabActive(proposal)) {
+      clearProposal();
+      return;
+    }
 
     final editor = _ref.read(editorProvider);
     final activeTab = editor.activeTab;
@@ -91,6 +110,11 @@ class DiffNotifier extends StateNotifier<DiffState> {
   void insertProposedBelow() {
     final proposal = state.proposal;
     if (proposal == null) return;
+
+    if (!_ensureTargetTabActive(proposal)) {
+      clearProposal();
+      return;
+    }
 
     final editor = _ref.read(editorProvider);
     final activeTab = editor.activeTab;

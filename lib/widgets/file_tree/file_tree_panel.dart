@@ -8,6 +8,7 @@ import 'package:quill_papyrus_ai/models/workspace_state.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/providers/tag_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
@@ -74,6 +75,7 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(themeProvider);
     final workspaceState = ref.watch(workspaceProvider);
 
     return Material(
@@ -130,14 +132,15 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                     ),
                   ),
                 ),
-                IconButton(
-                  icon: Icon(Icons.first_page_rounded, color: GruvboxColors.fgMuted, size: 18),
-                  tooltip: 'Hide Explorer (Ctrl+B)',
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.only(left: 4),
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                  onPressed: () => ref.read(layoutProvider.notifier).setLeftPaneVisible(false),
-                ),
+                if (MediaQuery.sizeOf(context).width >= 650)
+                  IconButton(
+                    icon: Icon(Icons.first_page_rounded, color: GruvboxColors.fgMuted, size: 18),
+                    tooltip: 'Hide Explorer (Ctrl+Shift+E)',
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.only(left: 4),
+                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    onPressed: () => ref.read(layoutProvider.notifier).setLeftPaneVisible(false),
+                  ),
               ],
             ),
           ),
@@ -492,7 +495,7 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                                 Icon(Icons.cloud_sync, color: GruvboxColors.aqua, size: 16),
                                 const SizedBox(width: 8),
                                 Text(
-                                  Platform.isAndroid ? 'Open Autosync (OneDrive)' : 'Open OneDrive (Journal-Log)',
+                                  'Open Synced Vault Folder',
                                   style: TextStyle(color: GruvboxColors.fg, fontSize: 13),
                                 ),
                               ],
@@ -505,7 +508,7 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                                 children: [
                                   Icon(Icons.folder, color: GruvboxColors.yellow, size: 16),
                                   const SizedBox(width: 8),
-                                  Text('Open Documents (Journal-Log)', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
+                                  Text('Open Local Documents Vault', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
                                 ],
                               ),
                             ),
@@ -1338,13 +1341,16 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
       icon: Icons.folder_open_outlined,
       iconColor: GruvboxColors.yellow,
       allowManualPath: true,
-      manualPathHint: Platform.isAndroid ? '/storage/emulated/0/Documents/...' : 'C:\\Projects\\...',
-      quickOptions: [
-        _quickPathChip(context, 'Documents', '/storage/emulated/0/Documents'),
-        _quickPathChip(context, 'Downloads', '/storage/emulated/0/Download'),
-        _quickPathChip(context, 'Obsidian', '/storage/emulated/0/Documents/Obsidian'),
-        _quickPathChip(context, 'QuillPapyrus', '/storage/emulated/0/Documents/QuillPapyrus'),
-      ],
+      manualPathHint: Platform.isAndroid
+          ? '/storage/emulated/0/Documents/...'
+          : (Platform.isWindows ? r'C:\Users\...\Documents' : '/home/user/Documents/...'),
+      quickOptions: Platform.isAndroid
+          ? [
+              _quickPathChip(context, 'Documents', '/storage/emulated/0/Documents'),
+              _quickPathChip(context, 'Downloads', '/storage/emulated/0/Download'),
+              _quickPathChip(context, 'QuillPapyrus', '/storage/emulated/0/Documents/QuillPapyrus'),
+            ]
+          : const [],
       onLaunchPicker: () async {
         return await ref.read(safStorageServiceProvider).pickDirectory(forcePicker: true);
       },
@@ -1604,11 +1610,35 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
             ListTile(
               leading: Icon(Icons.delete, color: GruvboxColors.red),
               title: Text('Delete Tag', style: TextStyle(color: GruvboxColors.red)),
-              onTap: () {
+              onTap: () async {
                 Navigator.pop(sheetCtx);
-                ref.read(workspaceProvider.notifier).deleteWorkspaceTag(tag);
-                if (ref.read(activeTagFilterProvider) == tag) {
-                  ref.read(activeTagFilterProvider.notifier).state = null;
+                final affectedCount = (ref.read(workspaceProvider).tagIndex[tag] ?? const []).length;
+                final confirm = await showDialog<bool>(
+                  context: context,
+                  builder: (dCtx) => AlertDialog(
+                    backgroundColor: GruvboxColors.bg1,
+                    title: Text('Delete #$tag?', style: TextStyle(color: GruvboxColors.fg, fontSize: 15)),
+                    content: Text(
+                      affectedCount > 0
+                          ? 'Remove #$tag from $affectedCount document${affectedCount == 1 ? '' : 's'} on disk?'
+                          : 'Remove #$tag from the workspace?',
+                      style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 13),
+                    ),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(dCtx, false), child: Text('Cancel', style: TextStyle(color: GruvboxColors.fgMuted))),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(backgroundColor: GruvboxColors.red, foregroundColor: GruvboxColors.bgHard),
+                        onPressed: () => Navigator.pop(dCtx, true),
+                        child: const Text('Delete'),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirm == true) {
+                  ref.read(workspaceProvider.notifier).deleteWorkspaceTag(tag);
+                  if (ref.read(activeTagFilterProvider) == tag) {
+                    ref.read(activeTagFilterProvider.notifier).state = null;
+                  }
                 }
               },
             ),

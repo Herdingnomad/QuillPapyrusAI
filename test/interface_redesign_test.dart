@@ -208,8 +208,13 @@ void main() {
       expect(find.byType(BottomNavigationBar), findsOneWidget);
       expect(find.byType(FrostedChrome), findsWidgets);
 
-      // Tap AI Chat tab to ensure SidecarPane is loaded with all sub-tools
-      await tester.tap(find.text('AI Chat'));
+      // Tap Studio tab to ensure SidecarPane is loaded with all sub-tools
+      await tester.tap(
+        find.descendant(
+          of: find.byType(BottomNavigationBar),
+          matching: find.text('Studio'),
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(find.byType(SidecarPane), findsOneWidget);

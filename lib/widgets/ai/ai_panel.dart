@@ -16,6 +16,7 @@ import 'package:quill_papyrus_ai/providers/diff_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/providers/skill_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/ai_service.dart';
 import 'package:quill_papyrus_ai/services/asset_resolver_service.dart';
@@ -94,15 +95,19 @@ class _AiPanelState extends ConsumerState<AiPanel> {
 
   KeyEventResult _handleInputKey(FocusNode node, KeyEvent event) {
     if (event is KeyDownEvent) {
-      if (event.logicalKey == LogicalKeyboardKey.tab) {
-        _sendFocusNode.requestFocus();
-        return KeyEventResult.handled;
-      }
-      if (event.logicalKey == LogicalKeyboardKey.enter &&
-          (HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed)) {
-        final activeTab = ref.read(editorProvider).activeTab;
-        _handleSend(activeTab);
-        return KeyEventResult.handled;
+      final isEnter = event.logicalKey == LogicalKeyboardKey.enter ||
+          event.logicalKey == LogicalKeyboardKey.numpadEnter;
+      if (isEnter) {
+        final isShift = HardwareKeyboard.instance.isShiftPressed;
+        final isCtrlOrMeta =
+            HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed;
+        final isDesktop = !Platform.isAndroid && !Platform.isIOS;
+        // Desktop: Enter sends (Shift+Enter inserts newline); Ctrl/Cmd+Enter always sends
+        if (isCtrlOrMeta || (isDesktop && !isShift)) {
+          final activeTab = ref.read(editorProvider).activeTab;
+          _handleSend(activeTab);
+          return KeyEventResult.handled;
+        }
       }
     }
     return KeyEventResult.ignored;
@@ -115,10 +120,6 @@ class _AiPanelState extends ConsumerState<AiPanel> {
           event.logicalKey == LogicalKeyboardKey.space) {
         final activeTab = ref.read(editorProvider).activeTab;
         _handleSend(activeTab);
-        _inputFocusNode.requestFocus();
-        return KeyEventResult.handled;
-      }
-      if (event.logicalKey == LogicalKeyboardKey.tab) {
         _inputFocusNode.requestFocus();
         return KeyEventResult.handled;
       }
@@ -163,6 +164,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       }
     });
 
+    ref.watch(themeProvider);
     final aiState = ref.watch(aiProvider);
     final editorState = ref.watch(editorProvider);
     final activeTab = editorState.activeTab;
@@ -207,10 +209,17 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                             children: [
                               Flexible(
                                 child: Text(
-                                  aiState.config.modelType.shortName,
+                                  aiState.config.useLmStudio
+                                      ? (aiState.isModelLoaded ? 'LM Studio • Active' : 'LM Studio • Standby')
+                                      : (aiState.isModelLoaded
+                                          ? '${aiState.config.modelType.shortName} • Active'
+                                          : (aiState.config.customModelPath != null &&
+                                                  aiState.config.customModelPath!.isNotEmpty)
+                                              ? '${aiState.config.modelType.shortName} • Standby'
+                                              : 'Offline Basic'),
                                   style: AppTypography.uiLabel(
-                                    GruvboxColors.fg2,
-                                    fontSize: 10.5,
+                                    aiState.isModelLoaded ? GruvboxColors.green : GruvboxColors.fg2,
+                                    fontSize: 11,
                                     fontWeight: FontWeight.w600,
                                   ),
                                   overflow: TextOverflow.ellipsis,
@@ -300,15 +309,16 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                         constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                         onPressed: () => _showChatHistorySheet(context, activeTab),
                       ),
-                    // Collapse / Hide AI Panel Button
-                    IconButton(
-                      icon: Icon(Icons.last_page_rounded, color: GruvboxColors.fgMuted, size: 16),
-                      tooltip: 'Hide AI Panel (Ctrl+J)',
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-                      onPressed: () => ref.read(layoutProvider.notifier).setRightPaneVisible(false),
-                    ),
+                    // Collapse / Hide Studio Panel Button (hidden on phone SinglePaneNav)
+                    if (MediaQuery.sizeOf(context).width >= 650)
+                      IconButton(
+                        icon: Icon(Icons.last_page_rounded, color: GruvboxColors.fgMuted, size: 16),
+                        tooltip: 'Hide Studio Panel (Ctrl+J)',
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                        onPressed: () => ref.read(layoutProvider.notifier).setRightPaneVisible(false),
+                      ),
                   ],
                 ),
               );
@@ -524,29 +534,6 @@ class _AiPanelState extends ConsumerState<AiPanel> {
             },
           ),
 
-          // Quick Action Prompt Chips
-          if (activeTab != null && aiState.messages.isEmpty)
-            Container(
-              padding: const EdgeInsets.fromLTRB(8.0, 6.0, 8.0, 2.0),
-              color: GruvboxColors.bgHard,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                physics: const BouncingScrollPhysics(),
-                child: Row(
-                  children: [
-                    _quickPromptChip('🏷️ AI Frontmatter', 'Generate full YAML frontmatter for this active document with title, date, mood, tags, topics, and status.'),
-                    _quickPromptChip('📑 New Template', 'Generate a complete markdown document template with YAML frontmatter and structured sections.'),
-                    _quickPromptChip('📝 Summarize Note', 'Summarize this active document into key bullet points.'),
-                    _quickPromptChip('⚡ Action Checklist', 'Extract an actionable checklist (- [ ] task) with clear steps from this document.'),
-                    _quickPromptChip('🌾 Farm / Livestock Log', 'Create a structured farm management, livestock health, and pasture rotation log template.'),
-                    _quickPromptChip('📊 Format as Table', 'Format the key data and points in this note into a clean Markdown table.'),
-                    _quickPromptChip('🔗 Link Connections', 'Suggest [[Wikilinks]] and frontmatter tags to connect this note with other workspace ideas.'),
-                    _quickPromptChip('✨ Polish & Phrasing', 'Review and polish the phrasing, grammar, and markdown formatting of this note.'),
-                  ],
-                ),
-              ),
-            ),
-
           // Chat Messages List
           Expanded(
             child: Container(
@@ -567,43 +554,54 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              '100% On-Device • Directory-Aware RAG • Air-Gapped & Private',
+                              '100% On-Device • Vault Context • Air-Gapped & Private',
                               textAlign: TextAlign.center,
-                              style: AppTypography.uiLabel(GruvboxColors.fgMuted, fontSize: 11),
+                              style: AppTypography.uiLabel(GruvboxColors.fgMuted, fontSize: 11.5),
                             ),
                             const SizedBox(height: 16),
                             Wrap(
                               spacing: 6,
                               runSpacing: 6,
                               alignment: WrapAlignment.center,
-                              children: [
-                                _samplePromptChip('🏷️ Generate document frontmatter'),
-                                _samplePromptChip('☕ Daily journal entry template'),
-                                _samplePromptChip('🌾 Farm & pasture rotation plan'),
-                                _samplePromptChip('📝 Summarize active document'),
-                                _samplePromptChip('⚡ Extract checklist from note'),
-                                _samplePromptChip('🔗 How do [[Wikilinks]] work?'),
-                                _samplePromptChip('📋 Create a project plan template'),
-                              ],
+                              children: activeTab != null
+                                  ? [
+                                      _quickPromptChip('🏷️ AI Frontmatter', 'Generate full YAML frontmatter for this active document with title, date, mood, tags, topics, and status.'),
+                                      _quickPromptChip('📝 Summarize Note', 'Summarize this active document into key bullet points.'),
+                                      _quickPromptChip('✨ Polish & Phrasing', 'Review and polish the phrasing, grammar, and markdown formatting of this note.'),
+                                      _quickPromptChip('⚡ Action Checklist', 'Extract an actionable checklist (- [ ] task) with clear steps from this document.'),
+                                      _quickPromptChip('📊 Format as Table', 'Format the key data and points in this note into a clean Markdown table.'),
+                                      _quickPromptChip('🔗 Link Connections', 'Suggest [[Wikilinks]] and frontmatter tags to connect this note with other workspace ideas.'),
+                                    ]
+                                  : [
+                                      _samplePromptChip('☕ Daily journal entry template'),
+                                      _samplePromptChip('📋 Create a project plan template'),
+                                      _samplePromptChip('📖 Outline a chapter or essay'),
+                                      _samplePromptChip('🔗 How do [[Wikilinks]] work?'),
+                                    ],
                             ),
                           ],
                         ),
                       ),
                     )
                   : SelectionArea(
-                      child: ListView.builder(
-                        controller: _scrollController,
-                        physics: const ClampingScrollPhysics(),
-                        padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 8.0),
-                        itemCount: aiState.messages.length + (aiState.isStreaming ? 1 : 0),
-                        itemBuilder: (context, index) {
-                          if (index < aiState.messages.length) {
-                            final msg = aiState.messages[index];
-                            return _buildMessageBubble(msg, activeTab);
-                          } else {
-                            // Streaming partial bubble
-                            return _buildStreamingBubble(aiState.streamingBuffer);
-                          }
+                      child: LayoutBuilder(
+                        builder: (context, listConstraints) {
+                          final maxBubbleWidth = (listConstraints.maxWidth * 0.88).clamp(180.0, 560.0);
+                          return ListView.builder(
+                            controller: _scrollController,
+                            physics: const ClampingScrollPhysics(),
+                            padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 8.0),
+                            itemCount: aiState.messages.length + (aiState.isStreaming ? 1 : 0),
+                            itemBuilder: (context, index) {
+                              if (index < aiState.messages.length) {
+                                final msg = aiState.messages[index];
+                                return _buildMessageBubble(msg, activeTab, maxWidth: maxBubbleWidth);
+                              } else {
+                                // Streaming partial bubble
+                                return _buildStreamingBubble(aiState.streamingBuffer, maxWidth: maxBubbleWidth);
+                              }
+                            },
+                          );
                         },
                       ),
                     ),
@@ -764,7 +762,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     );
   }
 
-  Widget _buildMessageBubble(ChatMessage msg, dynamic activeTab) {
+  Widget _buildMessageBubble(ChatMessage msg, dynamic activeTab, {double? maxWidth}) {
     final isUser = msg.sender == MessageSender.user;
     final cleanMsg = DiffService.repairMissingSpaces(
       DiffService.cleanSpecialTokens(msg.content),
@@ -775,7 +773,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 4.0),
         constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.75,
+          maxWidth: maxWidth ?? MediaQuery.of(context).size.width * 0.75,
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 8.0),
         decoration: BoxDecoration(
@@ -893,7 +891,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     );
   }
 
-  Widget _buildStreamingBubble(String buffer) {
+  Widget _buildStreamingBubble(String buffer, {double? maxWidth}) {
     final cleanBuffer = DiffService.repairMissingSpaces(
       DiffService.cleanSpecialTokens(buffer),
     );
@@ -901,7 +899,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       alignment: Alignment.centerLeft,
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 4.0),
-        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
+        constraints: BoxConstraints(maxWidth: maxWidth ?? MediaQuery.of(context).size.width * 0.75),
         padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 8.0),
         decoration: BoxDecoration(
           color: GruvboxColors.bg1,
@@ -1314,6 +1312,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
         selectionStart: target.start,
         selectionEnd: target.end,
         actionTitle: target.title,
+        targetDocUri: activeTab.uri?.toString(),
       );
 
       ref.read(diffProvider.notifier).showProposal(proposal);
@@ -1728,9 +1727,26 @@ class _AiPanelState extends ConsumerState<AiPanel> {
         trailing: IconButton(
           icon: Icon(Icons.delete_outline, color: GruvboxColors.red, size: 16),
           tooltip: 'Delete Chat',
-          onPressed: () {
-            ref.read(aiProvider.notifier).deleteChat(chat.id);
-            Navigator.pop(sheetCtx);
+          onPressed: () async {
+            final confirm = await showDialog<bool>(
+              context: sheetCtx,
+              builder: (dCtx) => AlertDialog(
+                backgroundColor: GruvboxColors.bg1,
+                title: Text('Delete Conversation?', style: TextStyle(color: GruvboxColors.fg, fontSize: 15)),
+                content: Text('Delete "${chat.title}" permanently?', style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 13)),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(dCtx, false), child: Text('Cancel', style: TextStyle(color: GruvboxColors.fgMuted))),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(backgroundColor: GruvboxColors.red, foregroundColor: GruvboxColors.bgHard),
+                    onPressed: () => Navigator.pop(dCtx, true),
+                    child: const Text('Delete'),
+                  ),
+                ],
+              ),
+            );
+            if (confirm == true) {
+              ref.read(aiProvider.notifier).deleteChat(chat.id);
+            }
           },
         ),
         onTap: () {
@@ -1753,7 +1769,8 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       builder: (sheetCtx) => SafeArea(
         child: Consumer(
           builder: (context, ref, _) {
-            final aiState = ref.watch(aiProvider);
+            ref.watch(themeProvider);
+    final aiState = ref.watch(aiProvider);
             final currentConfig = aiState.config;
             final defaultType = aiState.defaultModelType;
             final defaultPath = aiState.defaultModelPath;
@@ -1896,6 +1913,12 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                     ),
                   ),
                   const SizedBox(height: 12),
+
+                  // Desktop-only LM Studio Link Card (IP Address / URL + optional API Key)
+                  if (!Platform.isAndroid && !Platform.isIOS) ...[
+                    const _LmStudioDesktopConfigCard(),
+                    const SizedBox(height: 12),
+                  ],
 
                   // Current Default Model Banner Card
                   Container(
@@ -3388,5 +3411,303 @@ class _AiPanelState extends ConsumerState<AiPanel> {
         );
       }
     }
+  }
+}
+
+/// Desktop-only configuration card for linking to a locally running or LAN LM Studio server
+/// via custom IP address / URL and/or Bearer API key.
+class _LmStudioDesktopConfigCard extends ConsumerStatefulWidget {
+  const _LmStudioDesktopConfigCard();
+
+  @override
+  ConsumerState<_LmStudioDesktopConfigCard> createState() => _LmStudioDesktopConfigCardState();
+}
+
+class _LmStudioDesktopConfigCardState extends ConsumerState<_LmStudioDesktopConfigCard> {
+  late TextEditingController _urlCtrl;
+  late TextEditingController _apiKeyCtrl;
+  late TextEditingController _modelIdCtrl;
+  late bool _enabled;
+  bool _obscureApiKey = true;
+  bool _isTesting = false;
+  String? _statusMessage;
+  bool _statusIsError = false;
+  List<String> _discoveredModels = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    final cfg = ref.read(aiProvider).config;
+    _enabled = cfg.useLmStudio;
+    _urlCtrl = TextEditingController(text: cfg.lmStudioBaseUrl);
+    _apiKeyCtrl = TextEditingController(text: cfg.lmStudioApiKey);
+    _modelIdCtrl = TextEditingController(text: cfg.lmStudioModelId);
+  }
+
+  @override
+  void dispose() {
+    _urlCtrl.dispose();
+    _apiKeyCtrl.dispose();
+    _modelIdCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveAndTest({bool forceEnable = false}) async {
+    final nextEnabled = forceEnable ? true : _enabled;
+    setState(() {
+      _enabled = nextEnabled;
+      _isTesting = true;
+      _statusMessage = null;
+      _statusIsError = false;
+    });
+
+    final result = await ref.read(aiProvider.notifier).configureAndConnectLmStudio(
+          enabled: nextEnabled,
+          baseUrl: _urlCtrl.text,
+          apiKey: _apiKeyCtrl.text,
+          modelId: _modelIdCtrl.text,
+        );
+
+    if (!mounted) return;
+    final normalized = AiModelConfig.normalizeLmStudioUrl(_urlCtrl.text);
+    _urlCtrl.text = normalized;
+    if (result.ok && _modelIdCtrl.text.trim().isEmpty && result.models.isNotEmpty) {
+      _modelIdCtrl.text = result.models.first;
+    }
+
+    setState(() {
+      _isTesting = false;
+      _discoveredModels = result.models;
+      if (!nextEnabled) {
+        _statusMessage = 'LM Studio link disabled. Using local GGUF engine.';
+        _statusIsError = false;
+      } else if (result.ok) {
+        final modelCount = result.models.length;
+        _statusMessage = modelCount > 0
+            ? 'Connected to $normalized ($modelCount model${modelCount == 1 ? '' : 's'} available)'
+            : 'Connected to $normalized (Load a model inside LM Studio to chat)';
+        _statusIsError = false;
+      } else {
+        _statusMessage = result.error ?? 'Failed to connect to LM Studio.';
+        _statusIsError = true;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isConnected = ref.watch(aiProvider.select((s) => s.config.useLmStudio && s.isModelLoaded));
+
+    return Container(
+      padding: const EdgeInsets.all(12.0),
+      decoration: BoxDecoration(
+        color: GruvboxColors.bgHard,
+        borderRadius: BorderRadius.circular(8.0),
+        border: Border.all(
+          color: isConnected
+              ? GruvboxColors.green.withValues(alpha: 0.7)
+              : (_enabled ? GruvboxColors.accent.withValues(alpha: 0.5) : GruvboxColors.bg3),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.lan_outlined,
+                size: 18,
+                color: isConnected ? GruvboxColors.green : GruvboxColors.accent,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'LM Studio Server (Desktop)',
+                      style: TextStyle(
+                        color: GruvboxColors.fg,
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      'Link via local/LAN IP address and optional API key',
+                      style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: _enabled,
+                activeThumbColor: GruvboxColors.accent,
+                onChanged: (val) async {
+                  setState(() => _enabled = val);
+                  if (!val) {
+                    await _saveAndTest();
+                  }
+                },
+              ),
+            ],
+          ),
+          if (_enabled) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Server IP Address or URL',
+              style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            TextField(
+              controller: _urlCtrl,
+              style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5, fontFamily: 'monospace'),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: GruvboxColors.bg,
+                hintText: '127.0.0.1:1234 or 192.168.1.50:1234',
+                hintStyle: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: GruvboxColors.bg3),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: GruvboxColors.accent),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'API Key (Optional — Bearer Token)',
+              style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            TextField(
+              controller: _apiKeyCtrl,
+              obscureText: _obscureApiKey,
+              style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5, fontFamily: 'monospace'),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: GruvboxColors.bg,
+                hintText: 'lm-studio (leave blank if auth is disabled)',
+                hintStyle: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                suffixIcon: IconButton(
+                  tooltip: _obscureApiKey ? 'Show API key' : 'Hide API key',
+                  icon: Icon(
+                    _obscureApiKey ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                    size: 16,
+                    color: GruvboxColors.fgMuted,
+                  ),
+                  onPressed: () => setState(() => _obscureApiKey = !_obscureApiKey),
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: GruvboxColors.bg3),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: GruvboxColors.accent),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Model ID (Optional — Auto-detects loaded model if blank)',
+              style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            TextField(
+              controller: _modelIdCtrl,
+              style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5, fontFamily: 'monospace'),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: GruvboxColors.bg,
+                hintText: 'e.g. google/gemma-4-e4b',
+                hintStyle: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: GruvboxColors.bg3),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: GruvboxColors.accent),
+                ),
+              ),
+            ),
+            if (_discoveredModels.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: _discoveredModels.map((id) {
+                  final selected = _modelIdCtrl.text.trim() == id;
+                  return ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      id,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: selected ? GruvboxColors.bgHard : GruvboxColors.fg,
+                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                    selected: selected,
+                    selectedColor: GruvboxColors.accent,
+                    backgroundColor: GruvboxColors.bg1,
+                    side: BorderSide(color: selected ? GruvboxColors.accent : GruvboxColors.bg3),
+                    onSelected: (_) {
+                      setState(() => _modelIdCtrl.text = id);
+                      _saveAndTest(forceEnable: true);
+                    },
+                  );
+                }).toList(),
+              ),
+            ],
+            if (_statusMessage != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _statusMessage!,
+                style: TextStyle(
+                  color: _statusIsError ? GruvboxColors.red : GruvboxColors.green,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: GruvboxColors.accent,
+                    foregroundColor: GruvboxColors.bgHard,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  ),
+                  onPressed: _isTesting ? null : () => _saveAndTest(forceEnable: true),
+                  icon: _isTesting
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: GruvboxColors.bgHard),
+                        )
+                      : const Icon(Icons.link_rounded, size: 16),
+                  label: Text(
+                    _isTesting ? 'Connecting...' : 'Test & Connect',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
   }
 }

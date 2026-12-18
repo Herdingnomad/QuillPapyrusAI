@@ -9,12 +9,14 @@ class _StyleSpan {
   final int end;
   final TextStyle style;
   final bool isHiddenSyntax;
+  final WidgetSpan? widgetSpan;
 
   const _StyleSpan(
     this.start,
     this.end,
     this.style, {
     this.isHiddenSyntax = false,
+    this.widgetSpan,
   });
 }
 
@@ -90,6 +92,22 @@ class MarkdownTextEditingController extends TextEditingController {
     notifyListeners();
   }
 
+  /// Toggles a Markdown task checkbox (`- [ ] ` <-> `- [x] `) in place at [checkboxCharOffset].
+  void toggleCheckboxAt(int checkboxCharOffset, bool currentlyChecked) {
+    final current = text;
+    if (checkboxCharOffset < 0 || checkboxCharOffset >= current.length) return;
+    final replacement = currentlyChecked ? ' ' : 'x';
+    final nextText = current.replaceRange(
+      checkboxCharOffset,
+      checkboxCharOffset + 1,
+      replacement,
+    );
+    value = value.copyWith(
+      text: nextText,
+      composing: TextRange.empty,
+    );
+  }
+
   static const TextStyle _hiddenSyntaxStyle = TextStyle(
     fontSize: 0.01,
     color: Colors.transparent,
@@ -106,9 +124,9 @@ class MarkdownTextEditingController extends TextEditingController {
   // Line-level block patterns for Live Preview
   static final RegExp _headingRegex = RegExp(r'^(#{1,6})(\s+)(.*)$');
   static final RegExp _blockquoteRegex = RegExp(r'^(\s*(?:>\s*)+)(.*)$');
-  static final RegExp _taskListRegex = RegExp(r'^(\s*[-*+]\s+\[([ xX])\]\s+)(.*)$');
-  static final RegExp _unorderedListRegex = RegExp(r'^(\s*[-*+]\s+)(.*)$');
-  static final RegExp _orderedListRegex = RegExp(r'^(\s*\d+\.\s+)(.*)$');
+  static final RegExp _taskListRegex = RegExp(r'^(\s*)([-*+]\s+\[([ xX])\]\s+)(.*)$');
+  static final RegExp _unorderedListRegex = RegExp(r'^(\s*)([-*+]\s+)(.*)$');
+  static final RegExp _orderedListRegex = RegExp(r'^(\s*)(\d+\.\s+)(.*)$');
   static final RegExp _hrRegex = RegExp(r'^\s*(?:---+|\*\*\*+|___+)\s*$');
   static final RegExp _fenceRegex = RegExp(r'^\s*(?:```|~~~)');
 
@@ -322,16 +340,36 @@ class MarkdownTextEditingController extends TextEditingController {
 
       // Horizontal Rules (---, ***, ___)
       if (_hrRegex.hasMatch(lineText)) {
-        spans.add(_StyleSpan(
-          lineStart,
-          lineEnd,
-          isActiveLine
-              ? _syntaxRevealStyle(baseStyle)
-              : baseStyle.copyWith(
+        if (isActiveLine) {
+          spans.add(_StyleSpan(lineStart, lineEnd, _syntaxRevealStyle(baseStyle)));
+        } else {
+          // 1-char WidgetSpan divider + hidden remaining chars preserves exact UTF-16 length
+          spans.add(_StyleSpan(
+            lineStart,
+            lineStart + 1,
+            baseStyle,
+            widgetSpan: WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Container(
+                height: 1.25,
+                width: 240,
+                margin: const EdgeInsets.symmetric(vertical: 8.0),
+                decoration: BoxDecoration(
                   color: GruvboxColors.subtleDivider,
-                  letterSpacing: 4.0,
+                  borderRadius: BorderRadius.circular(1),
                 ),
-        ));
+              ),
+            ),
+          ));
+          if (lineStart + 1 < lineEnd) {
+            spans.add(_StyleSpan(
+              lineStart + 1,
+              lineEnd,
+              _hiddenSyntaxStyle,
+              isHiddenSyntax: true,
+            ));
+          }
+        }
         continue;
       }
 
@@ -368,25 +406,63 @@ class MarkdownTextEditingController extends TextEditingController {
       if (quoteMatch != null) {
         final prefix = quoteMatch.group(1)!;
         final content = quoteMatch.group(2)!;
+        final prefixEnd = lineStart + prefix.length;
         final quoteStyle = baseStyle.copyWith(
           color: GruvboxColors.fg2,
           fontStyle: FontStyle.italic,
           backgroundColor: GruvboxColors.bg1.withValues(alpha: 0.45),
         );
 
-        final hidePrefix = !isActiveLine && content.trim().isNotEmpty;
-        spans.add(_StyleSpan(
-          lineStart,
-          lineStart + prefix.length,
-          hidePrefix
-              ? _hiddenSyntaxStyle
-              : baseStyle.copyWith(
-                  color: GruvboxColors.accent,
-                  fontWeight: FontWeight.w700,
-                  backgroundColor: GruvboxColors.bg1.withValues(alpha: 0.45),
+        final bool cursorInPrefix = _rangeIntersectsCursorOrFocus(lineStart, prefixEnd);
+        final bool renderLiveBar = !cursorInPrefix && content.trim().isNotEmpty;
+        if (renderLiveBar) {
+          final quoteDepth = '>'.allMatches(prefix).length.clamp(1, 4);
+          spans.add(_StyleSpan(
+            lineStart,
+            lineStart + 1,
+            quoteStyle,
+            widgetSpan: WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 10.0),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (int d = 0; d < quoteDepth; d++)
+                      Container(
+                        width: 2.5,
+                        height: (baseStyle.fontSize ?? 15.5) * 1.25,
+                        margin: EdgeInsets.only(right: d < quoteDepth - 1 ? 4.0 : 0.0),
+                        decoration: BoxDecoration(
+                          color: GruvboxColors.accent,
+                          borderRadius: BorderRadius.circular(1.5),
+                        ),
+                      ),
+                  ],
                 ),
-          isHiddenSyntax: hidePrefix,
-        ));
+              ),
+            ),
+          ));
+          if (lineStart + 1 < prefixEnd) {
+            spans.add(_StyleSpan(
+              lineStart + 1,
+              prefixEnd,
+              _hiddenSyntaxStyle,
+              isHiddenSyntax: true,
+            ));
+          }
+        } else {
+          spans.add(_StyleSpan(
+            lineStart,
+            prefixEnd,
+            baseStyle.copyWith(
+              color: GruvboxColors.accent,
+              fontWeight: FontWeight.w700,
+              backgroundColor: GruvboxColors.bg1.withValues(alpha: 0.45),
+            ),
+          ));
+        }
+
         if (prefix.length < lineText.length) {
           _addInlineSpans(
             spans: spans,
@@ -399,23 +475,82 @@ class MarkdownTextEditingController extends TextEditingController {
         continue;
       }
 
-      // Task Lists (- [ ] / - [x])
+      // Task Lists (- [ ] / - [x]) with interactive clickable checkbox
       final taskMatch = _taskListRegex.firstMatch(lineText);
       if (taskMatch != null) {
-        final prefix = taskMatch.group(1)!;
-        final stateChar = taskMatch.group(2)!;
+        final indent = taskMatch.group(1)!;
+        final marker = taskMatch.group(2)!;
+        final stateChar = taskMatch.group(3)!;
         final isChecked = stateChar.toLowerCase() == 'x';
+        final prefixLen = indent.length + marker.length;
+        final markerStart = lineStart + indent.length;
+        final prefixEnd = lineStart + prefixLen;
+        final checkboxCharOffset = markerStart + marker.indexOf('[') + 1;
 
-        spans.add(_StyleSpan(
-          lineStart,
-          lineStart + prefix.length,
-          AppTypography.codeMono(
-            isChecked ? GruvboxColors.green : GruvboxColors.accent,
-            fontSize: (baseStyle.fontSize ?? 15.0) * 0.85,
-            fontWeight: FontWeight.w700,
-            height: baseStyle.height ?? 1.65,
-          ),
-        ));
+        final bool cursorInPrefix = _rangeIntersectsCursorOrFocus(lineStart, prefixEnd);
+
+        if (indent.isNotEmpty) {
+          spans.add(_StyleSpan(lineStart, markerStart, baseStyle));
+        }
+
+        if (!cursorInPrefix) {
+          spans.add(_StyleSpan(
+            markerStart,
+            markerStart + 1,
+            baseStyle,
+            widgetSpan: WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => toggleCheckboxAt(checkboxCharOffset, isChecked),
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 8.0, top: 1.0, bottom: 1.0),
+                  child: Container(
+                    width: 16.5,
+                    height: 16.5,
+                    decoration: BoxDecoration(
+                      color: isChecked
+                          ? GruvboxColors.accent.withValues(alpha: 0.9)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(4.0),
+                      border: Border.all(
+                        color: isChecked ? GruvboxColors.accent : GruvboxColors.fgMuted,
+                        width: 1.5,
+                      ),
+                    ),
+                    alignment: Alignment.center,
+                    child: isChecked
+                        ? Icon(
+                            Icons.check_rounded,
+                            size: 12.5,
+                            color: GruvboxColors.bgHard,
+                          )
+                        : null,
+                  ),
+                ),
+              ),
+            ),
+          ));
+          if (markerStart + 1 < prefixEnd) {
+            spans.add(_StyleSpan(
+              markerStart + 1,
+              prefixEnd,
+              _hiddenSyntaxStyle,
+              isHiddenSyntax: true,
+            ));
+          }
+        } else {
+          spans.add(_StyleSpan(
+            markerStart,
+            prefixEnd,
+            AppTypography.codeMono(
+              isChecked ? GruvboxColors.green : GruvboxColors.accent,
+              fontSize: (baseStyle.fontSize ?? 15.0) * 0.85,
+              fontWeight: FontWeight.w700,
+              height: baseStyle.height ?? 1.65,
+            ),
+          ));
+        }
 
         final taskBodyStyle = isChecked
             ? baseStyle.copyWith(
@@ -425,38 +560,114 @@ class MarkdownTextEditingController extends TextEditingController {
               )
             : baseStyle;
 
-        if (prefix.length < lineText.length) {
+        if (prefixLen < lineText.length) {
           _addInlineSpans(
             spans: spans,
             lineText: lineText,
             lineStart: lineStart,
-            contentStartInLine: prefix.length,
+            contentStartInLine: prefixLen,
             baseStyle: taskBodyStyle,
           );
         }
         continue;
       }
 
-      // Unordered & Ordered Lists
+      // Unordered Lists (-, *, +) with rendered bullet dots by nesting depth
       final ulMatch = _unorderedListRegex.firstMatch(lineText);
-      final olMatch = ulMatch == null ? _orderedListRegex.firstMatch(lineText) : null;
-      final listMatch = ulMatch ?? olMatch;
-      if (listMatch != null) {
-        final prefix = listMatch.group(1)!;
-        spans.add(_StyleSpan(
-          lineStart,
-          lineStart + prefix.length,
-          baseStyle.copyWith(
-            color: GruvboxColors.accent,
-            fontWeight: FontWeight.w700,
-          ),
-        ));
-        if (prefix.length < lineText.length) {
+      if (ulMatch != null) {
+        final indent = ulMatch.group(1)!;
+        final marker = ulMatch.group(2)!;
+        final prefixLen = indent.length + marker.length;
+        final markerStart = lineStart + indent.length;
+        final prefixEnd = lineStart + prefixLen;
+        final depth = indent.replaceAll('\t', '  ').length ~/ 2;
+
+        final bool cursorInPrefix = _rangeIntersectsCursorOrFocus(lineStart, prefixEnd);
+
+        if (indent.isNotEmpty) {
+          spans.add(_StyleSpan(lineStart, markerStart, baseStyle));
+        }
+
+        if (!cursorInPrefix) {
+          spans.add(_StyleSpan(
+            markerStart,
+            markerStart + 1,
+            baseStyle,
+            widgetSpan: WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 4.0, right: 9.0),
+                child: Container(
+                  width: depth == 0 ? 5.5 : 5.0,
+                  height: depth == 0 ? 5.5 : 5.0,
+                  decoration: BoxDecoration(
+                    color: depth % 3 == 1 ? Colors.transparent : GruvboxColors.accent,
+                    shape: depth % 3 == 2 ? BoxShape.rectangle : BoxShape.circle,
+                    borderRadius: depth % 3 == 2 ? BorderRadius.circular(1.0) : null,
+                    border: depth % 3 == 1
+                        ? Border.all(color: GruvboxColors.accent, width: 1.3)
+                        : null,
+                  ),
+                ),
+              ),
+            ),
+          ));
+          if (markerStart + 1 < prefixEnd) {
+            spans.add(_StyleSpan(
+              markerStart + 1,
+              prefixEnd,
+              _hiddenSyntaxStyle,
+              isHiddenSyntax: true,
+            ));
+          }
+        } else {
+          spans.add(_StyleSpan(
+            markerStart,
+            prefixEnd,
+            baseStyle.copyWith(
+              color: GruvboxColors.accent,
+              fontWeight: FontWeight.w700,
+            ),
+          ));
+        }
+
+        if (prefixLen < lineText.length) {
           _addInlineSpans(
             spans: spans,
             lineText: lineText,
             lineStart: lineStart,
-            contentStartInLine: prefix.length,
+            contentStartInLine: prefixLen,
+            baseStyle: baseStyle,
+          );
+        }
+        continue;
+      }
+
+      // Ordered Lists (1., 2., ...)
+      final olMatch = _orderedListRegex.firstMatch(lineText);
+      if (olMatch != null) {
+        final indent = olMatch.group(1)!;
+        final marker = olMatch.group(2)!;
+        final prefixLen = indent.length + marker.length;
+        final markerStart = lineStart + indent.length;
+        if (indent.isNotEmpty) {
+          spans.add(_StyleSpan(lineStart, markerStart, baseStyle));
+        }
+        spans.add(_StyleSpan(
+          markerStart,
+          lineStart + prefixLen,
+          AppTypography.tabularMetric(
+            GruvboxColors.accent,
+            fontSize: (baseStyle.fontSize ?? 15.0) * 0.92,
+            fontWeight: FontWeight.w700,
+          ).copyWith(height: baseStyle.height ?? 1.65),
+        ));
+        if (prefixLen < lineText.length) {
+          _addInlineSpans(
+            spans: spans,
+            lineText: lineText,
+            lineStart: lineStart,
+            contentStartInLine: prefixLen,
             baseStyle: baseStyle,
           );
         }
@@ -746,7 +957,7 @@ class MarkdownTextEditingController extends TextEditingController {
     }
 
     final sortedPoints = boundaries.toList()..sort();
-    final List<TextSpan> children = [];
+    final List<InlineSpan> children = [];
 
     int mdIdx = 0;
     for (int i = 0; i < sortedPoints.length - 1; i++) {
@@ -763,11 +974,22 @@ class MarkdownTextEditingController extends TextEditingController {
 
       TextStyle sliceStyle = baseStyle;
       bool isHidden = false;
+      WidgetSpan? replacementWidget;
       if (mdIdx < mdSpans.length &&
           start >= mdSpans[mdIdx].start &&
           end <= mdSpans[mdIdx].end) {
         sliceStyle = mdSpans[mdIdx].style;
         isHidden = mdSpans[mdIdx].isHiddenSyntax;
+        if (mdSpans[mdIdx].widgetSpan != null &&
+            start == mdSpans[mdIdx].start &&
+            end == mdSpans[mdIdx].end) {
+          replacementWidget = mdSpans[mdIdx].widgetSpan;
+        }
+      }
+
+      if (replacementWidget != null) {
+        children.add(replacementWidget);
+        continue;
       }
 
       // Skip overlays on hidden syntax tokens so invisible delimiters don't draw artifacts

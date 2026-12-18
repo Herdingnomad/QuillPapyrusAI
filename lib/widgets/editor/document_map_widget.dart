@@ -68,6 +68,7 @@ class DocumentMapWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Theme.of(context);
     final headings = _parseHeadings(content);
 
     if (headings.isEmpty) {

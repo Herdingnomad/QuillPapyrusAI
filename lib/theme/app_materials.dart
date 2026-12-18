@@ -42,6 +42,18 @@ class FrostedChrome extends StatelessWidget {
       content = Padding(padding: margin!, child: content);
     }
 
+    // Skip expensive BackdropFilter GPU blur when background is 100% opaque
+    if (backgroundColor.a >= 0.999) {
+      if (borderRadius != null) {
+        return ClipRRect(
+          borderRadius: borderRadius!,
+          clipBehavior: clipBehavior,
+          child: content,
+        );
+      }
+      return content;
+    }
+
     return ClipRRect(
       borderRadius: borderRadius ?? BorderRadius.zero,
       clipBehavior: clipBehavior,
@@ -113,10 +125,11 @@ class _CottonParchmentFiberPainter extends CustomPainter {
   final double intensity;
   final bool isDark;
 
-  static const double _tileSize = 180.0;
-  static final List<Offset> _lightSpecks = _generatePoints(seed: 109, count: 220);
-  static final List<Offset> _darkSpecks = _generatePoints(seed: 317, count: 220);
-  static final List<_FiberStrand> _strands = _generateStrands(seed: 733, count: 68);
+  static const double _tileSize = 200.0;
+  static final List<Offset> _lightSpecks = _generatePoints(seed: 109, count: 480);
+  static final List<Offset> _darkSpecks = _generatePoints(seed: 317, count: 480);
+  static final List<Offset> _pulpMottles = _generatePoints(seed: 521, count: 85);
+  static final List<_FiberStrand> _strands = _generateStrands(seed: 733, count: 96);
 
   const _CottonParchmentFiberPainter({
     required this.intensity,
@@ -161,29 +174,42 @@ class _CottonParchmentFiberPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty || intensity <= 0) return;
 
-    final lightAlpha = (intensity * (isDark ? 0.95 : 1.15)).clamp(0.0, 0.25);
-    final shadowAlpha = (intensity * (isDark ? 1.25 : 0.95)).clamp(0.0, 0.25);
+    // Tuned separately for dark and light surfaces so paper tooth & fibers remain
+    // distinctly tangible on both high-DPI mobile OLEDs and desktop monitors.
+    final lightAlpha = (intensity * (isDark ? 1.15 : 1.35)).clamp(0.0, 0.45);
+    final shadowAlpha = (intensity * (isDark ? 1.45 : 1.35)).clamp(0.0, 0.45);
+    final mottleAlpha = (intensity * (isDark ? 0.32 : 0.36)).clamp(0.0, 0.14);
 
     final lightGrainPaint = Paint()
-      ..color = const Color(0xFFFFF8EB).withValues(alpha: lightAlpha)
-      ..strokeWidth = 1.15
+      ..color = (isDark ? const Color(0xFFFFF4E0) : const Color(0xFFFFFFFF))
+          .withValues(alpha: lightAlpha)
+      ..strokeWidth = 1.65
       ..strokeCap = StrokeCap.round;
 
     final darkGrainPaint = Paint()
-      ..color = const Color(0xFF1A140E).withValues(alpha: shadowAlpha)
-      ..strokeWidth = 1.15
+      ..color = (isDark ? const Color(0xFF000000) : const Color(0xFF3A2918))
+          .withValues(alpha: shadowAlpha)
+      ..strokeWidth = 1.65
+      ..strokeCap = StrokeCap.round;
+
+    final mottlePaint = Paint()
+      ..color = (isDark ? const Color(0xFFFFF2DC) : const Color(0xFF6B533B))
+          .withValues(alpha: mottleAlpha)
+      ..strokeWidth = 3.2
       ..strokeCap = StrokeCap.round;
 
     final lightFiberPaint = Paint()
-      ..color = const Color(0xFFFFF6E5).withValues(alpha: (lightAlpha * 0.88).clamp(0.0, 0.25))
+      ..color = (isDark ? const Color(0xFFFFF3DD) : const Color(0xFFFFFFFF))
+          .withValues(alpha: (lightAlpha * 0.95).clamp(0.0, 0.45))
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.75
+      ..strokeWidth = 1.05
       ..strokeCap = StrokeCap.round;
 
     final darkFiberPaint = Paint()
-      ..color = const Color(0xFF231A12).withValues(alpha: (shadowAlpha * 0.88).clamp(0.0, 0.25))
+      ..color = (isDark ? const Color(0xFF000000) : const Color(0xFF4A3520))
+          .withValues(alpha: (shadowAlpha * 0.95).clamp(0.0, 0.45))
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.75
+      ..strokeWidth = 1.05
       ..strokeCap = StrokeCap.round;
 
     final cols = (size.width / _tileSize).ceil().clamp(1, 24);
@@ -199,6 +225,7 @@ class _CottonParchmentFiberPainter extends CustomPainter {
         canvas.save();
         canvas.translate(dx, dy);
 
+        canvas.drawPoints(PointMode.points, _pulpMottles, mottlePaint);
         canvas.drawPoints(PointMode.points, _lightSpecks, lightGrainPaint);
         canvas.drawPoints(PointMode.points, _darkSpecks, darkGrainPaint);
 
@@ -207,7 +234,7 @@ class _CottonParchmentFiberPainter extends CustomPainter {
             ..moveTo(s.start.dx, s.start.dy)
             ..quadraticBezierTo(s.control.dx, s.control.dy, s.end.dx, s.end.dy);
           final paint = s.isLight ? lightFiberPaint : darkFiberPaint;
-          paint.strokeWidth = 0.65 * s.weightFactor;
+          paint.strokeWidth = 0.95 * s.weightFactor;
           canvas.drawPath(path, paint);
         }
 

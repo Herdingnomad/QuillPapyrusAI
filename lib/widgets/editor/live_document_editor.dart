@@ -396,6 +396,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
 
   @override
   Widget build(BuildContext context) {
+    Theme.of(context);
     final bool enableNativeSpellCheck = !kIsWeb &&
         !Platform.environment.containsKey('FLUTTER_TEST') &&
         (Platform.isAndroid || Platform.isIOS);

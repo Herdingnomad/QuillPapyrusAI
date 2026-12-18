@@ -3,6 +3,27 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/services/database_service.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 
+/// User-selectable paper-grain surface intensity for the editor canvas.
+enum PaperGrainIntensity {
+  off('off', 'Off', 0.0),
+  subtle('subtle', 'Subtle', 0.06),
+  medium('medium', 'Medium', 0.12),
+  classic('classic', 'Classic', 0.20);
+
+  final String id;
+  final String label;
+  final double value;
+
+  const PaperGrainIntensity(this.id, this.label, this.value);
+
+  static PaperGrainIntensity fromId(String? id) {
+    for (final v in values) {
+      if (v.id == id) return v;
+    }
+    return PaperGrainIntensity.medium;
+  }
+}
+
 class LayoutState with Equatable {
   final bool isLeftPaneVisible;
   final bool isRightPaneVisible;
@@ -11,6 +32,7 @@ class LayoutState with Equatable {
   final bool isZenMode;
   final bool isReadableLineLength;
   final EditorFontFamily editorFont;
+  final PaperGrainIntensity paperGrain;
 
   const LayoutState({
     this.isLeftPaneVisible = true,
@@ -20,6 +42,7 @@ class LayoutState with Equatable {
     this.isZenMode = false,
     this.isReadableLineLength = false,
     this.editorFont = EditorFontFamily.literaryProse,
+    this.paperGrain = PaperGrainIntensity.medium,
   });
 
   bool get isFocusMode => !isLeftPaneVisible && !isRightPaneVisible && !isZenMode;
@@ -32,6 +55,7 @@ class LayoutState with Equatable {
     bool? isZenMode,
     bool? isReadableLineLength,
     EditorFontFamily? editorFont,
+    PaperGrainIntensity? paperGrain,
   }) {
     return LayoutState(
       isLeftPaneVisible: isLeftPaneVisible ?? this.isLeftPaneVisible,
@@ -41,6 +65,7 @@ class LayoutState with Equatable {
       isZenMode: isZenMode ?? this.isZenMode,
       isReadableLineLength: isReadableLineLength ?? this.isReadableLineLength,
       editorFont: editorFont ?? this.editorFont,
+      paperGrain: paperGrain ?? this.paperGrain,
     );
   }
 
@@ -53,6 +78,7 @@ class LayoutState with Equatable {
         isZenMode,
         isReadableLineLength,
         editorFont,
+        paperGrain,
       ];
 }
 
@@ -64,6 +90,9 @@ class LayoutNotifier extends StateNotifier<LayoutState> {
   static const double minRightWidth = 180.0;
   static const double maxRightWidth = 760.0;
 
+  bool _preZenLeftVisible = true;
+  bool _preZenRightVisible = false;
+
   LayoutNotifier() : super(const LayoutState()) {
     _loadPersistedSettings();
   }
@@ -74,6 +103,7 @@ class LayoutNotifier extends StateNotifier<LayoutState> {
       final rightWidthStr = await DatabaseService.instance.getSetting('right_pane_width');
       final readableStr = await DatabaseService.instance.getSetting('readable_line_length');
       final fontStr = await DatabaseService.instance.getSetting('editor_font_family');
+      final grainStr = await DatabaseService.instance.getSetting('paper_grain_intensity');
 
       double? leftW = leftWidthStr != null ? double.tryParse(leftWidthStr) : null;
       double? rightW = rightWidthStr != null ? double.tryParse(rightWidthStr) : null;
@@ -96,13 +126,15 @@ class LayoutNotifier extends StateNotifier<LayoutState> {
 
       final bool? persistedReadable = readableStr == null ? null : (readableStr == 'true');
       final persistedFont = fontStr != null ? EditorFontFamily.fromId(fontStr) : null;
+      final persistedGrain = grainStr != null ? PaperGrainIntensity.fromId(grainStr) : null;
 
-      if (leftW != null || rightW != null || persistedReadable != null || persistedFont != null) {
+      if (leftW != null || rightW != null || persistedReadable != null || persistedFont != null || persistedGrain != null) {
         state = state.copyWith(
           leftPaneWidth: leftW?.clamp(minLeftWidth, maxLeftWidth),
           rightPaneWidth: rightW?.clamp(minRightWidth, maxRightWidth),
           isReadableLineLength: persistedReadable,
           editorFont: persistedFont,
+          paperGrain: persistedGrain,
         );
       }
     } catch (_) {}
@@ -161,14 +193,29 @@ class LayoutNotifier extends StateNotifier<LayoutState> {
     _persistReadableLineLength(enabled);
   }
 
+  Future<void> setPaperGrain(PaperGrainIntensity intensity) async {
+    state = state.copyWith(paperGrain: intensity);
+    try {
+      await DatabaseService.instance.setSetting('paper_grain_intensity', intensity.id);
+    } catch (_) {}
+  }
+
+  Future<void> cyclePaperGrain() async {
+    const all = PaperGrainIntensity.values;
+    final nextIdx = (all.indexOf(state.paperGrain) + 1) % all.length;
+    await setPaperGrain(all[nextIdx]);
+  }
+
   void toggleFocusMode() {
     if (state.isFocusMode || state.isZenMode) {
       state = state.copyWith(
-        isLeftPaneVisible: true,
-        isRightPaneVisible: true,
+        isLeftPaneVisible: _preZenLeftVisible,
+        isRightPaneVisible: _preZenRightVisible,
         isZenMode: false,
       );
     } else {
+      _preZenLeftVisible = state.isLeftPaneVisible;
+      _preZenRightVisible = state.isRightPaneVisible;
       state = state.copyWith(
         isLeftPaneVisible: false,
         isRightPaneVisible: false,
@@ -181,10 +228,12 @@ class LayoutNotifier extends StateNotifier<LayoutState> {
     if (state.isZenMode) {
       state = state.copyWith(
         isZenMode: false,
-        isLeftPaneVisible: true,
-        isRightPaneVisible: true,
+        isLeftPaneVisible: _preZenLeftVisible,
+        isRightPaneVisible: _preZenRightVisible,
       );
     } else {
+      _preZenLeftVisible = state.isLeftPaneVisible;
+      _preZenRightVisible = state.isRightPaneVisible;
       state = state.copyWith(
         isZenMode: true,
         isLeftPaneVisible: false,
@@ -197,8 +246,8 @@ class LayoutNotifier extends StateNotifier<LayoutState> {
     if (state.isZenMode) {
       state = state.copyWith(
         isZenMode: false,
-        isLeftPaneVisible: true,
-        isRightPaneVisible: true,
+        isLeftPaneVisible: _preZenLeftVisible,
+        isRightPaneVisible: _preZenRightVisible,
       );
     }
   }

@@ -9,6 +9,7 @@ import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/find_replace_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/quick_note_service.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
@@ -19,6 +20,7 @@ import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
 import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/compiler_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/global_search_dialog.dart';
+import 'package:quill_papyrus_ai/widgets/dialogs/pacing_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/pdf_viewer_dialog.dart';
 import 'package:quill_papyrus_ai/services/document_scanner_service.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/quick_open_dialog.dart';
@@ -64,6 +66,7 @@ class EditorPane extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(themeProvider);
     final editorState = ref.watch(editorProvider);
     final workspaceState = ref.watch(workspaceProvider);
     final layoutState = ref.watch(layoutProvider);
@@ -73,9 +76,10 @@ class EditorPane extends ConsumerWidget {
 
     if (tabs.isEmpty) {
       final recentFiles = _collectRecentMarkdownFiles(workspaceState.fileTree);
+      final isTouchPhone = !kIsWeb && (Platform.isAndroid || Platform.isIOS) && MediaQuery.sizeOf(context).width < 650;
 
-      return PaperGrainSurface(
-        intensity: 0.04,
+      final emptyCanvas = PaperGrainSurface(
+        intensity: layoutState.paperGrain.value,
         backgroundColor: GruvboxColors.bg,
         isDark: isDark,
         child: Center(
@@ -231,23 +235,47 @@ class EditorPane extends ConsumerWidget {
 
                   const SizedBox(height: 24),
 
-                  // Quiet Shortcut Footer
-                  const Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 14,
-                    runSpacing: 8,
-                    children: [
-                      _ShortcutHint(keyCombo: 'Ctrl P', label: 'Quick Open'),
-                      _ShortcutHint(keyCombo: 'Ctrl B', label: 'Files'),
-                      _ShortcutHint(keyCombo: 'Ctrl J', label: 'Tools'),
-                    ],
-                  ),
+                  // Quiet Shortcut Footer (desktop / hardware keyboard viewports only)
+                  if (!isTouchPhone)
+                    const Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 14,
+                      runSpacing: 8,
+                      children: [
+                        _ShortcutHint(keyCombo: 'Ctrl P', label: 'Quick Open'),
+                        _ShortcutHint(keyCombo: 'Ctrl Shift E', label: 'Files'),
+                        _ShortcutHint(keyCombo: 'Ctrl J', label: 'Studio'),
+                      ],
+                    ),
                 ],
               ),
             ),
           ),
         ),
       );
+
+      if (layoutState.isZenMode) {
+        return Stack(
+          children: [
+            emptyCanvas,
+            Positioned(
+              top: 14,
+              right: 18,
+              child: FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: GruvboxColors.bg1,
+                  foregroundColor: GruvboxColors.accent,
+                ),
+                icon: const Icon(Icons.fullscreen_exit_rounded, size: 16),
+                label: const Text('Exit Zen Mode'),
+                onPressed: () => ref.read(layoutProvider.notifier).exitZenMode(),
+              ),
+            ),
+          ],
+        );
+      }
+
+      return emptyCanvas;
     }
 
     final isDirty = activeTab?.isDirty ?? false;
@@ -289,7 +317,7 @@ class EditorPane extends ConsumerWidget {
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(isWideScreen ? 10 : 6),
                         child: PaperGrainSurface(
-                          intensity: 0.04,
+                          intensity: layoutState.paperGrain.value,
                           backgroundColor: GruvboxColors.bg,
                           isDark: isDark,
                           child: Padding(
@@ -299,7 +327,7 @@ class EditorPane extends ConsumerWidget {
                             ),
                             child: Column(
                               children: [
-                                const InlineDiffWidget(),
+                                InlineDiffWidget(),
                                 Expanded(
                                   child: (activeTab != null && activeTab.isPdf)
                                       ? PdfViewerWidget(
@@ -312,8 +340,8 @@ class EditorPane extends ConsumerWidget {
                                               documentName: activeTab.fileName,
                                             )
                                           : ((editorState.viewMode == EditorViewMode.preview)
-                                              ? const MarkdownPreview()
-                                              : const CodeEditorWidget())),
+                                              ? MarkdownPreview()
+                                              : CodeEditorWidget())),
                                 ),
                               ],
                             ),
@@ -467,16 +495,17 @@ class EditorPane extends ConsumerWidget {
                                   ],
                                   const SizedBox(width: 4),
                                   TactilePressable(
+                                    tooltip: 'Close ${tab.fileName}',
                                     pressedScale: 0.85,
                                     onTap: () => ref.read(editorProvider.notifier).closeTab(index),
                                     child: Padding(
-                                      padding: const EdgeInsets.all(2.0),
+                                      padding: const EdgeInsets.all(6.0),
                                       child: Icon(
                                         Icons.close_rounded,
                                         color: isActive
                                             ? GruvboxColors.fgMuted
                                             : GruvboxColors.fgMuted.withValues(alpha: 0.65),
-                                        size: 13,
+                                        size: 13.5,
                                       ),
                                     ),
                                   ),
@@ -616,53 +645,55 @@ class EditorPane extends ConsumerWidget {
                         ],
                       ),
 
-                    const SizedBox(width: 4),
-                    Container(width: 1, height: 15, color: GruvboxColors.subtleDivider),
-                    const SizedBox(width: 4),
+                    // Segmented View Mode Toggles (hidden on binary PDF/Archive/Audio tabs)
+                    if (activeTab == null || !activeTab.isBinaryViewer) ...[
+                      const SizedBox(width: 4),
+                      Container(width: 1, height: 15, color: GruvboxColors.subtleDivider),
+                      const SizedBox(width: 4),
 
-                    // Segmented View Mode Toggles (preserves exact tooltips for tests)
-                    Container(
-                      padding: const EdgeInsets.all(2),
-                      margin: const EdgeInsets.symmetric(horizontal: 2.0),
-                      decoration: BoxDecoration(
-                        color: GruvboxColors.bg.withValues(alpha: 0.65),
-                        borderRadius: BorderRadius.circular(6.0),
-                        border: Border.all(color: GruvboxColors.subtleDivider, width: 0.6),
+                      Container(
+                        padding: const EdgeInsets.all(2),
+                        margin: const EdgeInsets.symmetric(horizontal: 2.0),
+                        decoration: BoxDecoration(
+                          color: GruvboxColors.bg.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(6.0),
+                          border: Border.all(color: GruvboxColors.subtleDivider, width: 0.6),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _ViewModeButton(
+                              icon: Icons.edit_note_rounded,
+                              tooltip: 'Live View',
+                              isActive: editorState.viewMode == EditorViewMode.live,
+                              onTap: () =>
+                                  ref.read(editorProvider.notifier).setViewMode(EditorViewMode.live),
+                            ),
+                            _ViewModeButton(
+                              icon: Icons.notes_rounded,
+                              tooltip: 'Source View',
+                              isActive: editorState.viewMode == EditorViewMode.source,
+                              onTap: () =>
+                                  ref.read(editorProvider.notifier).setViewMode(EditorViewMode.source),
+                            ),
+                            _ViewModeButton(
+                              icon: Icons.vertical_split_outlined,
+                              tooltip: 'Split View',
+                              isActive: editorState.viewMode == EditorViewMode.split,
+                              onTap: () =>
+                                  ref.read(editorProvider.notifier).setViewMode(EditorViewMode.split),
+                            ),
+                            _ViewModeButton(
+                              icon: Icons.auto_stories_outlined,
+                              tooltip: 'Preview View',
+                              isActive: editorState.viewMode == EditorViewMode.preview,
+                              onTap: () =>
+                                  ref.read(editorProvider.notifier).setViewMode(EditorViewMode.preview),
+                            ),
+                          ],
+                        ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _ViewModeButton(
-                            icon: Icons.edit_note_rounded,
-                            tooltip: 'Live View',
-                            isActive: editorState.viewMode == EditorViewMode.live,
-                            onTap: () =>
-                                ref.read(editorProvider.notifier).setViewMode(EditorViewMode.live),
-                          ),
-                          _ViewModeButton(
-                            icon: Icons.notes_rounded,
-                            tooltip: 'Source View',
-                            isActive: editorState.viewMode == EditorViewMode.source,
-                            onTap: () =>
-                                ref.read(editorProvider.notifier).setViewMode(EditorViewMode.source),
-                          ),
-                          _ViewModeButton(
-                            icon: Icons.vertical_split_outlined,
-                            tooltip: 'Split View',
-                            isActive: editorState.viewMode == EditorViewMode.split,
-                            onTap: () =>
-                                ref.read(editorProvider.notifier).setViewMode(EditorViewMode.split),
-                          ),
-                          _ViewModeButton(
-                            icon: Icons.auto_stories_outlined,
-                            tooltip: 'Preview View',
-                            isActive: editorState.viewMode == EditorViewMode.preview,
-                            onTap: () =>
-                                ref.read(editorProvider.notifier).setViewMode(EditorViewMode.preview),
-                          ),
-                        ],
-                      ),
-                    ),
+                    ],
 
                     const SizedBox(width: 4),
                     Container(width: 1, height: 15, color: GruvboxColors.subtleDivider),
@@ -675,7 +706,7 @@ class EditorPane extends ConsumerWidget {
                       _buildTopBarMenuButton(
                         icon: Icons.view_quilt_outlined,
                         label: 'View',
-                        tooltip: 'View Options (Focus, Zen, Readable Width)',
+                        tooltip: 'View Options (Hide Sidebars, Zen Mode, Paper Grain)',
                         onSelected: (val) {
                           if (val == 'focus') {
                             ref.read(layoutProvider.notifier).toggleFocusMode();
@@ -683,6 +714,8 @@ class EditorPane extends ConsumerWidget {
                             ref.read(layoutProvider.notifier).toggleZenMode();
                           } else if (val == 'readable') {
                             ref.read(layoutProvider.notifier).toggleReadableLineLength();
+                          } else if (val == 'grain') {
+                            ref.read(layoutProvider.notifier).cyclePaperGrain();
                           }
                         },
                         items: [
@@ -701,8 +734,8 @@ class EditorPane extends ConsumerWidget {
                                 Expanded(
                                   child: Text(
                                     layoutState.isFocusMode
-                                        ? 'Exit Focus Mode'
-                                        : 'Focus Mode (Hide Sidebars)',
+                                        ? 'Show Sidebars'
+                                        : 'Hide Sidebars',
                                     style: TextStyle(color: GruvboxColors.fg, fontSize: 12),
                                   ),
                                 ),
@@ -718,7 +751,7 @@ class EditorPane extends ConsumerWidget {
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
-                                    'Focus Mode (Canvas)',
+                                    'Zen Mode (F11)',
                                     style: TextStyle(color: GruvboxColors.fg, fontSize: 12),
                                   ),
                                 ),
@@ -744,6 +777,21 @@ class EditorPane extends ConsumerWidget {
                                     layoutState.isReadableLineLength
                                         ? 'Expand to Full Pane Width'
                                         : 'Centered Line Measure',
+                                    style: TextStyle(color: GruvboxColors.fg, fontSize: 12),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'grain',
+                            child: Row(
+                              children: [
+                                Icon(Icons.texture_rounded, size: 16, color: GruvboxColors.fg2),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Paper Grain: ${layoutState.paperGrain.label}',
                                     style: TextStyle(color: GruvboxColors.fg, fontSize: 12),
                                   ),
                                 ),
@@ -921,7 +969,7 @@ class EditorPane extends ConsumerWidget {
           ),
 
           // Active Inline Diff view if proposal is present
-          const InlineDiffWidget(),
+          InlineDiffWidget(),
 
           // Content area with optional Readable Line Length centering
           Expanded(
@@ -966,12 +1014,12 @@ class EditorPane extends ConsumerWidget {
                     if (editorState.viewMode == EditorViewMode.live ||
                         editorState.viewMode == EditorViewMode.source ||
                         editorState.viewMode == EditorViewMode.split)
-                      const Expanded(child: CodeEditorWidget()),
+                      Expanded(child: CodeEditorWidget()),
                     if (editorState.viewMode == EditorViewMode.split)
                       Container(width: 1, color: GruvboxColors.subtleDivider),
                     if (editorState.viewMode == EditorViewMode.preview ||
                         editorState.viewMode == EditorViewMode.split)
-                      const Expanded(child: MarkdownPreview()),
+                      Expanded(child: MarkdownPreview()),
                   ],
                 );
 
@@ -1003,86 +1051,92 @@ class EditorPane extends ConsumerWidget {
             ),
           ),
 
-          // Quiet Colophon Status Bar
-          Container(
-            height: 26,
-            decoration: BoxDecoration(
-              color: GruvboxColors.bgHard,
-              border: Border(
-                top: BorderSide(color: GruvboxColors.subtleDivider, width: 0.75),
+          // Quiet Colophon Status Bar (hidden on phones when soft keyboard is open to maximize writing space)
+          if (!(MediaQuery.sizeOf(context).width < 650 && MediaQuery.of(context).viewInsets.bottom > 0))
+            Container(
+              constraints: const BoxConstraints(minHeight: 26),
+              decoration: BoxDecoration(
+                color: GruvboxColors.bgHard,
+                border: Border(
+                  top: BorderSide(color: GruvboxColors.subtleDivider, width: 0.75),
+                ),
               ),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final showPacing = constraints.maxWidth >= 720;
-                final showTypeface = constraints.maxWidth >= 460;
-                return Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        physics: const BouncingScrollPhysics(),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'Ln ${editorState.cursorLine}, Col ${editorState.cursorColumn}',
-                              maxLines: 1,
-                              style: AppTypography.tabularMetric(
-                                GruvboxColors.fgMuted,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            if (showTypeface) ...[
-                              const SizedBox(width: 10),
-                              TactilePressable(
-                                tooltip: 'Cycle Editor Font (${layoutState.editorFont.label})',
-                                onTap: () => ref.read(layoutProvider.notifier).cycleEditorFont(),
-                                child: Text(
-                                  layoutState.editorFont.label,
-                                  maxLines: 1,
-                                  style: AppTypography.uiLabel(
-                                    GruvboxColors.fgMuted,
-                                    fontSize: 11,
-                                  ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final showPacing = constraints.maxWidth >= 720;
+                  final showTypeface = constraints.maxWidth >= 460;
+                  final hasSaveError = editorState.lastSaveError != null;
+                  return Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          physics: const BouncingScrollPhysics(),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Ln ${editorState.cursorLine}, Col ${editorState.cursorColumn}',
+                                maxLines: 1,
+                                style: AppTypography.tabularMetric(
+                                  GruvboxColors.fgMuted,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
-                            ],
-                            const SizedBox(width: 8),
-                            const SyncStatusIndicator(),
-                            if (showPacing) ...[
+                              if (showTypeface) ...[
+                                const SizedBox(width: 10),
+                                TactilePressable(
+                                  tooltip: 'Cycle Editor Font (${layoutState.editorFont.label})',
+                                  onTap: () => ref.read(layoutProvider.notifier).cycleEditorFont(),
+                                  child: Text(
+                                    layoutState.editorFont.label,
+                                    maxLines: 1,
+                                    style: AppTypography.uiLabel(
+                                      GruvboxColors.fgMuted,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ),
+                              ],
                               const SizedBox(width: 8),
-                              const PacingStatusWidget(),
+                              SyncStatusIndicator(),
+                              if (showPacing) ...[
+                                const SizedBox(width: 8),
+                                PacingStatusWidget(),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: (constraints.maxWidth * 0.42).clamp(90.0, 280.0),
-                      ),
-                      child: Text(
-                        '${isDirty ? "● Unsaved" : "Saved"}  •  ${editorState.wordCount} words',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.right,
-                        style: AppTypography.tabularMetric(
-                          isDirty ? GruvboxColors.orange : GruvboxColors.fgMuted,
-                          fontSize: 11,
-                          fontWeight: isDirty ? FontWeight.w600 : FontWeight.w500,
+                      const SizedBox(width: 10),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: (constraints.maxWidth * 0.44).clamp(90.0, 290.0),
+                        ),
+                        child: Text(
+                          hasSaveError
+                              ? 'Save Error  •  ${editorState.wordCount} words'
+                              : '${isDirty ? "Saving…" : "Saved"}  •  ${editorState.wordCount} words',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.right,
+                          style: AppTypography.tabularMetric(
+                            hasSaveError
+                                ? GruvboxColors.red
+                                : (isDirty ? GruvboxColors.accent : GruvboxColors.fgMuted),
+                            fontSize: 11,
+                            fontWeight: (isDirty || hasSaveError) ? FontWeight.w600 : FontWeight.w500,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                );
-              },
+                    ],
+                  );
+                },
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -1565,14 +1619,54 @@ class EditorPane extends ConsumerWidget {
                       }).toList(),
                     ),
                   ),
+                  _buildSheetSectionHeader('PAPER GRAIN TEXTURE'),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: PaperGrainIntensity.values.map((grain) {
+                        final isSelected = grain == layoutState.paperGrain;
+                        return TactilePressable(
+                          tooltip: 'Paper grain: ${grain.label}',
+                          onTap: () {
+                            ref.read(layoutProvider.notifier).setPaperGrain(grain);
+                            Navigator.of(modalCtx).pop();
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? GruvboxColors.accent.withValues(alpha: 0.14)
+                                  : GruvboxColors.bg,
+                              borderRadius: BorderRadius.circular(7),
+                              border: Border.all(
+                                color: isSelected
+                                    ? GruvboxColors.accent
+                                    : GruvboxColors.subtleDivider,
+                              ),
+                            ),
+                            child: Text(
+                              grain.label,
+                              style: AppTypography.uiLabel(
+                                isSelected ? GruvboxColors.accent : GruvboxColors.fg,
+                                fontSize: 12,
+                                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
                   Divider(height: 16, color: GruvboxColors.subtleDivider),
                   _buildSheetSectionHeader('VIEW & CANVAS'),
                   _buildSheetActionTile(
                     icon: layoutState.isFocusMode ? Icons.fullscreen_exit : Icons.fullscreen,
                     iconColor: layoutState.isFocusMode ? GruvboxColors.accent : GruvboxColors.fg2,
                     title: layoutState.isFocusMode
-                        ? 'Exit Focus Mode'
-                        : 'Focus Mode (Hide Sidebars)',
+                        ? 'Show Sidebars'
+                        : 'Hide Sidebars',
                     onTap: () {
                       Navigator.of(modalCtx).pop();
                       ref.read(layoutProvider.notifier).toggleFocusMode();
@@ -1581,7 +1675,7 @@ class EditorPane extends ConsumerWidget {
                   _buildSheetActionTile(
                     icon: Icons.self_improvement_outlined,
                     iconColor: GruvboxColors.fg2,
-                    title: 'Focus Mode (Distraction Free)',
+                    title: 'Zen Mode (Distraction Free)',
                     onTap: () {
                       Navigator.of(modalCtx).pop();
                       ref.read(layoutProvider.notifier).toggleZenMode();
@@ -1680,6 +1774,15 @@ class EditorPane extends ConsumerWidget {
                         );
                       },
                     ),
+                  _buildSheetActionTile(
+                    icon: Icons.track_changes_rounded,
+                    iconColor: GruvboxColors.accent,
+                    title: 'Word Goals & Pacing',
+                    onTap: () {
+                      Navigator.of(modalCtx).pop();
+                      PacingDialog.show(context);
+                    },
+                  ),
                   _buildSheetActionTile(
                     icon: Icons.palette_outlined,
                     iconColor: GruvboxColors.accent,

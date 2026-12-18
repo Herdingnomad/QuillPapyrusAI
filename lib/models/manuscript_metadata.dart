@@ -220,6 +220,7 @@ class ManuscriptMetadata with Equatable {
   }
 
   /// Injects or updates frontmatter in a markdown document without modifying the body
+  /// or discarding unknown/custom YAML keys (e.g. `topics`, `date`, `mood`, `day_of_week`).
   String applyToMarkdown(String content) {
     final trimmed = content.trimLeft();
     if (!trimmed.startsWith('---')) {
@@ -231,8 +232,46 @@ class ManuscriptMetadata with Equatable {
       return '${toYamlFrontmatter()}\n$content';
     }
 
+    const managedKeys = {
+      'title',
+      'pov',
+      'timeline',
+      'status',
+      'target_words',
+      'order',
+      'synopsis',
+      'characters',
+      'settings',
+      'plotlines',
+      'tags',
+    };
+
+    // Preserve any extra top-level YAML lines (and their indented continuations)
+    final existingYaml = trimmed.substring(3, closeIdx);
+    final preservedLines = <String>[];
+    bool skippingManaged = false;
+    for (final line in existingYaml.split('\n')) {
+      final raw = line.replaceAll('\r', '');
+      if (raw.trim().isEmpty) continue;
+      final isTopLevel = !raw.startsWith(' ') && !raw.startsWith('\t') && raw.contains(':');
+      if (isTopLevel) {
+        final key = raw.substring(0, raw.indexOf(':')).trim().toLowerCase();
+        skippingManaged = managedKeys.contains(key);
+        if (!skippingManaged) {
+          preservedLines.add(raw);
+        }
+      } else if (!skippingManaged) {
+        preservedLines.add(raw);
+      }
+    }
+
+    final baseYaml = toYamlFrontmatter().trimRight();
+    final mergedYaml = preservedLines.isEmpty
+        ? '$baseYaml\n'
+        : '${baseYaml.substring(0, baseYaml.length - 3)}${preservedLines.join('\n')}\n---\n';
+
     final body = trimmed.substring(closeIdx + 3).trimLeft();
-    return '${toYamlFrontmatter()}\n$body';
+    return '$mergedYaml\n$body';
   }
 
   static String _escapeYaml(String str) {

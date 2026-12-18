@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/pacing_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/document_scanner_service.dart';
 import 'package:quill_papyrus_ai/services/textbundle_service.dart';
@@ -33,6 +34,7 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(themeProvider);
     final node = widget.node;
     final indentLevel = widget.indentLevel;
 
@@ -183,15 +185,21 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
               ),
             ),
           Builder(
-            builder: (btnCtx) => IconButton(
-              icon: Icon(Icons.more_horiz_rounded,
-                  size: 14, color: GruvboxColors.fgMuted.withValues(alpha: 0.7)),
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
-              tooltip: 'Actions',
-              onPressed: () => _showContextMenu(btnCtx, ref),
-            ),
+            builder: (btnCtx) {
+              final isTouch = Platform.isAndroid || Platform.isIOS;
+              return IconButton(
+                icon: Icon(Icons.more_horiz_rounded,
+                    size: isTouch ? 18 : 15, color: GruvboxColors.fgMuted.withValues(alpha: 0.78)),
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: BoxConstraints(
+                  minWidth: isTouch ? 36 : 26,
+                  minHeight: isTouch ? 36 : 26,
+                ),
+                tooltip: 'Actions',
+                onPressed: () => _showContextMenu(btnCtx, ref),
+              );
+            },
           ),
         ],
       ),
@@ -310,6 +318,9 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
           ref.read(editorProvider.notifier).openFile(node.uri, node.name);
         }
       },
+      onLongPress: !isDesktop
+          ? () => _showContextMenu(context, ref)
+          : null,
       onSecondaryTapDown: (details) {
         _showContextMenu(context, ref, tapPosition: details.globalPosition);
       },
@@ -326,15 +337,8 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
         child: inkWellChild,
       );
     } else {
-      draggableItem = LongPressDraggable<FileNode>(
-        data: node,
-        delay: const Duration(milliseconds: 200),
-        hapticFeedbackOnStart: true,
-        dragAnchorStrategy: pointerDragAnchorStrategy,
-        feedback: buildFeedback(),
-        childWhenDragging: Opacity(opacity: 0.35, child: itemContent),
-        child: inkWellChild,
-      );
+      // On touch devices, long-press opens the action menu cleanly without hijacking vertical scrolls
+      draggableItem = inkWellChild;
     }
 
     return Column(

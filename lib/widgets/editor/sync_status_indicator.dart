@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/models/sync_models.dart';
 import 'package:quill_papyrus_ai/providers/sync_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/editor/sync_settings_dialog.dart';
 
@@ -10,6 +12,7 @@ class SyncStatusIndicator extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(themeProvider);
     final syncState = ref.watch(syncProvider);
     final status = syncState.status;
 
@@ -18,9 +21,9 @@ class SyncStatusIndicator extends ConsumerWidget {
     String tooltipText;
     String statusLabel;
 
-    final folderName = syncState.syncFolderPath.contains('Autosync')
-        ? 'Autosync/Journal-Log'
-        : (syncState.syncFolderPath.contains('Documents') ? 'Documents/Journal-Log' : 'Journal-Log');
+    final folderName = syncState.syncFolderPath.isNotEmpty
+        ? p.basename(syncState.syncFolderPath)
+        : 'Local Vault';
 
     switch (status) {
       case SyncStatus.synced:
@@ -48,10 +51,10 @@ class SyncStatusIndicator extends ConsumerWidget {
         tooltipText = '${syncState.errorMessage ?? 'Sync error'} • Tap for settings';
         break;
       case SyncStatus.idle:
-        iconColor = GruvboxColors.gray;
-        iconData = Icons.cloud_queue;
-        statusLabel = 'Autosync';
-        tooltipText = 'Target: $folderName • Tap for sync & folders';
+        iconColor = GruvboxColors.fgMuted;
+        iconData = Icons.folder_outlined;
+        statusLabel = 'Local Vault';
+        tooltipText = 'Folder: $folderName • Tap for sync settings';
         break;
     }
 

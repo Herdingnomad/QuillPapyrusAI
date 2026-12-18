@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/services/grammar_service.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 
@@ -24,6 +25,7 @@ class _GrammarCheckWidgetState extends ConsumerState<GrammarCheckWidget> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(themeProvider);
     final issues = GrammarService.instance
         .analyze(widget.content)
         .where((issue) => !_ignoredIssueIds.contains(issue.id))

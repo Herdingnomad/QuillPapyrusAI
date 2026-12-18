@@ -22,6 +22,8 @@ class AiService {
   Process? _windowsServerProcess;
   static const int defaultWindowsPort = 18999;
   int _windowsServerPort = defaultWindowsPort;
+  bool _isLmStudioConnected = false;
+  String? _lmStudioActiveModelId;
   String? _loadedModelPath;
   int? _loadedContextSize;
   bool _isModelLoading = false;
@@ -33,13 +35,16 @@ class AiService {
     _cancelRequested = true;
   }
 
-  static bool get _isDesktopLocalServer => Platform.isWindows || Platform.isLinux;
+  static bool get _isDesktopLocalServer => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
 
   bool get isModelLoaded {
     if (Platform.isAndroid) return _nativeEngineId != null;
-    if (_isDesktopLocalServer) return _windowsServerProcess != null;
+    if (_isDesktopLocalServer) return _windowsServerProcess != null || _isLmStudioConnected;
     return false;
   }
+
+  bool get isLmStudioConnected => _isLmStudioConnected;
+  String? get lmStudioActiveModelId => _lmStudioActiveModelId;
   String? get loadedModelPath => _loadedModelPath;
   int? get loadedContextSize => _loadedContextSize;
   String get lastRagContext => _lastRagContext;
@@ -182,17 +187,105 @@ class AiService {
 
   /// Checks if a local HTTP endpoint is responding on a given port and path
   static Future<bool> _checkPortResponding(int port, String path) async {
+    return _checkEndpointResponding(Uri.parse('http://127.0.0.1:$port$path'));
+  }
+
+  /// Checks if an HTTP OpenAI-compatible endpoint is responding (optionally with Bearer API key)
+  static Future<bool> _checkEndpointResponding(Uri uri, {String apiKey = ''}) async {
     try {
       final client = HttpClient();
-      client.connectionTimeout = const Duration(milliseconds: 600);
-      final request = await client.getUrl(Uri.parse('http://127.0.0.1:$port$path'));
-      final response = await request.close().timeout(const Duration(milliseconds: 700));
+      client.connectionTimeout = const Duration(milliseconds: 1200);
+      final request = await client.getUrl(uri);
+      if (apiKey.trim().isNotEmpty) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
+      }
+      final response = await request.close().timeout(const Duration(milliseconds: 1500));
       final status = response.statusCode;
       client.close(force: true);
       return status == 200;
     } catch (_) {
       return false;
     }
+  }
+
+  /// Tests a desktop LM Studio (or OpenAI-compatible local server) connection via IP/URL and optional API key.
+  /// Returns available model IDs from `/v1/models`.
+  Future<({bool ok, List<String> models, String? error})> testLmStudioConnection({
+    required String baseUrl,
+    String apiKey = '',
+  }) async {
+    if (!_isDesktopLocalServer) {
+      return (ok: false, models: const <String>[], error: 'LM Studio linking is only available on Desktop.');
+    }
+    final normalized = AiModelConfig.normalizeLmStudioUrl(baseUrl);
+    final uri = Uri.tryParse('$normalized/v1/models');
+    if (uri == null || uri.host.isEmpty) {
+      return (ok: false, models: const <String>[], error: 'Invalid server address: "$baseUrl"');
+    }
+
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 4);
+    try {
+      final request = await client.getUrl(uri);
+      if (apiKey.trim().isNotEmpty) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
+      }
+      final response = await request.close().timeout(const Duration(seconds: 5));
+      final body = await response.transform(utf8.decoder).join();
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        return (
+          ok: false,
+          models: const <String>[],
+          error: 'Authentication failed (HTTP ${response.statusCode}). Check your LM Studio API key.',
+        );
+      }
+      if (response.statusCode != 200) {
+        return (
+          ok: false,
+          models: const <String>[],
+          error: 'Server returned HTTP ${response.statusCode} from $normalized/v1/models',
+        );
+      }
+      final decoded = jsonDecode(body);
+      final data = decoded is Map ? decoded['data'] : null;
+      final models = <String>[];
+      if (data is List) {
+        for (final item in data) {
+          if (item is Map && item['id'] != null) {
+            models.add(item['id'].toString());
+          }
+        }
+      }
+      return (ok: true, models: models, error: null);
+    } catch (e) {
+      return (
+        ok: false,
+        models: const <String>[],
+        error: 'Could not reach LM Studio at $normalized ($e). Ensure Local Server is running in LM Studio.',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Connects the desktop AI service to a configured LM Studio server endpoint.
+  Future<({bool ok, List<String> models, String? error})> connectLmStudio(AiModelConfig config) async {
+    final result = await testLmStudioConnection(
+      baseUrl: config.lmStudioBaseUrl,
+      apiKey: config.lmStudioApiKey,
+    );
+    if (result.ok) {
+      _isLmStudioConnected = true;
+      _lmStudioActiveModelId = config.lmStudioModelId.trim().isNotEmpty
+          ? config.lmStudioModelId.trim()
+          : (result.models.isNotEmpty ? result.models.first : null);
+      _lastLoadError = null;
+    } else {
+      _isLmStudioConnected = false;
+      _lmStudioActiveModelId = null;
+      _lastLoadError = result.error;
+    }
+    return result;
   }
 
   /// Loads local LiteRT-LM (.litertlm) model on Android or GGUF model on Windows/Linux (local llama-server)
@@ -480,12 +573,30 @@ class AiService {
     }
 
     if (_isDesktopLocalServer) {
-      int? activePort;
-      if (_windowsServerProcess != null &&
+      String? endpointBase;
+      String apiKey = '';
+      String modelId = 'local-model';
+      final lmUrl = AiModelConfig.normalizeLmStudioUrl(
+        config?.lmStudioBaseUrl ?? AiModelConfig.defaultLmStudioUrl,
+      );
+      final lmKey = config?.lmStudioApiKey ?? '';
+
+      if (config != null && config.useLmStudio) {
+        if (await _checkEndpointResponding(Uri.parse('$lmUrl/v1/models'), apiKey: lmKey)) {
+          endpointBase = lmUrl;
+          apiKey = lmKey;
+          if (config.lmStudioModelId.trim().isNotEmpty) {
+            modelId = config.lmStudioModelId.trim();
+          } else if (_lmStudioActiveModelId != null && _lmStudioActiveModelId!.isNotEmpty) {
+            modelId = _lmStudioActiveModelId!;
+          }
+        }
+      } else if (_windowsServerProcess != null &&
           await _checkPortResponding(_windowsServerPort, '/health')) {
-        activePort = _windowsServerPort;
-      } else if (await _checkPortResponding(1234, '/v1/models')) {
-        activePort = 1234;
+        endpointBase = 'http://127.0.0.1:$_windowsServerPort';
+      } else if (await _checkEndpointResponding(Uri.parse('$lmUrl/v1/models'), apiKey: lmKey)) {
+        endpointBase = lmUrl;
+        apiKey = lmKey;
       } else if (config != null) {
         final modelPath = _loadedModelPath ?? await resolveModelPath(config);
         if (modelPath != null &&
@@ -496,21 +607,24 @@ class AiService {
             contextSize: config.contextSize,
           );
           if (loaded) {
-            activePort = _windowsServerPort;
+            endpointBase = 'http://127.0.0.1:$_windowsServerPort';
           }
         }
       }
 
-      if (activePort != null) {
+      if (endpointBase != null) {
         final client = HttpClient();
         client.connectionTimeout = const Duration(seconds: 5);
         try {
           final request = await client.postUrl(
-            Uri.parse('http://127.0.0.1:$activePort/v1/chat/completions'),
+            Uri.parse('$endpointBase/v1/chat/completions'),
           );
           request.headers.contentType = ContentType.json;
+          if (apiKey.trim().isNotEmpty) {
+            request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
+          }
           request.write(jsonEncode({
-            'model': 'local-model',
+            'model': modelId,
             'stream': false,
             'temperature': 0.2,
             'top_p': 0.9,
@@ -558,6 +672,8 @@ class AiService {
       } catch (_) {}
       _windowsServerProcess = null;
     }
+    _isLmStudioConnected = false;
+    _lmStudioActiveModelId = null;
     _loadedModelPath = null;
     _loadedContextSize = null;
     _isModelLoading = false;
@@ -1150,22 +1266,62 @@ class AiService {
         modelPath = _loadedModelPath ?? await resolveModelPath(config);
       }
 
-      bool serverReady = isModelLoaded;
-      int activePort = _windowsServerPort;
+      bool serverReady = false;
+      String activeBaseUrl = 'http://127.0.0.1:$_windowsServerPort';
+      String activeApiKey = '';
+      String? activeModelId;
 
-      // Check if an external server (e.g. LM Studio on port 1234) is already responding
-      if (!serverReady) {
-        final extReady = await _checkPortResponding(1234, '/v1/models');
-        if (extReady) {
+      final lmBaseUrl = AiModelConfig.normalizeLmStudioUrl(config.lmStudioBaseUrl);
+
+      // 1. If user explicitly enabled LM Studio linking, prioritize their configured IP / API key
+      if (config.useLmStudio) {
+        final lmReady = await _checkEndpointResponding(
+          Uri.parse('$lmBaseUrl/v1/models'),
+          apiKey: config.lmStudioApiKey,
+        );
+        if (lmReady) {
           serverReady = true;
-          activePort = 1234;
+          _isLmStudioConnected = true;
+          activeBaseUrl = lmBaseUrl;
+          activeApiKey = config.lmStudioApiKey;
+          activeModelId = config.lmStudioModelId.trim().isNotEmpty
+              ? config.lmStudioModelId.trim()
+              : _lmStudioActiveModelId;
         }
       }
 
-      // Load native llama-server on demand if model path is available
-      if (!serverReady && modelPath != null && modelPath.isNotEmpty && await File(modelPath).exists()) {
+      // 2. Otherwise check running bundled llama-server
+      if (!serverReady && _windowsServerProcess != null) {
+        if (await _checkPortResponding(_windowsServerPort, '/health')) {
+          serverReady = true;
+          activeBaseUrl = 'http://127.0.0.1:$_windowsServerPort';
+        }
+      }
+
+      // 3. Fallback: auto-detect external LM Studio on configured URL (default 127.0.0.1:1234)
+      if (!serverReady) {
+        final extReady = await _checkEndpointResponding(
+          Uri.parse('$lmBaseUrl/v1/models'),
+          apiKey: config.lmStudioApiKey,
+        );
+        if (extReady) {
+          serverReady = true;
+          activeBaseUrl = lmBaseUrl;
+          activeApiKey = config.lmStudioApiKey;
+          activeModelId = config.lmStudioModelId.trim().isNotEmpty
+              ? config.lmStudioModelId.trim()
+              : _lmStudioActiveModelId;
+        }
+      }
+
+      // 4. Load native llama-server on demand if local GGUF model path is available
+      if (!serverReady &&
+          !config.useLmStudio &&
+          modelPath != null &&
+          modelPath.isNotEmpty &&
+          await File(modelPath).exists()) {
         serverReady = await loadNativeModel(modelPath, contextSize: config.contextSize);
-        activePort = _windowsServerPort;
+        activeBaseUrl = 'http://127.0.0.1:$_windowsServerPort';
       }
 
       if (serverReady) {
@@ -1234,7 +1390,9 @@ class AiService {
             bool emittedAnythingThisTurn = false;
 
             await for (final raw in _streamWindowsChatCompletions(
-              port: activePort,
+              baseUrl: activeBaseUrl,
+              apiKey: activeApiKey,
+              modelId: activeModelId,
               prompt: nextTurnPrompt,
               systemPrompt: desktopSystemPrompt.isNotEmpty ? desktopSystemPrompt : null,
               ragContext: effectiveRag,
@@ -1402,14 +1560,18 @@ class AiService {
 
     final words = fullResponse.split(RegExp(r'(?<=\s)|(?<=\n)'));
     for (final word in words) {
+      if (_cancelRequested) break;
       await Future.delayed(const Duration(milliseconds: 15));
+      if (_cancelRequested) break;
       yield word;
     }
   }
 
   /// Streams token-by-token completions from local Windows/Linux llama-server or LM Studio OpenAI-compatible endpoint
   Stream<String> _streamWindowsChatCompletions({
-    required int port,
+    required String baseUrl,
+    String apiKey = '',
+    String? modelId,
     required String prompt,
     String? systemPrompt,
     required String ragContext,
@@ -1490,7 +1652,8 @@ class AiService {
       messages.add({'role': 'user', 'content': cleanPrompt});
     }
 
-    final payload = {
+    final payload = <String, dynamic>{
+      if (modelId != null && modelId.isNotEmpty) 'model': modelId,
       'messages': messages,
       'temperature': config.temperature,
       'top_p': config.topP,
@@ -1501,14 +1664,19 @@ class AiService {
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 10);
     try {
-      final request = await client.postUrl(Uri.parse('http://127.0.0.1:$port/v1/chat/completions'));
+      final request = await client.postUrl(Uri.parse('$baseUrl/v1/chat/completions'));
       request.headers.contentType = ContentType.json;
+      if (apiKey.trim().isNotEmpty) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
+      }
       request.write(jsonEncode(payload));
       final response = await request.close();
 
       if (response.statusCode != 200) {
-        if (hasAudio) {
-          yield '⚠️ The local desktop AI server (port $port) rejected the audio payload (HTTP ${response.statusCode}). Load a multimodal audio-capable model (such as Gemma 4 E2B/E4B with audio projector) to transcribe voice memos on desktop.';
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          yield '⚠️ Authentication failed (HTTP ${response.statusCode}) connecting to $baseUrl. Please verify your LM Studio API key in AI Settings.';
+        } else if (hasAudio) {
+          yield '⚠️ The local desktop AI server ($baseUrl) rejected the audio payload (HTTP ${response.statusCode}). Load a multimodal audio-capable model (such as Gemma 4 E2B/E4B with audio projector) to transcribe voice memos on desktop.';
         }
         return;
       }
@@ -1633,7 +1801,9 @@ class AiService {
 
     bool ready = isModelLoaded;
     if (!ready) {
-      if (_isDesktopLocalServer && await _checkPortResponding(1234, '/v1/models')) {
+      final lmBaseUrl = AiModelConfig.normalizeLmStudioUrl(config.lmStudioBaseUrl);
+      if (_isDesktopLocalServer &&
+          await _checkEndpointResponding(Uri.parse('$lmBaseUrl/v1/models'), apiKey: config.lmStudioApiKey)) {
         ready = true;
       } else {
         String? modelPath = isValidModelPathForPlatform(config.customModelPath)

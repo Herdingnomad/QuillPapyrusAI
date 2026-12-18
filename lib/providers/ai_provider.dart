@@ -133,14 +133,28 @@ class AiNotifier extends StateNotifier<AiState> {
         contextSize = int.tryParse(savedContextSizeStr) ?? 8192;
       }
 
+      final lmEnabledStr = await _dbService.getSetting('lm_studio_enabled');
+      final lmUrlStr = await _dbService.getSetting('lm_studio_base_url');
+      final lmKeyStr = await _dbService.getSetting('lm_studio_api_key');
+      final lmModelStr = await _dbService.getSetting('lm_studio_model_id');
+      if (!mounted) return;
+
+      final restoredConfig = state.config.copyWith(
+        modelType: defType,
+        customModelPath: customPath,
+        contextSize: contextSize,
+        useLmStudio: lmEnabledStr == 'true',
+        lmStudioBaseUrl: (lmUrlStr != null && lmUrlStr.trim().isNotEmpty)
+            ? lmUrlStr.trim()
+            : AiModelConfig.defaultLmStudioUrl,
+        lmStudioApiKey: lmKeyStr ?? '',
+        lmStudioModelId: lmModelStr ?? '',
+      );
+
       state = state.copyWith(
         defaultModelType: defType,
         defaultModelPath: (savedDefaultPath != null && savedDefaultPath.isNotEmpty) ? savedDefaultPath : null,
-        config: state.config.copyWith(
-          modelType: defType,
-          customModelPath: customPath,
-          contextSize: contextSize,
-        ),
+        config: restoredConfig,
       );
     } catch (_) {
       if (!mounted) return;
@@ -284,8 +298,65 @@ class AiNotifier extends StateNotifier<AiState> {
     return false;
   }
 
+  Future<({bool ok, List<String> models, String? error})> configureAndConnectLmStudio({
+    required bool enabled,
+    required String baseUrl,
+    required String apiKey,
+    String modelId = '',
+  }) async {
+    final normalizedUrl = AiModelConfig.normalizeLmStudioUrl(baseUrl);
+    final updatedConfig = state.config.copyWith(
+      useLmStudio: enabled,
+      lmStudioBaseUrl: normalizedUrl,
+      lmStudioApiKey: apiKey.trim(),
+      lmStudioModelId: modelId.trim(),
+    );
+
+    await _dbService.setSetting('lm_studio_enabled', enabled.toString());
+    await _dbService.setSetting('lm_studio_base_url', normalizedUrl);
+    await _dbService.setSetting('lm_studio_api_key', apiKey.trim());
+    await _dbService.setSetting('lm_studio_model_id', modelId.trim());
+
+    if (!mounted) {
+      return (ok: false, models: const <String>[], error: 'Cancelled');
+    }
+    state = state.copyWith(config: updatedConfig);
+
+    if (!enabled) {
+      await _aiService.unloadModel();
+      if (mounted) {
+        state = state.copyWith(isModelLoaded: _aiService.isModelLoaded);
+      }
+      return (ok: true, models: const <String>[], error: null);
+    }
+
+    final result = await _aiService.connectLmStudio(updatedConfig);
+    if (mounted) {
+      final resolvedModel = updatedConfig.lmStudioModelId.isNotEmpty
+          ? updatedConfig.lmStudioModelId
+          : (result.models.isNotEmpty ? result.models.first : '');
+      state = state.copyWith(
+        isModelLoaded: result.ok,
+        config: updatedConfig.copyWith(lmStudioModelId: resolvedModel),
+      );
+      if (resolvedModel.isNotEmpty) {
+        await _dbService.setSetting('lm_studio_model_id', resolvedModel);
+      }
+    }
+    return result;
+  }
+
   Future<bool> loadModel() async {
     try {
+      if (state.config.useLmStudio) {
+        final res = await _aiService.connectLmStudio(state.config);
+        if (mounted) {
+          state = state.copyWith(isModelLoaded: res.ok);
+        }
+        refreshContextUsage();
+        return res.ok;
+      }
+
       String? path = AiService.isValidModelPathForPlatform(state.config.customModelPath)
           ? state.config.customModelPath
           : null;

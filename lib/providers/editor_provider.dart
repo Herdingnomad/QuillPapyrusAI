@@ -32,6 +32,7 @@ class EditorState with Equatable {
   final Color? activeHighlightColor;
   final bool isReplacementHighlight;
   final int highlightVersion;
+  final String? lastSaveError;
 
   const EditorState({
     this.tabs = const [],
@@ -43,6 +44,7 @@ class EditorState with Equatable {
     this.activeHighlightColor,
     this.isReplacementHighlight = false,
     this.highlightVersion = 0,
+    this.lastSaveError,
   });
 
   EditorTab? get activeTab =>
@@ -68,6 +70,8 @@ class EditorState with Equatable {
     Color? activeHighlightColor,
     bool? isReplacementHighlight,
     int? highlightVersion,
+    String? lastSaveError,
+    bool clearSaveError = false,
   }) {
     return EditorState(
       tabs: tabs ?? this.tabs,
@@ -79,6 +83,7 @@ class EditorState with Equatable {
       activeHighlightColor: activeHighlightColor ?? this.activeHighlightColor,
       isReplacementHighlight: isReplacementHighlight ?? this.isReplacementHighlight,
       highlightVersion: highlightVersion ?? this.highlightVersion,
+      lastSaveError: clearSaveError ? null : (lastSaveError ?? this.lastSaveError),
     );
   }
 
@@ -93,6 +98,7 @@ class EditorState with Equatable {
         activeHighlightColor,
         isReplacementHighlight,
         highlightVersion,
+        lastSaveError,
       ];
 }
 
@@ -184,8 +190,13 @@ class EditorNotifier extends StateNotifier<EditorState> {
     try {
       await _storage.writeFile(tab.uri, contentToSave);
       await _markContentSaved(tab.uri, contentToSave);
+      if (state.lastSaveError != null) {
+        state = state.copyWith(clearSaveError: true);
+      }
       onFileSaved?.call(tab.uri, contentToSave);
-    } catch (_) {}
+    } catch (e) {
+      state = state.copyWith(lastSaveError: 'Failed to save ${tab.fileName}: $e');
+    }
   }
 
   /// Flushes all pending write-backs and hot-exit drafts to disk immediately
@@ -459,25 +470,68 @@ class EditorNotifier extends StateNotifier<EditorState> {
     switchTab(prevIndex);
   }
 
-  /// Closes all tabs except the specified index
-  void closeOtherTabs(int keepIndex) {
+  /// Closes all tabs except the specified index (flushing dirty tabs to disk)
+  Future<void> closeOtherTabs(int keepIndex) async {
     if (keepIndex < 0 || keepIndex >= state.tabs.length) return;
+    final toClose = <EditorTab>[];
+    for (int i = 0; i < state.tabs.length; i++) {
+      if (i != keepIndex) toClose.add(state.tabs[i]);
+    }
     final keptTab = state.tabs[keepIndex];
+    for (final tab in toClose) {
+      _hotExitTimers[tab.uri]?.cancel();
+      _hotExitTimers.remove(tab.uri);
+      _writeBackTimers[tab.uri]?.cancel();
+      _writeBackTimers.remove(tab.uri);
+    }
     state = state.copyWith(
       tabs: [keptTab],
       activeTabIndex: 0,
     );
+    for (final tab in toClose) {
+      if (!tab.isBinaryViewer && tab.content != tab.savedContent) {
+        try {
+          await _storage.writeFile(tab.uri, tab.content);
+          await DatabaseService.instance.deleteDraft(tab.uri);
+          onFileSaved?.call(tab.uri, tab.content);
+        } catch (e) {
+          state = state.copyWith(lastSaveError: 'Failed to save ${tab.fileName}: $e');
+        }
+      } else {
+        await DatabaseService.instance.deleteDraft(tab.uri);
+      }
+    }
   }
 
-  /// Closes all tabs to the right of the specified index
-  void closeTabsToTheRight(int fromIndex) {
+  /// Closes all tabs to the right of the specified index (flushing dirty tabs to disk)
+  Future<void> closeTabsToTheRight(int fromIndex) async {
     if (fromIndex < 0 || fromIndex >= state.tabs.length - 1) return;
+    final toClose = state.tabs.sublist(fromIndex + 1);
     final newTabs = state.tabs.sublist(0, fromIndex + 1);
     final newActive = state.activeTabIndex > fromIndex ? fromIndex : state.activeTabIndex;
+    for (final tab in toClose) {
+      _hotExitTimers[tab.uri]?.cancel();
+      _hotExitTimers.remove(tab.uri);
+      _writeBackTimers[tab.uri]?.cancel();
+      _writeBackTimers.remove(tab.uri);
+    }
     state = state.copyWith(
       tabs: newTabs,
       activeTabIndex: newActive,
     );
+    for (final tab in toClose) {
+      if (!tab.isBinaryViewer && tab.content != tab.savedContent) {
+        try {
+          await _storage.writeFile(tab.uri, tab.content);
+          await DatabaseService.instance.deleteDraft(tab.uri);
+          onFileSaved?.call(tab.uri, tab.content);
+        } catch (e) {
+          state = state.copyWith(lastSaveError: 'Failed to save ${tab.fileName}: $e');
+        }
+      } else {
+        await DatabaseService.instance.deleteDraft(tab.uri);
+      }
+    }
   }
 
   /// Sets the currently active tab by index or tabId

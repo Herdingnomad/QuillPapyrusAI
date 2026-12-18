@@ -734,6 +734,7 @@ class _ThemeEditorDialogState extends ConsumerState<ThemeEditorDialog> {
   }
 
   Widget _buildHexField(String label, TextEditingController ctrl, Color currentColor) {
+    final draft = _buildCurrentDraft();
     return Padding(
       padding: const EdgeInsets.only(bottom: 8.0),
       child: Row(
@@ -745,7 +746,7 @@ class _ThemeEditorDialogState extends ConsumerState<ThemeEditorDialog> {
             decoration: BoxDecoration(
               color: currentColor,
               borderRadius: BorderRadius.circular(4),
-              border: Border.all(color: Colors.white24),
+              border: Border.all(color: draft.bg3),
             ),
           ),
           const SizedBox(width: 8),
@@ -753,7 +754,7 @@ class _ThemeEditorDialogState extends ConsumerState<ThemeEditorDialog> {
             flex: 5,
             child: Text(
               label,
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
+              style: TextStyle(color: draft.fg, fontSize: 12),
               overflow: TextOverflow.ellipsis,
             ),
           ),
@@ -763,7 +764,7 @@ class _ThemeEditorDialogState extends ConsumerState<ThemeEditorDialog> {
             height: 32,
             child: TextField(
               controller: ctrl,
-              style: const TextStyle(color: Colors.white, fontSize: 12, fontFamily: 'monospace'),
+              style: TextStyle(color: draft.fg, fontSize: 12, fontFamily: 'monospace'),
               inputFormatters: [
                 FilteringTextInputFormatter.allow(RegExp(r'[#a-fA-F0-9]')),
                 LengthLimitingTextInputFormatter(9),
@@ -771,9 +772,9 @@ class _ThemeEditorDialogState extends ConsumerState<ThemeEditorDialog> {
               decoration: InputDecoration(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                 filled: true,
-                fillColor: Colors.black26,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: const BorderSide(color: Colors.white24)),
-                focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: const BorderSide(color: Colors.cyan)),
+                fillColor: draft.bg1,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: BorderSide(color: draft.bg3)),
+                focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: BorderSide(color: draft.accent)),
               ),
               onChanged: (_) => setState(() {}),
             ),

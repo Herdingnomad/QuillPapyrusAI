@@ -18,6 +18,7 @@ import 'package:quill_papyrus_ai/services/quick_note_service.dart';
 import 'package:quill_papyrus_ai/services/widget_service.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/desktop_window_bar.dart';
+import 'package:quill_papyrus_ai/widgets/dialogs/global_search_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/quick_open_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/editor_pane.dart';
 import 'package:quill_papyrus_ai/widgets/file_tree/file_tree_panel.dart';
@@ -129,6 +130,8 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> with WidgetsBindi
 
   @override
   Widget build(BuildContext context) {
+    // Watch themeProvider so live theme changes repaint the entire shell without stale const subtrees
+    ref.watch(themeProvider);
     ref.listen<ThemeState>(themeProvider, (previous, next) {
       if (previous?.activeTheme != next.activeTheme) {
         ref.read(widgetServiceProvider).updateWidgetTheme(next.activeTheme);
@@ -163,15 +166,15 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> with WidgetsBindi
         final shouldPadTop = !isDesktopOs && !deviceMode.isDeXOrMultiWindow;
 
         final Widget content = isFoldedOrNarrow
-            ? const SinglePaneNav()
+            ? SinglePaneNav()
             : Scaffold(
                 backgroundColor: GruvboxColors.bg,
                 body: SafeArea(
                   top: shouldPadTop,
                   child: Column(
                     children: [
-                      if (!isZenMode) const DesktopWindowBar(),
-                      const Expanded(
+                      if (!isZenMode) DesktopWindowBar(),
+                      Expanded(
                         child: ThreePaneLayout(
                           leftPane: FileTreePanel(),
                           centerPane: EditorPane(),
@@ -232,14 +235,32 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> with WidgetsBindi
             const SingleActivator(LogicalKeyboardKey.tab, control: true, shift: true): () {
               ref.read(editorProvider.notifier).previousTab();
             },
-            // Toggle File Explorer Sidebar: Ctrl+B / Cmd+B
-            const SingleActivator(LogicalKeyboardKey.keyB, control: true): () {
+            // Command Palette: Ctrl+Shift+P / Cmd+Shift+P
+            const SingleActivator(LogicalKeyboardKey.keyP, control: true, shift: true): () {
+              QuickOpenDialog.show(context, initialQuery: '>');
+            },
+            const SingleActivator(LogicalKeyboardKey.keyP, meta: true, shift: true): () {
+              QuickOpenDialog.show(context, initialQuery: '>');
+            },
+            // Global Search: Ctrl+Shift+F / Cmd+Shift+F
+            const SingleActivator(LogicalKeyboardKey.keyF, control: true, shift: true): () {
+              GlobalSearchDialog.show(context);
+            },
+            const SingleActivator(LogicalKeyboardKey.keyF, meta: true, shift: true): () {
+              GlobalSearchDialog.show(context);
+            },
+            // Toggle Zen Mode: F11
+            const SingleActivator(LogicalKeyboardKey.f11): () {
+              ref.read(layoutProvider.notifier).toggleZenMode();
+            },
+            // Toggle File Explorer Sidebar: Ctrl+Shift+E / Cmd+Shift+E (frees Ctrl+B for Bold)
+            const SingleActivator(LogicalKeyboardKey.keyE, control: true, shift: true): () {
               ref.read(layoutProvider.notifier).toggleLeftPane();
             },
-            const SingleActivator(LogicalKeyboardKey.keyB, meta: true): () {
+            const SingleActivator(LogicalKeyboardKey.keyE, meta: true, shift: true): () {
               ref.read(layoutProvider.notifier).toggleLeftPane();
             },
-            // Toggle AI Assistant Sidebar: Ctrl+J / Cmd+J
+            // Toggle Studio / AI Assistant Sidebar: Ctrl+J / Cmd+J
             const SingleActivator(LogicalKeyboardKey.keyJ, control: true): () {
               ref.read(layoutProvider.notifier).toggleRightPane();
             },

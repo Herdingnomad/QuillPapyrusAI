@@ -82,8 +82,8 @@ class _SyncSettingsDialogState extends ConsumerState<SyncSettingsDialog> {
                         ),
                       ),
                       Text(
-                        'Manage OneDrive Journal-Log sync folders & reconciliation',
-                        style: TextStyle(color: GruvboxColors.gray, fontSize: 12),
+                        'Manage local & external folder sync targets & reconciliation',
+                        style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12),
                       ),
                     ],
                   ),
@@ -118,7 +118,7 @@ class _SyncSettingsDialogState extends ConsumerState<SyncSettingsDialog> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Select the folder that syncs with OneDrive. On Android, OneSync targets the Autosync folder.',
+                      'Select a local folder mirrored by your preferred folder-sync tool.',
                       style: TextStyle(color: GruvboxColors.gray, fontSize: 12),
                     ),
                     const SizedBox(height: 10),
@@ -146,7 +146,7 @@ class _SyncSettingsDialogState extends ConsumerState<SyncSettingsDialog> {
                         final picked = await NativePickerLauncherDialog.showDirectoryPicker(
                           context,
                           title: 'Select Custom Sync Folder',
-                          subtitle: 'Choose your device\'s OneDrive sync folder.',
+                          subtitle: 'Choose a local folder mirrored with your cloud sync tool.',
                           icon: Icons.folder_open_outlined,
                           iconColor: GruvboxColors.yellow,
                           actionButtonLabel: 'Open System Folder Picker',
@@ -356,7 +356,7 @@ class _SyncSettingsDialogState extends ConsumerState<SyncSettingsDialog> {
                           border: Border.all(color: GruvboxColors.green, width: 0.8),
                         ),
                         child: Text(
-                          'OneSync Target',
+                          'Synced Target',
                           style: TextStyle(color: GruvboxColors.green, fontSize: 10, fontWeight: FontWeight.bold),
                         ),
                       ),
@@ -463,7 +463,7 @@ class _SyncSettingsDialogState extends ConsumerState<SyncSettingsDialog> {
           ),
           const SizedBox(height: 6),
           Text(
-            'Both Documents/Journal-Log and Autosync/Journal-Log exist on your device. Safe merge copies any newer files from Documents into Autosync so that OneSync can sync everything with OneDrive.',
+            'Both local Documents and external Autosync folders exist on your device. Safe merge copies newer files into your sync target folder without overwriting newer edits.',
             style: TextStyle(color: GruvboxColors.fg, fontSize: 12),
           ),
           if (_reconcileMessage != null) ...[
@@ -499,7 +499,7 @@ class _SyncSettingsDialogState extends ConsumerState<SyncSettingsDialog> {
                       final count = await ref.read(syncProvider.notifier).reconcileDocumentsAndAutosync();
                       setState(() {
                         _isReconciling = false;
-                        _reconcileMessage = 'Successfully merged $count file(s) into Autosync/Journal-Log!';
+                        _reconcileMessage = 'Successfully merged $count file(s) into the sync folder!';
                       });
                     } catch (e) {
                       setState(() {
@@ -562,16 +562,16 @@ class _SyncSettingsDialogState extends ConsumerState<SyncSettingsDialog> {
 
   String _getFolderLabel(String path) {
     if (path.contains('Autosync')) {
-      return 'Autosync / Journal-Log';
+      return 'Autosync Folder';
     } else if (path.contains('Documents')) {
-      return 'Documents / Journal-Log';
+      return 'Local Documents Folder';
     }
     return path.split(RegExp(r'[\\/]')).last;
   }
 
   String _getFolderSubtitle(String path) {
     if (path.contains('Autosync')) {
-      return 'Cloud sync folder managed by OneSync / Autosync app';
+      return 'External folder-sync directory';
     } else if (path.contains('Documents')) {
       return 'Device internal Documents folder';
     }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
+import 'package:quill_papyrus_ai/providers/diff_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
@@ -19,10 +20,12 @@ import 'package:quill_papyrus_ai/widgets/editor/find_replace_bar.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_asset_parser.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_document_editor.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_markdown_controller.dart';
+import 'package:quill_papyrus_ai/widgets/editor/markdown_formatting_helper.dart';
 import 'package:quill_papyrus_ai/widgets/editor/markdown_toolbar.dart';
 import 'package:quill_papyrus_ai/widgets/editor/mobile_keyboard_accessory_bar.dart';
 import 'package:quill_papyrus_ai/providers/find_replace_provider.dart';
 import 'package:quill_papyrus_ai/providers/pacing_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 
 export 'package:quill_papyrus_ai/widgets/editor/live_markdown_controller.dart';
 
@@ -267,14 +270,25 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
     ref.read(editorProvider.notifier).updateContent(newText);
   }
 
-  Future<void> _runAiAction(String action) async {
-    final selection = _controller.selection;
+  Future<void> _runAiAction(String action, {TextEditingController? sourceController}) async {
+    final targetCtrl = sourceController ?? _controller;
+    final selection = targetCtrl.selection;
     if (!selection.isValid || selection.isCollapsed) return;
 
-    final selectedText = _controller.text.substring(selection.start, selection.end);
+    final selectedText = targetCtrl.text.substring(selection.start, selection.end);
     final fullText = _controller.text;
-
     final activeTab = ref.read(editorProvider).activeTab;
+
+    // Locate the exact offset inside fullText (handles both single TextField & LiveDocumentEditor segments)
+    int docStart = selection.start;
+    int docEnd = selection.end;
+    if (sourceController != null && sourceController != _controller) {
+      final idx = fullText.indexOf(selectedText);
+      if (idx == -1) return;
+      docStart = idx;
+      docEnd = idx + selectedText.length;
+    }
+
     final aiService = ref.read(aiServiceProvider);
     final aiConfig = ref.read(aiProvider).config;
 
@@ -283,7 +297,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: GruvboxColors.bg1,
-            content: Text('Load a Gemma 4 model first in AI Assistant (Ctrl+J)', style: TextStyle(color: GruvboxColors.orange)),
+            content: Text('Load a local AI model first in Studio / AI Assistant (Ctrl+J)', style: TextStyle(color: GruvboxColors.orange)),
           ),
         );
       }
@@ -294,11 +308,18 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: GruvboxColors.bg1,
-          content: Text('Generating AI edit...', style: TextStyle(color: GruvboxColors.aqua)),
+          content: Text('Generating AI edit proposal...', style: TextStyle(color: GruvboxColors.aqua)),
           duration: const Duration(seconds: 1),
         ),
       );
     }
+
+    final titleMap = {
+      'grammar': 'Fix Grammar & Phrasing',
+      'summarize': 'Summarize Selection',
+      'expand': 'Expand Selection',
+      'action_items': 'Extract Action Items',
+    };
 
     try {
       final result = await aiService.generateQuickEdit(
@@ -312,12 +333,15 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
       final cleanResult = DiffService.extractCleanAiContent(result);
       final finalContent = cleanResult.isNotEmpty ? cleanResult : result;
 
-      final newText = fullText.replaceRange(selection.start, selection.end, finalContent);
-      _controller.value = TextEditingValue(
-        text: newText,
-        selection: TextSelection.collapsed(offset: selection.start + finalContent.length),
+      final proposal = DiffService.createProposal(
+        originalFullText: fullText,
+        proposedReplacement: finalContent,
+        selectionStart: docStart,
+        selectionEnd: docEnd,
+        actionTitle: '${titleMap[action] ?? "AI Edit"} (Selection)',
+        targetDocUri: activeTab?.uri,
       );
-      ref.read(editorProvider.notifier).updateContent(newText);
+      ref.read(diffProvider.notifier).showProposal(proposal);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -381,6 +405,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
       }
     });
 
+    ref.watch(themeProvider);
     final editorFont = ref.watch(layoutProvider.select((s) => s.editorFont));
     final isLivePreview = ref.watch(editorProvider.select((s) => s.viewMode == EditorViewMode.live));
     final activeDocUri = ref.watch(editorProvider.select((s) => s.activeTab?.uri));
@@ -448,7 +473,39 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
         const SingleActivator(LogicalKeyboardKey.tab, shift: true): _outdent,
         // Toggle Markdown Checklist: Ctrl+/
         const SingleActivator(LogicalKeyboardKey.slash, control: true): _toggleCheckboxOrQuote,
+        // Markdown Bold (Ctrl+B / Cmd+B), Italic (Ctrl+I / Cmd+I), Link (Ctrl+K / Cmd+K)
         const SingleActivator(LogicalKeyboardKey.keyB, control: true): () {
+          MarkdownFormattingHelper.wrapSelection(toolbarController, '**', '**');
+          if (toolbarController == _controller) {
+            ref.read(editorProvider.notifier).updateContent(_controller.text);
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.keyB, meta: true): () {
+          MarkdownFormattingHelper.wrapSelection(toolbarController, '**', '**');
+          if (toolbarController == _controller) {
+            ref.read(editorProvider.notifier).updateContent(_controller.text);
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.keyI, control: true): () {
+          MarkdownFormattingHelper.wrapSelection(toolbarController, '*', '*');
+          if (toolbarController == _controller) {
+            ref.read(editorProvider.notifier).updateContent(_controller.text);
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.keyI, meta: true): () {
+          MarkdownFormattingHelper.wrapSelection(toolbarController, '*', '*');
+          if (toolbarController == _controller) {
+            ref.read(editorProvider.notifier).updateContent(_controller.text);
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true): () {
+          MarkdownFormattingHelper.wrapSelection(toolbarController, '[', '](url)');
+          if (toolbarController == _controller) {
+            ref.read(editorProvider.notifier).updateContent(_controller.text);
+          }
+        },
+        // Toggle File Explorer Sidebar: Ctrl+Shift+E / Cmd+Shift+E
+        const SingleActivator(LogicalKeyboardKey.keyE, control: true, shift: true): () {
           ref.read(layoutProvider.notifier).toggleLeftPane();
         },
         const SingleActivator(LogicalKeyboardKey.keyJ, control: true): () {
@@ -491,6 +548,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
       child: Builder(
         builder: (context) {
           final isZenMode = ref.watch(layoutProvider.select((s) => s.isZenMode));
+          final paperGrain = ref.watch(layoutProvider.select((s) => s.paperGrain));
           final isDark = GruvboxColors.activeTheme.isDark;
           return ColoredBox(
             color: isZenMode ? Colors.transparent : GruvboxColors.bg,
@@ -503,8 +561,10 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                     _scrollToOffset(start);
                   },
                 ),
-                // Typesetter's Ribbon (hidden in Zen Mode for 100% clean canvas)
-                if (!isZenMode)
+                // Typesetter's Ribbon (hidden in Zen Mode, and hidden on phones when soft keyboard + accessory bar are active)
+                if (!isZenMode &&
+                    !(MediaQuery.of(context).size.width < 650 &&
+                        MediaQuery.of(context).viewInsets.bottom > 0))
                   MarkdownToolbar(
                     controller: toolbarController,
                     undoController: _undoController,
@@ -530,7 +590,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                 // Cotton-Rag Manuscript Surface & Seamless Margin Gutter
                 Expanded(
                   child: PaperGrainSurface(
-                    intensity: isZenMode ? 0.0 : 0.04,
+                    intensity: isZenMode ? 0.0 : paperGrain.value,
                     backgroundColor: isZenMode ? Colors.transparent : GruvboxColors.bg,
                     isDark: isDark,
                     child: LayoutBuilder(
@@ -623,6 +683,40 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                       contextMenuBuilder: (context, editableTextState) {
                                         final List<ContextMenuButtonItem> buttonItems =
                                             editableTextState.contextMenuButtonItems;
+                                        final segCtrl = _activeSegmentController;
+                                        final sel = segCtrl?.selection;
+                                        if (segCtrl != null && sel != null && sel.isValid && !sel.isCollapsed) {
+                                          buttonItems.addAll([
+                                            ContextMenuButtonItem(
+                                              label: '🪄 Fix Grammar',
+                                              onPressed: () {
+                                                ContextMenuController.removeAny();
+                                                _runAiAction('grammar', sourceController: segCtrl);
+                                              },
+                                            ),
+                                            ContextMenuButtonItem(
+                                              label: '📝 Summarize',
+                                              onPressed: () {
+                                                ContextMenuController.removeAny();
+                                                _runAiAction('summarize', sourceController: segCtrl);
+                                              },
+                                            ),
+                                            ContextMenuButtonItem(
+                                              label: '💡 Expand',
+                                              onPressed: () {
+                                                ContextMenuController.removeAny();
+                                                _runAiAction('expand', sourceController: segCtrl);
+                                              },
+                                            ),
+                                            ContextMenuButtonItem(
+                                              label: '📋 Action Items',
+                                              onPressed: () {
+                                                ContextMenuController.removeAny();
+                                                _runAiAction('action_items', sourceController: segCtrl);
+                                              },
+                                            ),
+                                          ]);
+                                        }
                                         return AdaptiveTextSelectionToolbar.buttonItems(
                                           anchors: editableTextState.contextMenuAnchors,
                                           buttonItems: buttonItems,
@@ -765,7 +859,7 @@ class _LineGutterPainter extends CustomPainter {
     double currentY = paddingTop - scrollOffset;
 
     final normalStyle = AppTypography.tabularMetric(
-      GruvboxColors.fgMuted.withValues(alpha: 0.42),
+      GruvboxColors.fgMuted.withValues(alpha: 0.62),
       fontSize: 11,
       fontWeight: FontWeight.w500,
     ).copyWith(height: editorTextStyle.height ?? 1.6);
@@ -816,6 +910,7 @@ class _LineGutterPainter extends CustomPainter {
         oldDelegate.currentLine != currentLine ||
         oldDelegate.scrollOffset != scrollOffset ||
         oldDelegate.editorWidth != editorWidth ||
-        oldDelegate.editorTextStyle != editorTextStyle;
+        oldDelegate.editorTextStyle != editorTextStyle ||
+        true;
   }
 }

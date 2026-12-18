@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/models/diff_model.dart';
 import 'package:quill_papyrus_ai/providers/diff_provider.dart';
+import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
@@ -13,13 +16,20 @@ class InlineDiffWidget extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(themeProvider);
     final diffState = ref.watch(diffProvider);
     final editorFont = ref.watch(layoutProvider.select((s) => s.editorFont));
+    final activeTabUri = ref.watch(editorProvider.select((s) => s.activeTab?.uri));
     final proposal = diffState.proposal;
 
     if (proposal == null) {
       return const SizedBox.shrink();
     }
+
+    final isForOtherTab = proposal.targetDocUri != null &&
+        activeTabUri != null &&
+        proposal.targetDocUri != activeTabUri;
+    final targetLabel = isForOtherTab ? p.basename(proposal.targetDocUri!) : null;
 
     final screenHeight = MediaQuery.of(context).size.height;
     final maxDiffHeight = (screenHeight * 0.24).clamp(96.0, 168.0);
@@ -73,12 +83,12 @@ class InlineDiffWidget extends ConsumerWidget {
                   ),
                 ),
                 Text(
-                  'SUGGESTED EDIT',
+                  targetLabel != null ? 'FOR $targetLabel' : 'SUGGESTED EDIT',
                   style: AppTypography.uiLabel(
-                    GruvboxColors.fgMuted,
-                    fontSize: 9.5,
+                    targetLabel != null ? GruvboxColors.orange : GruvboxColors.fgMuted,
+                    fontSize: 10.5,
                     fontWeight: FontWeight.w700,
-                  ).copyWith(letterSpacing: 0.9),
+                  ).copyWith(letterSpacing: 0.7),
                 ),
               ],
             ),

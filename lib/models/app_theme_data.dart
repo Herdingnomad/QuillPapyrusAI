@@ -321,7 +321,7 @@ class AppThemeData {
     bg3: Color(0xFF665c54),
     bg4: Color(0xFF7c6f64),
     fg: Color(0xFFebdbb2),
-    fgMuted: Color(0xFF928374),
+    fgMuted: Color(0xFFb5a898),
     accent: Color(0xFF8ec07c), // Aqua
     accentSecondary: Color(0xFFd3869b), // Purple
     red: Color(0xFFfb4934),
@@ -345,7 +345,7 @@ class AppThemeData {
     bg3: Color(0xFFd5c4a1),
     bg4: Color(0xFFbdae93),
     fg: Color(0xFF3c3836),
-    fgMuted: Color(0xFF7c6f64),
+    fgMuted: Color(0xFF5c534c),
     accent: Color(0xFF427b58), // Dark Aqua
     accentSecondary: Color(0xFF8f3f71), // Dark Purple
     red: Color(0xFFcc241d),
@@ -393,7 +393,7 @@ class AppThemeData {
     bg3: Color(0xFF4c566a),
     bg4: Color(0xFF616e88),
     fg: Color(0xFFeceff4),
-    fgMuted: Color(0xFF8892b0),
+    fgMuted: Color(0xFFa9b6cc),
     accent: Color(0xFF88c0d0), // Frost
     accentSecondary: Color(0xFFb48ead), // Aurora purple
     red: Color(0xFFbf616a),
@@ -417,7 +417,7 @@ class AppThemeData {
     bg3: Color(0xFF414868),
     bg4: Color(0xFF565f89),
     fg: Color(0xFFc0caf5),
-    fgMuted: Color(0xFF7aa2f7),
+    fgMuted: Color(0xFF9aa5ce),
     accent: Color(0xFF7dcfff), // Cyan
     accentSecondary: Color(0xFFbb9af7), // Purple
     red: Color(0xFFf7768e),
@@ -441,7 +441,7 @@ class AppThemeData {
     bg3: Color(0xFF6272a4),
     bg4: Color(0xFF7b8bb8),
     fg: Color(0xFFf8f8f2),
-    fgMuted: Color(0xFF8b99c7),
+    fgMuted: Color(0xFFa4b1db),
     accent: Color(0xFF8be9fd), // Cyan
     accentSecondary: Color(0xFFff79c6), // Pink
     red: Color(0xFFff5555),
@@ -465,7 +465,7 @@ class AppThemeData {
     bg3: Color(0xFF586e75),
     bg4: Color(0xFF657b83),
     fg: Color(0xFF93a1a1),
-    fgMuted: Color(0xFF586e75),
+    fgMuted: Color(0xFF9db0b2),
     accent: Color(0xFF2aa198), // Cyan
     accentSecondary: Color(0xFF6c71c4), // Violet
     red: Color(0xFFdc322f),

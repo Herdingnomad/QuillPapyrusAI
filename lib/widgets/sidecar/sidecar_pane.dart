@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/theme/app_motion.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
@@ -34,6 +35,7 @@ class _SidecarPaneState extends ConsumerState<SidecarPane> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(themeProvider);
     final editorState = ref.watch(editorProvider);
     final workspaceState = ref.watch(workspaceProvider);
     final activeTab = editorState.activeTab;
@@ -48,64 +50,74 @@ class _SidecarPaneState extends ConsumerState<SidecarPane> {
 
     return ColoredBox(
       color: GruvboxColors.bgHard,
-      child: Column(
-        children: [
-          // Recessed Segmented Studio Switcher
-          Container(
-            height: 40,
-            padding: const EdgeInsets.fromLTRB(6, 5, 6, 5),
-            decoration: BoxDecoration(
-              color: GruvboxColors.bgHard,
-              border: Border(
-                bottom: BorderSide(color: GruvboxColors.subtleDivider, width: 0.75),
+      child: LayoutBuilder(
+        builder: (context, paneConstraints) {
+          final showInactiveLabels = paneConstraints.maxWidth >= 285;
+          return Column(
+            children: [
+              // Recessed Segmented Studio Switcher
+              Container(
+                constraints: const BoxConstraints(minHeight: 40),
+                padding: const EdgeInsets.fromLTRB(6, 5, 6, 5),
+                decoration: BoxDecoration(
+                  color: GruvboxColors.bgHard,
+                  border: Border(
+                    bottom: BorderSide(color: GruvboxColors.subtleDivider, width: 0.75),
+                  ),
+                ),
+                child: Container(
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    color: GruvboxColors.bg.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: GruvboxColors.subtleDivider, width: 0.5),
+                  ),
+                  child: Row(
+                    children: [
+                      _buildTabButton(
+                        tab: SidecarTab.aiAssistant,
+                        customLeading: (selected) => InkQuillSparkMark(
+                          size: 13.5,
+                          color: selected ? GruvboxColors.accent : GruvboxColors.fgMuted,
+                        ),
+                        label: 'AI',
+                        showInactiveLabels: showInactiveLabels,
+                      ),
+                      _buildTabButton(
+                        tab: SidecarTab.documentMap,
+                        icon: Icons.segment_rounded,
+                        label: 'Outline',
+                        showInactiveLabels: showInactiveLabels,
+                      ),
+                      _buildTabButton(
+                        tab: SidecarTab.grammarCheck,
+                        icon: Icons.spellcheck_rounded,
+                        label: 'Grammar',
+                        showInactiveLabels: showInactiveLabels,
+                      ),
+                      _buildTabButton(
+                        tab: SidecarTab.sceneMetadata,
+                        icon: Icons.tune_rounded,
+                        label: 'Info',
+                        showInactiveLabels: showInactiveLabels,
+                      ),
+                      _buildTabButton(
+                        tab: SidecarTab.corkboard,
+                        icon: Icons.grid_view_rounded,
+                        label: 'Board',
+                        showInactiveLabels: showInactiveLabels,
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ),
-            child: Container(
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                color: GruvboxColors.bg.withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: GruvboxColors.subtleDivider, width: 0.5),
-              ),
-              child: Row(
-                children: [
-                  _buildTabButton(
-                    tab: SidecarTab.aiAssistant,
-                    customLeading: (selected) => InkQuillSparkMark(
-                      size: 13.5,
-                      color: selected ? GruvboxColors.accent : GruvboxColors.fgMuted,
-                    ),
-                    label: 'AI',
-                  ),
-                  _buildTabButton(
-                    tab: SidecarTab.documentMap,
-                    icon: Icons.segment_rounded,
-                    label: 'Outline',
-                  ),
-                  _buildTabButton(
-                    tab: SidecarTab.grammarCheck,
-                    icon: Icons.spellcheck_rounded,
-                    label: 'Grammar',
-                  ),
-                  _buildTabButton(
-                    tab: SidecarTab.sceneMetadata,
-                    icon: Icons.tune_rounded,
-                    label: 'Info',
-                  ),
-                  _buildTabButton(
-                    tab: SidecarTab.corkboard,
-                    icon: Icons.grid_view_rounded,
-                    label: 'Board',
-                  ),
-                ],
-              ),
-            ),
-          ),
 
-          Expanded(
-            child: _buildActiveTabContent(activeTab, targetFolder),
-          ),
-        ],
+              Expanded(
+                child: _buildActiveTabContent(activeTab, targetFolder),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -113,13 +125,23 @@ class _SidecarPaneState extends ConsumerState<SidecarPane> {
   Widget _buildActiveTabContent(dynamic activeTab, FileNode? targetFolder) {
     switch (_activeTab) {
       case SidecarTab.aiAssistant:
-        return const AiPanel();
+        return AiPanel();
       case SidecarTab.documentMap:
         return activeTab != null
             ? DocumentMapWidget(
                 content: activeTab.content,
                 onHeadingSelected: (line, offset) {
+                  final String content = activeTab.content;
+                  final safeOffset = offset.clamp(0, content.length);
+                  final lineEnd = content.indexOf('\n', safeOffset);
+                  final spanLen = ((lineEnd == -1 ? content.length : lineEnd) - safeOffset).clamp(1, 120);
                   ref.read(editorProvider.notifier).updateCursor(line, 1);
+                  ref.read(editorProvider.notifier).highlightRange(
+                        offset: safeOffset,
+                        length: spanLen,
+                        color: GruvboxColors.accent,
+                        isReplacement: true,
+                      );
                 },
               )
             : _buildQuietEmptyHint('Open a document to inspect its heading outline');
@@ -128,12 +150,20 @@ class _SidecarPaneState extends ConsumerState<SidecarPane> {
             ? GrammarCheckWidget(
                 content: activeTab.content,
                 onNavigateToLine: (line, offset) {
+                  final String content = activeTab.content;
+                  final safeOffset = offset.clamp(0, content.length);
                   ref.read(editorProvider.notifier).updateCursor(line, 1);
+                  ref.read(editorProvider.notifier).highlightRange(
+                        offset: safeOffset,
+                        length: 1,
+                        color: GruvboxColors.orange,
+                        isReplacement: true,
+                      );
                 },
               )
             : _buildQuietEmptyHint('Open a document to review grammar & spelling');
       case SidecarTab.sceneMetadata:
-        return const SceneMetadataInspector();
+        return SceneMetadataInspector();
       case SidecarTab.corkboard:
         return targetFolder != null
             ? CorkboardView(folderNode: targetFolder)
@@ -159,10 +189,13 @@ class _SidecarPaneState extends ConsumerState<SidecarPane> {
     IconData? icon,
     Widget Function(bool isSelected)? customLeading,
     required String label,
+    required bool showInactiveLabels,
   }) {
     final isSelected = _activeTab == tab;
+    final showLabel = isSelected || showInactiveLabels;
 
     return Expanded(
+      flex: isSelected && !showInactiveLabels ? 2 : 1,
       child: TactilePressable(
         tooltip: label,
         pressedScale: 0.95,
@@ -178,7 +211,7 @@ class _SidecarPaneState extends ConsumerState<SidecarPane> {
                 : null,
           ),
           alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 4),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
@@ -191,19 +224,21 @@ class _SidecarPaneState extends ConsumerState<SidecarPane> {
                   size: 13.5,
                   color: isSelected ? GruvboxColors.accent : GruvboxColors.fgMuted,
                 ),
-              const SizedBox(width: 4),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.uiLabel(
-                    isSelected ? GruvboxColors.fg : GruvboxColors.fgMuted,
-                    fontSize: 11,
-                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+              if (showLabel) ...[
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.uiLabel(
+                      isSelected ? GruvboxColors.fg : GruvboxColors.fgMuted,
+                      fontSize: 11,
+                      fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),

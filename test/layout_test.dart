@@ -48,7 +48,7 @@ void main() {
 
       notifier.toggleFocusMode();
       expect(notifier.state.isLeftPaneVisible, isTrue);
-      expect(notifier.state.isRightPaneVisible, isTrue);
+      expect(notifier.state.isRightPaneVisible, isFalse);
       expect(notifier.state.isFocusMode, isFalse);
     });
 

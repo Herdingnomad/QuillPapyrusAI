@@ -54,7 +54,13 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Editor'), findsOneWidget);
-      expect(find.text('AI Chat'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(BottomNavigationBar),
+          matching: find.text('Studio'),
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('SinglePaneNav supports swiping to Files pane, back to Editor pane, and over to AI Chat pane', (tester) async {
@@ -175,8 +181,8 @@ void main() {
       await tester.pumpAndSettle();
 
       // When collapsed in standard mode, rails exist
-      expect(find.byTooltip('Show Files Explorer (Ctrl+B) • Click or drag to open'), findsOneWidget);
-      expect(find.byTooltip('Show AI Assistant & Sidecar (Ctrl+J) • Click or drag to open'), findsOneWidget);
+      expect(find.byTooltip('Show Files Explorer (Ctrl+Shift+E) • Click or drag to open'), findsOneWidget);
+      expect(find.byTooltip('Show Studio & AI Assistant (Ctrl+J) • Click or drag to open'), findsOneWidget);
 
       // Now enter Zen Mode
       container.read(layoutProvider.notifier).toggleZenMode();

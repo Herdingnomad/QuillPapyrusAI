@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:quill_papyrus_ai/providers/diff_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/services/quick_note_service.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
 import 'package:quill_papyrus_ai/theme/app_motion.dart';
@@ -10,6 +12,7 @@ import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
 import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
+import 'package:quill_papyrus_ai/widgets/dialogs/compiler_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/quick_open_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/theme_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/editor_pane.dart';
@@ -85,6 +88,26 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
       }
     });
 
+    // Auto-switch to Editor (Page 1) when user opens/switches a document or jumps from Outline/Grammar
+    ref.listen<EditorState>(editorProvider, (previous, next) {
+      if (previous == null) return;
+      final tabChanged = next.activeTab?.uri != null &&
+          next.activeTab?.uri != previous.activeTab?.uri;
+      final highlightJumped = next.highlightVersion != previous.highlightVersion &&
+          next.activeHighlightRange != null;
+      if ((tabChanged || highlightJumped) && _currentIndex != 1) {
+        _goToPage(1);
+      }
+    });
+
+    // Auto-switch to Editor (Page 1) when an inline AI diff is proposed from Studio/AI tab
+    ref.listen<DiffState>(diffProvider, (previous, next) {
+      if (next.proposal != null && next.proposal != previous?.proposal && _currentIndex != 1) {
+        _goToPage(1);
+      }
+    });
+
+    ref.watch(themeProvider);
     final layoutState = ref.watch(layoutProvider);
     final editorState = ref.watch(editorProvider);
     final isZen = layoutState.isZenMode;
@@ -120,13 +143,35 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
                         const SizedBox(width: 6),
                         if (activeTab != null)
                           Expanded(
-                            child: Text(
-                              activeTab.fileName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTypography.sectionTitle(
-                                GruvboxColors.fg,
-                                fontSize: 15,
+                            child: TactilePressable(
+                              tooltip: 'Quick Open (Ctrl+P)',
+                              onTap: () => QuickOpenDialog.show(context),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      activeTab.fileName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTypography.sectionTitle(
+                                        GruvboxColors.fg,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                  ),
+                                  if (activeTab.isDirty) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      width: 6,
+                                      height: 6,
+                                      decoration: BoxDecoration(
+                                        color: GruvboxColors.accent,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ),
                           )
@@ -146,7 +191,7 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
                           tooltip: 'Quick Open (Ctrl+P)',
                           onTap: () => QuickOpenDialog.show(context),
                           child: Padding(
-                            padding: const EdgeInsets.all(6.0),
+                            padding: const EdgeInsets.all(10.0),
                             child: Icon(Icons.search, size: 19, color: GruvboxColors.fgMuted),
                           ),
                         ),
@@ -154,25 +199,67 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
                           tooltip: 'Quick Note',
                           onTap: () => ref.read(quickNoteServiceProvider).createQuickNote(),
                           child: Padding(
-                            padding: const EdgeInsets.all(6.0),
+                            padding: const EdgeInsets.all(10.0),
                             child: Icon(Icons.add, size: 20, color: GruvboxColors.fgMuted),
                           ),
                         ),
-                        TactilePressable(
-                          tooltip: 'Record Voice Memo',
-                          onTap: () => VoiceRecorderSheet.show(context),
-                          child: Padding(
-                            padding: const EdgeInsets.all(6.0),
-                            child: Icon(Icons.mic_none_rounded, size: 19, color: GruvboxColors.fgMuted),
-                          ),
-                        ),
-                        TactilePressable(
-                          tooltip: 'Themes',
-                          onTap: () => showThemeManagerDialog(context, ref),
-                          child: Padding(
-                            padding: const EdgeInsets.all(6.0),
-                            child: Icon(Icons.palette_outlined, size: 19, color: GruvboxColors.fgMuted),
-                          ),
+                        PopupMenuButton<String>(
+                          tooltip: 'More Actions',
+                          icon: Icon(Icons.more_vert_rounded, size: 19, color: GruvboxColors.fgMuted),
+                          color: GruvboxColors.bg1,
+                          onSelected: (val) {
+                            if (val == 'voice') {
+                              VoiceRecorderSheet.show(context);
+                            } else if (val == 'export') {
+                              CompilerDialog.show(context);
+                            } else if (val == 'themes') {
+                              showThemeManagerDialog(context, ref);
+                            } else if (val == 'zen') {
+                              ref.read(layoutProvider.notifier).toggleZenMode();
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            PopupMenuItem(
+                              value: 'voice',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.mic_none_rounded, size: 16, color: GruvboxColors.fg2),
+                                  const SizedBox(width: 10),
+                                  Text('Record Voice Memo', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'export',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.menu_book_outlined, size: 16, color: GruvboxColors.fg2),
+                                  const SizedBox(width: 10),
+                                  Text('Export Document', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'themes',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.palette_outlined, size: 16, color: GruvboxColors.accent),
+                                  const SizedBox(width: 10),
+                                  Text('Color Themes', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'zen',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.crop_free_rounded, size: 16, color: GruvboxColors.fg2),
+                                  const SizedBox(width: 10),
+                                  Text('Zen Mode', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -184,7 +271,10 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
         top: isZen,
         child: PageView(
           controller: _pageController,
-          physics: const PageScrollPhysics(parent: ClampingScrollPhysics()),
+          // Disable horizontal swipe when typing/editing an open document (prevents hijacking text selection & toolbars) and in Zen Mode
+          physics: (isZen || isKeyboardOpen || (activeTab != null && _currentIndex == 1))
+              ? const NeverScrollableScrollPhysics()
+              : const PageScrollPhysics(parent: ClampingScrollPhysics()),
           onPageChanged: (index) {
             if (_isAnimatingToPage) return;
             if (_currentIndex != index) {
@@ -195,7 +285,7 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
               });
             }
           },
-          children: const [
+          children: [
             _KeepAlivePane(child: FileTreePanel()),
             _KeepAlivePane(child: EditorPane()),
             _KeepAlivePane(child: SidecarPane()),
@@ -258,7 +348,7 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
                         BottomNavigationBarItem(
                           icon: InkQuillSparkMark(size: 19, color: GruvboxColors.fgMuted),
                           activeIcon: InkQuillSparkMark(size: 19, color: GruvboxColors.accent),
-                          label: 'AI Chat',
+                          label: 'Studio',
                         ),
                       ],
                     ),

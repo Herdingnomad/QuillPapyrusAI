@@ -81,6 +81,7 @@ class _FindReplaceBarState extends ConsumerState<FindReplaceBar> {
 
   @override
   Widget build(BuildContext context) {
+    Theme.of(context);
     final findState = ref.watch(findReplaceProvider);
     if (!findState.isVisible) return const SizedBox.shrink();
 

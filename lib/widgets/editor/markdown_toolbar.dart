@@ -79,6 +79,7 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(themeProvider);
     if (_isExpanded) {
       // Multi-row expanded Typesetter's Ribbon
       return Container(
@@ -206,6 +207,28 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
       _Divider(),
       // AI Action Trigger Menu
       _buildAiMenuButton(context),
+      _Divider(),
+      // Quick 1-click formatting buttons
+      _ToolbarButton(
+        icon: Icons.format_bold_rounded,
+        tooltip: 'Bold (Ctrl+B)',
+        onPressed: () => _wrapSelection('**', '**'),
+      ),
+      _ToolbarButton(
+        icon: Icons.format_italic_rounded,
+        tooltip: 'Italic (Ctrl+I)',
+        onPressed: () => _wrapSelection('*', '*'),
+      ),
+      _ToolbarButton(
+        icon: Icons.title_rounded,
+        tooltip: 'Cycle Heading (# / ## / ###)',
+        onPressed: _cycleHeading,
+      ),
+      _ToolbarButton(
+        icon: Icons.link_rounded,
+        tooltip: 'Insert Link (Ctrl+K)',
+        onPressed: () => _wrapSelection('[', '](url)'),
+      ),
       _Divider(),
       // Grouped Dropdown Menus
       _buildFormatDropdown(context),
@@ -977,6 +1000,35 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
       return;
     }
 
+    if (!isSelection && !_insertDirectly && context.mounted) {
+      final confirmFull = await showDialog<bool>(
+        context: context,
+        builder: (dlgCtx) => AlertDialog(
+          backgroundColor: GruvboxColors.bg1,
+          title: Text('Apply AI to Entire Document?', style: TextStyle(color: GruvboxColors.fg, fontSize: 16)),
+          content: Text(
+            'No text is selected. Running this action will propose edits for the entire document (${text.length} characters).',
+            style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 13),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dlgCtx, false),
+              child: Text('Cancel', style: TextStyle(color: GruvboxColors.fgMuted)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: GruvboxColors.accent,
+                foregroundColor: GruvboxColors.bgHard,
+              ),
+              onPressed: () => Navigator.pop(dlgCtx, true),
+              child: const Text('Run on Full Document'),
+            ),
+          ],
+        ),
+      );
+      if (confirmFull != true) return;
+    }
+
     setState(() {
       _isAiLoading = true;
     });
@@ -1053,6 +1105,7 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
           selectionStart: start,
           selectionEnd: end,
           actionTitle: '$actionTitle (${isSelection ? "Selection" : "Full Document"})',
+          targetDocUri: activeTab?.uri,
         );
 
         ref.read(diffProvider.notifier).showProposal(proposal);

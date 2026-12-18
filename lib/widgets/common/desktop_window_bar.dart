@@ -1,7 +1,10 @@
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/quick_note_service.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
@@ -20,6 +23,7 @@ class DesktopWindowBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(themeProvider);
     final layoutState = ref.watch(layoutProvider);
     final editorState = ref.watch(editorProvider);
     final workspaceState = ref.watch(workspaceProvider);
@@ -70,21 +74,21 @@ class DesktopWindowBar extends ConsumerWidget {
                   ),
                   label: showPillLabels ? 'Files' : null,
                   isActive: layoutState.isLeftPaneVisible,
-                  tooltip: 'Toggle File Tree (Ctrl+B)',
+                  tooltip: 'Toggle File Tree (Ctrl+Shift+E)',
                   onTap: () => ref.read(layoutProvider.notifier).toggleLeftPane(),
                 ),
 
                 const SizedBox(width: 4),
 
-                // Right Pane / Sidecar Toggle Pill
+                // Right Pane / Studio Toggle Pill
                 _HeaderPillButton(
                   leading: InkQuillSparkMark(
                     size: 14,
                     color: layoutState.isRightPaneVisible ? GruvboxColors.accent : GruvboxColors.fgMuted,
                   ),
-                  label: showPillLabels ? 'Tools' : null,
+                  label: showPillLabels ? 'Studio' : null,
                   isActive: layoutState.isRightPaneVisible,
-                  tooltip: 'Toggle AI Assistant & Tools (Ctrl+J)',
+                  tooltip: 'Toggle Studio & AI Assistant (Ctrl+J)',
                   onTap: () => ref.read(layoutProvider.notifier).toggleRightPane(),
                 ),
 
@@ -234,10 +238,10 @@ class DesktopWindowBar extends ConsumerWidget {
                   onTap: () => showThemeManagerDialog(context, ref),
                 ),
 
-                // Enter Focus Mode
+                // Enter Zen Mode
                 _HeaderIconButton(
                   icon: Icons.crop_free_rounded,
-                  tooltip: 'Focus Mode (Distraction Free)',
+                  tooltip: 'Zen Mode (F11)',
                   onTap: () => ref.read(layoutProvider.notifier).toggleZenMode(),
                 ),
               ],
@@ -334,8 +338,8 @@ class _HeaderIconButtonState extends State<_HeaderIconButton> {
         child: AnimatedContainer(
           duration: AppMotion.pressFeedback,
           curve: AppMotion.snappyEaseOut,
-          width: 28,
-          height: 28,
+          width: (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) ? 38 : 30,
+          height: (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) ? 38 : 30,
           margin: const EdgeInsets.only(left: 2),
           decoration: BoxDecoration(
             color: _hovered ? GruvboxColors.bg1 : Colors.transparent,

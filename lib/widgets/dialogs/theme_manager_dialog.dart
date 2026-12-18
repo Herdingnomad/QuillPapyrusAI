@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/models/app_theme_data.dart';
+import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
@@ -83,12 +84,64 @@ class ThemeManagerDialog extends ConsumerWidget {
                   const SizedBox(width: 8),
                 ],
                 IconButton(
+                  tooltip: 'Close dialog',
                   icon: Icon(Icons.close, color: activeTheme.fgMuted),
                   onPressed: () => Navigator.pop(context),
                 ),
               ],
             ),
             const SizedBox(height: 10),
+
+            // Paper Grain Intensity Toggle
+            Builder(
+              builder: (context) {
+                final currentGrain = ref.watch(layoutProvider.select((s) => s.paperGrain));
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: activeTheme.bg1,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: activeTheme.bg3),
+                  ),
+                  child: Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      Icon(Icons.texture_rounded, size: 15, color: activeTheme.accent),
+                      Text(
+                        'Paper Grain:',
+                        style: TextStyle(
+                          color: activeTheme.fg,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      ...PaperGrainIntensity.values.map((grain) {
+                        final isSelected = grain == currentGrain;
+                        return ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            grain.label,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: isSelected ? activeTheme.bgHard : activeTheme.fg,
+                              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                            ),
+                          ),
+                          selected: isSelected,
+                          selectedColor: activeTheme.accent,
+                          backgroundColor: activeTheme.bg,
+                          side: BorderSide(color: isSelected ? activeTheme.accent : activeTheme.bg3),
+                          onSelected: (_) => ref.read(layoutProvider.notifier).setPaperGrain(grain),
+                        );
+                      }),
+                    ],
+                  ),
+                );
+              },
+            ),
 
             // Action Bar: Create Theme (on compact), Import / Export JSON
             Wrap(
@@ -179,9 +232,12 @@ class ThemeManagerDialog extends ConsumerWidget {
               children: [
                 Icon(Icons.sync_alt, size: 12, color: activeTheme.accent),
                 const SizedBox(width: 5),
-                Text(
-                  'Cloud Synced via OneDrive / Autosync (.quill/theme_settings.json)',
-                  style: TextStyle(color: activeTheme.fgMuted, fontSize: 11),
+                Expanded(
+                  child: Text(
+                    'Saved with workspace folder (.quill/theme_settings.json)',
+                    style: TextStyle(color: activeTheme.fgMuted, fontSize: 11),
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ],
             ),
@@ -359,12 +415,13 @@ class ThemeManagerDialog extends ConsumerWidget {
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
-                      onPressed: () async {
-                        final cloned =
-                            await ref.read(themeProvider.notifier).duplicateTheme(theme.id);
-                        if (context.mounted) {
-                          showThemeEditorDialog(context, ref, initialTheme: cloned);
-                        }
+                      onPressed: () {
+                        final cloned = theme.copyWith(
+                          id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
+                          name: '${theme.name} Copy',
+                          isCustom: true,
+                        );
+                        showThemeEditorDialog(context, ref, initialTheme: cloned);
                       },
                     ),
                     if (theme.isCustom) ...[

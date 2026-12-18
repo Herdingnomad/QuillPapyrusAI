@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/providers/tag_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/asset_resolver_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
@@ -23,15 +24,17 @@ class MarkdownPreview extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(themeProvider);
     final activeTab = ref.watch(editorProvider).activeTab;
     final workspaceState = ref.watch(workspaceProvider);
     final editorFont = ref.watch(layoutProvider.select((s) => s.editorFont));
     final isZenMode = ref.watch(layoutProvider.select((s) => s.isZenMode));
+    final paperGrain = ref.watch(layoutProvider.select((s) => s.paperGrain));
     final isDark = GruvboxColors.activeTheme.isDark;
 
     if (activeTab == null) {
       return PaperGrainSurface(
-        intensity: isZenMode ? 0.0 : 0.04,
+        intensity: isZenMode ? 0.0 : paperGrain.value,
         backgroundColor: isZenMode ? Colors.transparent : GruvboxColors.bg,
         isDark: isDark,
         child: Center(
@@ -76,7 +79,7 @@ class MarkdownPreview extends ConsumerWidget {
     }
 
     final Widget previewBody = PaperGrainSurface(
-      intensity: isZenMode ? 0.0 : 0.04,
+      intensity: isZenMode ? 0.0 : paperGrain.value,
       backgroundColor: isZenMode ? Colors.transparent : GruvboxColors.bg,
       isDark: isDark,
       child: Column(

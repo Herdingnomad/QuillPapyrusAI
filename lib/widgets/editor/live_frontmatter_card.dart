@@ -173,6 +173,14 @@ class _LiveFrontMatterCardState extends ConsumerState<LiveFrontMatterCard> {
   }
 
   void _enterMode(_FrontMatterEditMode nextMode) {
+    if (_mode == _FrontMatterEditMode.structured && nextMode == _FrontMatterEditMode.preview) {
+      if (_newTagCtrl.text.trim().isNotEmpty) {
+        _addTagFromInput();
+      }
+      if (_newTopicCtrl.text.trim().isNotEmpty) {
+        _addTopicFromInput();
+      }
+    }
     setState(() {
       if (nextMode == _FrontMatterEditMode.structured || nextMode == _FrontMatterEditMode.rawYaml) {
         _syncControllersFromWidget();

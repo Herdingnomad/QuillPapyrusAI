@@ -1,9 +1,12 @@
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:quill_papyrus_ai/theme/app_motion.dart';
+import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 
-/// Tactile pressable widget implementing Emil Kowalski's tactile scale feedback
-/// (scale to 0.97 on active/press, 140ms snappy ease-out) and Apple's instant response.
+/// Tactile, keyboard-accessible pressable widget with subtle scale feedback,
+/// pointer hover cursor, focus ring, and button semantics.
 class TactilePressable extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
@@ -11,6 +14,8 @@ class TactilePressable extends StatefulWidget {
   final VoidCallback? onSecondaryTap;
   final double pressedScale;
   final String? tooltip;
+  final String? semanticLabel;
+  final bool? selected;
   final HitTestBehavior behavior;
 
   const TactilePressable({
@@ -21,6 +26,8 @@ class TactilePressable extends StatefulWidget {
     this.onSecondaryTap,
     this.pressedScale = 0.965,
     this.tooltip,
+    this.semanticLabel,
+    this.selected,
     this.behavior = HitTestBehavior.opaque,
   });
 
@@ -30,13 +37,17 @@ class TactilePressable extends StatefulWidget {
 
 class _TactilePressableState extends State<TactilePressable> {
   bool _isPressed = false;
+  bool _isFocused = false;
+
+  bool get _isInteractive =>
+      widget.onTap != null || widget.onLongPress != null || widget.onSecondaryTap != null;
 
   void _handleTapDown(TapDownDetails _) {
-    if (widget.onTap == null && widget.onLongPress == null && widget.onSecondaryTap == null) {
-      return;
-    }
+    if (!_isInteractive) return;
     setState(() => _isPressed = true);
-    HapticFeedback.selectionClick();
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      HapticFeedback.selectionClick();
+    }
   }
 
   void _handleTapUp(TapUpDetails _) {
@@ -49,21 +60,62 @@ class _TactilePressableState extends State<TactilePressable> {
 
   @override
   Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+
     Widget core = AnimatedScale(
-      scale: _isPressed ? widget.pressedScale : 1.0,
-      duration: AppMotion.pressFeedback,
+      scale: (_isPressed && !reduceMotion) ? widget.pressedScale : 1.0,
+      duration: reduceMotion ? Duration.zero : AppMotion.pressFeedback,
       curve: AppMotion.snappyEaseOut,
-      child: GestureDetector(
-        behavior: widget.behavior,
-        onTapDown: _handleTapDown,
-        onTapUp: _handleTapUp,
-        onTapCancel: _handleTapCancel,
-        onTap: widget.onTap,
-        onLongPress: widget.onLongPress,
-        onSecondaryTap: widget.onSecondaryTap,
-        child: widget.child,
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          border: _isFocused
+              ? Border.all(color: GruvboxColors.accent, width: 1.5)
+              : null,
+        ),
+        child: GestureDetector(
+          behavior: widget.behavior,
+          onTapDown: _handleTapDown,
+          onTapUp: _handleTapUp,
+          onTapCancel: _handleTapCancel,
+          onTap: widget.onTap,
+          onLongPress: widget.onLongPress,
+          onSecondaryTap: widget.onSecondaryTap,
+          child: widget.child,
+        ),
       ),
     );
+
+    if (_isInteractive) {
+      core = FocusableActionDetector(
+        mouseCursor: SystemMouseCursors.click,
+        onShowFocusHighlight: (focused) {
+          if (_isFocused != focused) {
+            setState(() => _isFocused = focused);
+          }
+        },
+        shortcuts: const <ShortcutActivator, Intent>{
+          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+        },
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              widget.onTap?.call();
+              return null;
+            },
+          ),
+        },
+        child: Semantics(
+          button: true,
+          enabled: true,
+          selected: widget.selected,
+          label: widget.semanticLabel ?? widget.tooltip,
+          child: core,
+        ),
+      );
+    }
 
     if (widget.tooltip != null && widget.tooltip!.isNotEmpty) {
       return Tooltip(

@@ -22,6 +22,7 @@ class InlineDiffProposal with Equatable {
   final int selectionStart;
   final int selectionEnd;
   final String actionTitle;
+  final String? targetDocUri;
 
   const InlineDiffProposal({
     required this.originalText,
@@ -30,6 +31,7 @@ class InlineDiffProposal with Equatable {
     required this.selectionStart,
     required this.selectionEnd,
     required this.actionTitle,
+    this.targetDocUri,
   });
 
   @override
@@ -40,5 +42,6 @@ class InlineDiffProposal with Equatable {
         selectionStart,
         selectionEnd,
         actionTitle,
+        targetDocUri,
       ];
 }

@@ -73,9 +73,47 @@ final x = 42;
         ),
       );
 
-      expect(built.toPlainText(), equals(sample));
+      // WidgetSpans (checkboxes, bullets, quote bars, dividers) each occupy 1 UTF-16
+      // placeholder code unit (\uFFFC), keeping exact 1-to-1 cursor/selection length.
       expect(built.toPlainText().length, equals(sample.length));
+      expect(built.children!.whereType<WidgetSpan>().length, greaterThanOrEqualTo(5));
       controller.dispose();
+    });
+
+    testWidgets('renders interactive checkboxes, bullets, quotes, and dividers in a live TextField', (tester) async {
+      const doc = '- [ ] Milk goats\n- [x] Check fences\n- Bullet item\n  - Nested bullet\n> A quote\n---';
+      final controller = MarkdownTextEditingController(
+        text: doc,
+        isLivePreview: true,
+      );
+      addTearDown(controller.dispose);
+
+      // Put cursor at the end of 'Milk goats' (outside the '- [ ] ' prefix)
+      controller.selection = const TextSelection.collapsed(offset: 16);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(16),
+              child: TextField(
+                controller: controller,
+                maxLines: null,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Should render a checkmark icon for the checked task
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+
+      // Tap the checked checkbox to toggle '- [x] Check fences' -> '- [ ] Check fences'
+      await tester.tap(find.byIcon(Icons.check_rounded));
+      await tester.pump();
+      expect(controller.text.contains('- [ ] Check fences'), isTrue);
+      expect(find.byIcon(Icons.check_rounded), findsNothing);
     });
 
     testWidgets('hides heading and inline syntax when cursor is away and reveals when cursor enters', (tester) async {

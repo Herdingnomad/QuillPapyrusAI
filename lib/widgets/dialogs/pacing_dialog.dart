@@ -88,8 +88,8 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
   }
 
   Future<void> _saveTargets() async {
-    final targetWords = int.tryParse(_targetWordsController.text.trim()) ?? 3000;
-    final dailyWords = int.tryParse(_dailyWordsController.text.trim()) ?? 500;
+    final targetWords = int.tryParse(_targetWordsController.text.replaceAll(',', '').trim()) ?? 3000;
+    final dailyWords = int.tryParse(_dailyWordsController.text.replaceAll(',', '').trim()) ?? 500;
 
     if (_selectedScope == 'manuscript') {
       await ref.read(pacingProvider.notifier).updateTarget(
@@ -156,37 +156,58 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
       scopeTitle = matching != null ? matching.name : widget.initialFolderName ?? p.basename(_selectedScope);
     }
 
-    return Dialog(
-      backgroundColor: GruvboxColors.bg,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(8),
-        side: BorderSide(color: GruvboxColors.bg3),
+    final isCompact = MediaQuery.sizeOf(context).width < 620;
+    final metricCards = [
+      _buildMetricCard(
+        title: isFolder ? 'Folder Words' : 'Total Words',
+        value: '$currentWords words',
+        subvalue: '${(progressFraction * 100).toStringAsFixed(1)}% of goal',
+        color: progressFraction >= 1.0 ? GruvboxColors.green : GruvboxColors.aqua,
+        progress: progressFraction,
       ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640, maxHeight: 600),
-        child: Padding(
-          padding: const EdgeInsets.all(18.0),
+      _buildMetricCard(
+        title: "Today's Net Gain",
+        value: '${pacing.todayNetWords} words',
+        subvalue: '${(pacing.dailyProgress * 100).toStringAsFixed(1)}% of daily quota',
+        color: pacing.dailyProgress >= 1.0 ? GruvboxColors.green : GruvboxColors.yellow,
+        progress: pacing.dailyProgress,
+      ),
+      _buildMetricCard(
+        title: 'Estimated Reading',
+        value: '${readingHours.toStringAsFixed(1)} hrs',
+        subvalue: 'At 250 wpm',
+        color: GruvboxColors.purple,
+        progress: 1.0,
+      ),
+    ];
+
+    final dialogBody = SafeArea(
+      child: Padding(
+        padding: EdgeInsets.all(isCompact ? 14.0 : 18.0),
+        child: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
             children: [
               // Header
               Row(
                 children: [
-                  Icon(Icons.track_changes_rounded, color: GruvboxColors.yellow, size: 22),
+                  Icon(Icons.track_changes_rounded, color: GruvboxColors.accent, size: 22),
                   const SizedBox(width: 8),
-                  Text(
-                    'Word Goals & Folder Targets',
-                    style: TextStyle(
-                      color: GruvboxColors.fg0,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
+                  Expanded(
+                    child: Text(
+                      'Word Goals & Folder Targets',
+                      style: TextStyle(
+                        color: GruvboxColors.fg0,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  const Spacer(),
                   IconButton(
-                    icon: Icon(Icons.close, color: GruvboxColors.gray, size: 20),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    tooltip: 'Close dialog',
+                    icon: Icon(Icons.close, color: GruvboxColors.fgMuted, size: 20),
                     onPressed: () => Navigator.of(context).pop(),
                   ),
                 ],
@@ -210,10 +231,10 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      'Goal Scope:',
-                      style: TextStyle(color: GruvboxColors.gray, fontSize: 12, fontWeight: FontWeight.w600),
+                      'Scope:',
+                      style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12, fontWeight: FontWeight.w600),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: DropdownButtonHideUnderline(
                         child: DropdownButton<String>(
@@ -227,7 +248,7 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
                           items: [
                             DropdownMenuItem<String>(
                               value: 'manuscript',
-                              child: Text('📚 Overall Workspace (${pacing.totalManuscriptWords} words)'),
+                              child: Text('Overall Workspace (${pacing.totalManuscriptWords} words)', overflow: TextOverflow.ellipsis),
                             ),
                             ...allFolders.map((folder) {
                               final words = pacing.wordsForFolder(folder.uri);
@@ -235,7 +256,7 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
                               final goalTxt = hasGoal ? ' • Target: ${pacing.folderTargets[folder.uri]!.targetManuscriptWords}w' : '';
                               return DropdownMenuItem<String>(
                                 value: folder.uri,
-                                child: Text('📁 ${folder.name} ($words words$goalTxt)'),
+                                child: Text('${folder.name} ($words words$goalTxt)', overflow: TextOverflow.ellipsis),
                               );
                             }),
                           ],
@@ -247,58 +268,49 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
               ),
               const SizedBox(height: 14),
 
-              // Overview Cards for the Selected Scope
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildMetricCard(
-                      title: isFolder ? 'Folder Words' : 'Total Words',
-                      value: '$currentWords words',
-                      subvalue: '${(progressFraction * 100).toStringAsFixed(1)}% of goal',
-                      color: progressFraction >= 1.0 ? GruvboxColors.green : GruvboxColors.aqua,
-                      progress: progressFraction,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _buildMetricCard(
-                      title: "Today's Net Gain",
-                      value: '${pacing.todayNetWords} words',
-                      subvalue: '${(pacing.dailyProgress * 100).toStringAsFixed(1)}% of daily quota',
-                      color: pacing.dailyProgress >= 1.0 ? GruvboxColors.green : GruvboxColors.yellow,
-                      progress: pacing.dailyProgress,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _buildMetricCard(
-                      title: 'Estimated Reading',
-                      value: '${readingHours.toStringAsFixed(1)} hrs',
-                      subvalue: 'At 250 wpm',
-                      color: GruvboxColors.purple,
-                      progress: 1.0,
-                    ),
-                  ),
-                ],
-              ),
+              // Overview Cards (Stacked on phone, Row on wide screens)
+              if (isCompact)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (int i = 0; i < metricCards.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 8),
+                      metricCards[i],
+                    ],
+                  ],
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(child: metricCards[0]),
+                    const SizedBox(width: 10),
+                    Expanded(child: metricCards[1]),
+                    const SizedBox(width: 10),
+                    Expanded(child: metricCards[2]),
+                  ],
+                ),
               const SizedBox(height: 14),
 
               // Target Inputs for Selected Scope
-              Row(
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.end,
                 children: [
-                  Expanded(
+                  SizedBox(
+                    width: isCompact ? double.infinity : 200,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          isFolder ? 'Folder Target Words ($scopeTitle)' : 'Workspace Target Words',
-                          style: TextStyle(color: GruvboxColors.gray, fontSize: 11.5),
+                          isFolder ? 'Folder Target ($scopeTitle)' : 'Workspace Target Words',
+                          style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11.5),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 4),
                         Container(
-                          height: 36,
+                          height: 38,
                           decoration: BoxDecoration(
                             color: GruvboxColors.bg1,
                             borderRadius: BorderRadius.circular(4),
@@ -310,22 +322,22 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
                             controller: _targetWordsController,
                             keyboardType: TextInputType.number,
                             style: TextStyle(color: GruvboxColors.fg, fontSize: 13),
-                            cursorColor: GruvboxColors.yellow,
+                            cursorColor: GruvboxColors.accent,
                             decoration: const InputDecoration(isDense: true, border: InputBorder.none),
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
+                  SizedBox(
+                    width: isCompact ? double.infinity : 185,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Daily Session Target Words', style: TextStyle(color: GruvboxColors.gray, fontSize: 11.5)),
+                        Text('Daily Session Target', style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11.5)),
                         const SizedBox(height: 4),
                         Container(
-                          height: 36,
+                          height: 38,
                           decoration: BoxDecoration(
                             color: GruvboxColors.bg1,
                             borderRadius: BorderRadius.circular(4),
@@ -337,41 +349,38 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
                             controller: _dailyWordsController,
                             keyboardType: TextInputType.number,
                             style: TextStyle(color: GruvboxColors.fg, fontSize: 13),
-                            cursorColor: GruvboxColors.yellow,
+                            cursorColor: GruvboxColors.accent,
                             decoration: const InputDecoration(isDense: true, border: InputBorder.none),
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 18.0),
-                    child: Row(
-                      children: [
-                        ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: GruvboxColors.yellow,
-                            foregroundColor: GruvboxColors.bg,
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          ),
-                          onPressed: _saveTargets,
-                          child: Text(isFolder ? 'Set Folder Goal' : 'Save Goals'),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: GruvboxColors.accent,
+                          foregroundColor: GruvboxColors.bgHard,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                         ),
-                        if (isFolder && pacing.folderTargets.containsKey(_selectedScope)) ...[
-                          const SizedBox(width: 6),
-                          OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: GruvboxColors.red,
-                              side: BorderSide(color: GruvboxColors.red.withValues(alpha: 0.5)),
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                            ),
-                            onPressed: _removeFolderGoal,
-                            child: const Text('Clear'),
+                        onPressed: _saveTargets,
+                        child: Text(isFolder ? 'Set Folder Goal' : 'Save Goals'),
+                      ),
+                      if (isFolder && pacing.folderTargets.containsKey(_selectedScope)) ...[
+                        const SizedBox(width: 6),
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: GruvboxColors.red,
+                            side: BorderSide(color: GruvboxColors.red.withValues(alpha: 0.5)),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                           ),
-                        ],
+                          onPressed: _removeFolderGoal,
+                          child: const Text('Clear'),
+                        ),
                       ],
-                    ),
+                    ],
                   ),
                 ],
               ),
@@ -446,7 +455,8 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
                 style: TextStyle(color: GruvboxColors.gray, fontSize: 12, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 6),
-              Expanded(
+              SizedBox(
+                height: 170,
                 child: Container(
                   decoration: BoxDecoration(
                     color: GruvboxColors.bg1,
@@ -511,6 +521,25 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
         ),
       ),
     );
+
+    if (isCompact) {
+      return Dialog.fullscreen(
+        backgroundColor: GruvboxColors.bg,
+        child: dialogBody,
+      );
+    }
+
+    return Dialog(
+      backgroundColor: GruvboxColors.bg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: GruvboxColors.bg3),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 640, maxHeight: 620),
+        child: dialogBody,
+      ),
+    );
   }
 
   Widget _buildMetricCard({
@@ -530,7 +559,7 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: TextStyle(color: GruvboxColors.gray, fontSize: 11)),
+          Text(title, style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11)),
           const SizedBox(height: 4),
           Text(
             value,
@@ -540,8 +569,18 @@ class _PacingDialogState extends ConsumerState<PacingDialog> {
               fontWeight: FontWeight.bold,
             ),
           ),
-          const SizedBox(height: 2),
-          Text(subvalue, style: TextStyle(color: GruvboxColors.gray, fontSize: 10)),
+          const SizedBox(height: 4),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: LinearProgressIndicator(
+              value: progress.clamp(0.0, 1.0),
+              minHeight: 4,
+              backgroundColor: GruvboxColors.bg2,
+              valueColor: AlwaysStoppedAnimation<Color>(color),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(subvalue, style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 10.5)),
         ],
       ),
     );
