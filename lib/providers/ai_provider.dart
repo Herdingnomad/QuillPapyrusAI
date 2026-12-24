@@ -592,6 +592,7 @@ class AiNotifier extends StateNotifier<AiState> {
     final sysRes = await _aiService.countTokens(systemText);
     final ragRes = await _aiService.countTokens(ragText);
     final histRes = await _aiService.countTokens(historyText);
+    if (!mounted) return;
 
     int sysTokens = sysRes.tokens;
     int ragTokens = ragRes.tokens;
@@ -615,7 +616,6 @@ class AiNotifier extends StateNotifier<AiState> {
       isExact = true;
     }
 
-    if (!mounted) return;
     state = state.copyWith(
       contextUsage: ContextUsage(
         systemAndSkillsTokens: sysTokens,
