@@ -1,0 +1,56 @@
+name: Build Windows (x64)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    name: Build Windows x64 Release Bundle
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.47.9'
+          cache: true
+
+      - name: Enable Windows desktop and fetch dependencies
+        run: |
+          flutter config --enable-windows-desktop
+          flutter pub get
+
+      - name: Build Windows x64 Release
+        run: flutter build windows --release
+
+      - name: Package Windows Release Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath "dist/quill-papyrus-ai-windows-x64.zip" -Force
+
+      - name: Upload Windows x64 Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quill-papyrus-ai-windows-x64
+          path: dist/quill-papyrus-ai-windows-x64.zip
+
+      - name: Attach Windows Bundle to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/quill-papyrus-ai-windows-x64.zip
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

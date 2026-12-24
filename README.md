@@ -2,9 +2,9 @@
 
 # 🪶 Quill & Papyrus AI
 
-### The Air-Gapped, On-Device AI Markdown IDE & Long-Form Writing Studio for Android, Windows & Linux
+### The Local-First, Offline-Capable On-Device AI Markdown IDE & Long-Form Writing Studio for Android, Windows & Linux
 
-**100% Offline • Android LiteRT-LM (`.litertlm`) • Windows & Linux `llama-server` (`.gguf`) • Local RAG • Zero Telemetry**
+**Offline-Capable • Android LiteRT-LM (`.litertlm`) • Windows & Linux `llama-server` (`.gguf`) • Optional LAN/Tailscale OpenAI API • Zero Telemetry**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android_8.0+_%7C_Windows_%7C_Linux-3DDC84.svg?logo=android&logoColor=white)](https://android.com)
@@ -132,7 +132,7 @@ graph TD
 
 ## 🧠 Recommended Models & Hardware Matrix
 
-Because the application is strictly air-gapped, you supply your own model weights. Prompt templates, tool calling, and context window presets (4K–16K) are optimized for Google's **Gemma 4** models:
+Because the application is local-first with zero cloud accounts or built-in model downloads, you supply your own model weights (or connect to your own LAN/Tailscale OpenAI-compatible server). Prompt templates, tool calling, and context window presets (4K–16K) are optimized for Google's **Gemma 4** models:
 
 | Model | Android Format | Windows Format | Minimum RAM | Best Suited For |
 | :--- | :--- | :--- | :--- | :--- |
