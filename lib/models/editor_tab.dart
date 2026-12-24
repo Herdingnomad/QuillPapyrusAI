@@ -36,7 +36,18 @@ class EditorTab with Equatable {
         lower.endsWith('.ogg') ||
         lower.endsWith('.flac');
   }
-  bool get isBinaryViewer => isPdf || isArchive || isAudio;
+  bool get isImage {
+    final lower = fileName.toLowerCase();
+    return lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.bmp') ||
+        lower.endsWith('.heic') ||
+        lower.endsWith('.heif');
+  }
+  bool get isBinaryViewer => isPdf || isArchive || isAudio || isImage;
   bool get isDirty => !isBinaryViewer && content != savedContent;
   bool get canUndo => undoStack.isNotEmpty;
   bool get canRedo => redoStack.isNotEmpty;

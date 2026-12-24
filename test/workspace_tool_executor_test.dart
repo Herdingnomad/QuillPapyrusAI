@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:quill_papyrus_ai/services/ai_service.dart';
 import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/services/workspace_tool_executor.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -429,6 +430,95 @@ Drank dark roast coffee and checked the goats.
       expect(await File(p.join(createdBundleDir.path, 'info.json')).exists(), isTrue);
       expect(await Directory(p.join(createdBundleDir.path, 'assets')).exists(), isTrue);
       expect(await File(p.join(createdBundleDir.path, 'text.markdown')).readAsString(), contains('Notes from the ridge.'));
+    });
+
+    test('base system prompt and tool instructions default to chat and guard write tools', () {
+      expect(AiService.baseSystemPrompt, isNot(contains('Quill & Papyrus AI')));
+      expect(AiService.baseSystemPrompt.toLowerCase(), contains('directly in chat'));
+
+      final instructions = WorkspaceToolExecutor.buildToolInstructions(
+        scopedFolderName: 'Farm-Log',
+        activeDocRelPath: 'Farm-Log/pasture.md',
+      );
+      expect(instructions, contains('Default to answering directly in chat.'));
+      expect(instructions, contains('Do NOT call any write tool'));
+      expect(instructions, contains('Active Document Context'));
+    });
+
+    test('create_note and append_to_note honor onConfirmWrite approval and cancellation', () async {
+      PendingWriteToolAction? seenCreate;
+      final declinedCreate = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'create_note',
+          arguments: {'path': 'draft.md', 'content': '# Draft\nNot yet approved.'},
+          rawMatch: '',
+        ),
+        workspaceRoot: tempRoot.path,
+        scopedFolderPath: farmFolder.path,
+        onConfirmWrite: (action) async {
+          seenCreate = action;
+          return false;
+        },
+      );
+      expect(seenCreate, isNotNull);
+      expect(seenCreate!.isCreate, isTrue);
+      expect(seenCreate!.displayPath, equalsIgnoringCase('Farm-Log/draft.md'));
+      expect(declinedCreate.didModifyFiles, isFalse);
+      expect(declinedCreate.result, contains('User declined'));
+      expect(File(p.join(farmFolder.path, 'draft.md')).existsSync(), isFalse);
+
+      final approvedCreate = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'create_note',
+          arguments: {'path': 'draft.md', 'content': '# Draft\nApproved!'},
+          rawMatch: '',
+        ),
+        workspaceRoot: tempRoot.path,
+        scopedFolderPath: farmFolder.path,
+        onConfirmWrite: (_) async => true,
+      );
+      expect(approvedCreate.didModifyFiles, isTrue);
+      expect(File(p.join(farmFolder.path, 'draft.md')).existsSync(), isTrue);
+
+      PendingWriteToolAction? seenAppend;
+      final declinedAppend = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'append_to_note',
+          arguments: {'path': 'health.md', 'content': '- [ ] Cancelled line'},
+          rawMatch: '',
+        ),
+        workspaceRoot: tempRoot.path,
+        scopedFolderPath: farmFolder.path,
+        onConfirmWrite: (action) async {
+          seenAppend = action;
+          return false;
+        },
+      );
+      expect(seenAppend, isNotNull);
+      expect(seenAppend!.isAppend, isTrue);
+      expect(seenAppend!.displayPath, equalsIgnoringCase('Farm-Log/health.md'));
+      expect(declinedAppend.didModifyFiles, isFalse);
+      expect(declinedAppend.result, contains('User declined'));
+      expect(
+        await File(p.join(farmFolder.path, 'health.md')).readAsString(),
+        isNot(contains('Cancelled line')),
+      );
+
+      final approvedAppend = await executor.execute(
+        call: const ParsedToolCall(
+          name: 'append_to_note',
+          arguments: {'path': 'health.md', 'content': '- [ ] Approved line'},
+          rawMatch: '',
+        ),
+        workspaceRoot: tempRoot.path,
+        scopedFolderPath: farmFolder.path,
+        onConfirmWrite: (_) async => true,
+      );
+      expect(approvedAppend.didModifyFiles, isTrue);
+      expect(
+        await File(p.join(farmFolder.path, 'health.md')).readAsString(),
+        contains('Approved line'),
+      );
     });
   });
 }

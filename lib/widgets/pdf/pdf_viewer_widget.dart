@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 
@@ -31,10 +30,12 @@ class _PdfViewerWidgetState extends State<PdfViewerWidget> {
   Uint8List? _bytes;
   bool _isLoading = true;
   String? _error;
+  late final LayoutCallback _pdfBuilder;
 
   @override
   void initState() {
     super.initState();
+    _pdfBuilder = (_) async => _bytes!;
     _loadPdfData();
   }
 
@@ -150,7 +151,8 @@ class _PdfViewerWidgetState extends State<PdfViewerWidget> {
         ),
       ),
       child: PdfPreview(
-        build: (PdfPageFormat format) async => _bytes!,
+        key: ValueKey(widget.filePath ?? widget.fileName),
+        build: _pdfBuilder,
         useActions: true,
         canChangeOrientation: false,
         canChangePageFormat: false,

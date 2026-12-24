@@ -133,7 +133,11 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     }
 
     // Shrink surplus controllers/focus nodes
+    bool activeDisposed = false;
     while (_textControllers.length > textBlocks.length) {
+      if (_textControllers.length - 1 == _activeTextSegIndex) {
+        activeDisposed = true;
+      }
       _textControllers.removeLast().dispose();
       _textFocusNodes.removeLast().dispose();
     }
@@ -175,7 +179,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     _syncOverlaysToControllers();
     _isSyncing = false;
 
-    if (notifyActive && _textControllers.isNotEmpty) {
+    if ((notifyActive || activeDisposed) && _textControllers.isNotEmpty) {
       _activeTextSegIndex = _activeTextSegIndex.clamp(0, _textControllers.length - 1);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _textControllers.isNotEmpty) {

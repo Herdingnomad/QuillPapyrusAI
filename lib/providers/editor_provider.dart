@@ -251,7 +251,15 @@ class EditorNotifier extends StateNotifier<EditorState> {
         lowerName.endsWith('.aac') ||
         lowerName.endsWith('.mp3') ||
         lowerName.endsWith('.ogg') ||
-        lowerName.endsWith('.flac');
+        lowerName.endsWith('.flac') ||
+        lowerName.endsWith('.png') ||
+        lowerName.endsWith('.jpg') ||
+        lowerName.endsWith('.jpeg') ||
+        lowerName.endsWith('.webp') ||
+        lowerName.endsWith('.gif') ||
+        lowerName.endsWith('.bmp') ||
+        lowerName.endsWith('.heic') ||
+        lowerName.endsWith('.heif');
 
     try {
       final diskContent = isBinary ? resolvedUri : await _storage.readFile(resolvedUri);

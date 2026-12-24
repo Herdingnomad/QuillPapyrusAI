@@ -22,6 +22,7 @@ class WindowsCameraScanDialog extends ConsumerStatefulWidget {
   final List<Directory>? overrideCandidateDirs;
   final Future<bool> Function()? onLaunchCamera;
   final bool autoPoll;
+  final bool singleImageMode;
 
   const WindowsCameraScanDialog({
     super.key,
@@ -29,7 +30,28 @@ class WindowsCameraScanDialog extends ConsumerStatefulWidget {
     this.overrideCandidateDirs,
     this.onLaunchCamera,
     this.autoPoll = true,
+    this.singleImageMode = false,
   });
+
+  /// Displays the Windows Camera dialog to capture a single photo and returns its file path.
+  static Future<String?> captureSinglePhoto(
+    BuildContext context, {
+    List<Directory>? overrideCandidateDirs,
+    Future<bool> Function()? onLaunchCamera,
+    bool autoPoll = true,
+  }) {
+    return showDialog<String?>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.75),
+      builder: (_) => WindowsCameraScanDialog(
+        targetFolderUri: '',
+        overrideCandidateDirs: overrideCandidateDirs,
+        onLaunchCamera: onLaunchCamera,
+        autoPoll: autoPoll,
+        singleImageMode: true,
+      ),
+    );
+  }
 
   /// Displays the Windows Camera Document Scanner dialog and returns the created PDF URI
   static Future<String?> show(
@@ -767,8 +789,10 @@ class WindowsCameraScanDialogState extends ConsumerState<WindowsCameraScanDialog
       children: [
         Text(
           pageCount == 0
-              ? 'Waiting for first scan...'
-              : '$pageCount ${pageCount == 1 ? 'page' : 'pages'} ready to compile',
+              ? (widget.singleImageMode ? 'Waiting for photo...' : 'Waiting for first scan...')
+              : (widget.singleImageMode
+                  ? 'Photo captured and ready'
+                  : '$pageCount ${pageCount == 1 ? 'page' : 'pages'} ready to compile'),
           style: TextStyle(
             color: pageCount == 0 ? GruvboxColors.fgMuted : GruvboxColors.fg,
             fontSize: 12,
@@ -783,7 +807,11 @@ class WindowsCameraScanDialogState extends ConsumerState<WindowsCameraScanDialog
             ),
             const SizedBox(width: 8),
             TactilePressable(
-              onTap: canCompile ? compileAndSave : null,
+              onTap: canCompile
+                  ? (widget.singleImageMode
+                      ? () => Navigator.of(context).pop(_capturedFiles.last.path)
+                      : compileAndSave)
+                  : null,
               child: AnimatedContainer(
                 duration: AppMotion.pressFeedback,
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
@@ -814,13 +842,17 @@ class WindowsCameraScanDialogState extends ConsumerState<WindowsCameraScanDialog
                       ),
                     ] else ...[
                       Icon(
-                        Icons.picture_as_pdf_outlined,
+                        widget.singleImageMode
+                            ? Icons.check_circle_outline_rounded
+                            : Icons.picture_as_pdf_outlined,
                         size: 15,
                         color: canCompile ? GruvboxColors.bgHard : GruvboxColors.fgMuted,
                       ),
                       const SizedBox(width: 7),
                       Text(
-                        pageCount <= 1 ? 'Save as PDF' : 'Compile $pageCount Pages to PDF',
+                        widget.singleImageMode
+                            ? 'Use Photo'
+                            : (pageCount <= 1 ? 'Save as PDF' : 'Compile $pageCount Pages to PDF'),
                         style: TextStyle(
                           color: canCompile ? GruvboxColors.bgHard : GruvboxColors.fgMuted,
                           fontSize: 12.5,

@@ -14,7 +14,17 @@ import 'package:quill_papyrus_ai/services/rag_service.dart';
 import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/services/workspace_tool_executor.dart';
 
+typedef LocalAudioFallbackTranscriber = Future<String?> Function(
+  File audioFile,
+  AiModelConfig config,
+);
+
 class AiService {
+  final LocalAudioFallbackTranscriber? _localAudioFallback;
+
+  AiService({LocalAudioFallbackTranscriber? onLocalAudioFallback})
+      : _localAudioFallback = onLocalAudioFallback;
+
   final RagService _ragService = RagService();
   final WorkspaceToolExecutor _toolExecutor = WorkspaceToolExecutor();
   final NativeLiteRtBridge _liteRtBridge = NativeLiteRtBridge();
@@ -24,8 +34,15 @@ class AiService {
   int _windowsServerPort = defaultWindowsPort;
   bool _isLmStudioConnected = false;
   String? _lmStudioActiveModelId;
+  int? _lmStudioContextLength;
+  final Map<String, int> _lmStudioModelContextLengths = {};
+  int? _lmStudioServerDefaultContextLength;
+  int? _lastServerPromptTokens;
+  int? _lastServerTotalTokens;
   String? _loadedModelPath;
   int? _loadedContextSize;
+  String? _loadedBackendLabel;
+  bool _loadedIsCpu = false;
   bool _isModelLoading = false;
   bool _cancelRequested = false;
   String _lastRagContext = '';
@@ -38,17 +55,85 @@ class AiService {
   static bool get _isDesktopLocalServer => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
 
   bool get isModelLoaded {
-    if (Platform.isAndroid) return _nativeEngineId != null;
+    if (Platform.isAndroid) return _nativeEngineId != null || _isLmStudioConnected;
     if (_isDesktopLocalServer) return _windowsServerProcess != null || _isLmStudioConnected;
     return false;
   }
 
   bool get isLmStudioConnected => _isLmStudioConnected;
   String? get lmStudioActiveModelId => _lmStudioActiveModelId;
+  int? get lmStudioContextLength => _lmStudioContextLength;
+  int? get lastServerPromptTokens => _lastServerPromptTokens;
+  int? get lastServerTotalTokens => _lastServerTotalTokens;
   String? get loadedModelPath => _loadedModelPath;
   int? get loadedContextSize => _loadedContextSize;
+  String? get loadedBackendLabel => _loadedBackendLabel;
+  bool get isLoadedOnCpu => _loadedIsCpu;
   String get lastRagContext => _lastRagContext;
+
+  /// Conservative token threshold below the ~2,048-token Adreno OpenCL FP16 drift cliff.
+  static const int androidGpuSafeTokens = 1750;
   String? get lastLoadError => _lastLoadError;
+
+  void clearLastServerUsage() {
+    _lastServerPromptTokens = null;
+    _lastServerTotalTokens = null;
+  }
+
+  /// Extracts a positive context window length (tokens) from a model metadata JSON object
+  /// returned by LM Studio (`/api/v0/models`, `/api/v1/models`), LiteRT-LM server,
+  /// llama-server, Ollama, or vLLM (`/v1/models`).
+  static int? extractContextLengthFromModelJson(Map<dynamic, dynamic> item) {
+    int? asValidCtx(dynamic v) {
+      if (v is num) {
+        final i = v.toInt();
+        return i >= 512 ? i : null;
+      }
+      if (v is String) {
+        final i = int.tryParse(v.trim());
+        return (i != null && i >= 512) ? i : null;
+      }
+      return null;
+    }
+
+    // 1. Direct active/loaded context length (highest priority)
+    for (final key in const [
+      'loaded_context_length',
+      'context_length',
+      'max_context_length',
+      'max_model_len',
+      'n_ctx',
+      'context_window',
+    ]) {
+      final parsed = asValidCtx(item[key]);
+      if (parsed != null) return parsed;
+    }
+
+    // 2. LM Studio /api/v1/models `loaded_instances[].config.context_length`
+    final instances = item['loaded_instances'];
+    if (instances is List) {
+      for (final inst in instances) {
+        if (inst is Map) {
+          final cfg = inst['config'];
+          if (cfg is Map) {
+            final parsed = asValidCtx(cfg['context_length']);
+            if (parsed != null) return parsed;
+          }
+        }
+      }
+    }
+
+    // 3. Nested `meta` object (llama-server / GGUF metadata)
+    final meta = item['meta'];
+    if (meta is Map) {
+      for (final key in const ['n_ctx', 'context_length', 'max_context_length', 'n_ctx_train']) {
+        final parsed = asValidCtx(meta[key]);
+        if (parsed != null) return parsed;
+      }
+    }
+
+    return null;
+  }
 
   /// Returns true if [path] points to an existing model file compatible with the current platform.
   static bool isValidModelPathForPlatform(String? path) {
@@ -208,15 +293,13 @@ class AiService {
     }
   }
 
-  /// Tests a desktop LM Studio (or OpenAI-compatible local server) connection via IP/URL and optional API key.
+  /// Tests an OpenAI-compatible server connection (LM Studio, llama-server, Ollama, etc.)
+  /// via IP/URL (LAN, Tailscale, or localhost) and optional Bearer API key.
   /// Returns available model IDs from `/v1/models`.
   Future<({bool ok, List<String> models, String? error})> testLmStudioConnection({
     required String baseUrl,
     String apiKey = '',
   }) async {
-    if (!_isDesktopLocalServer) {
-      return (ok: false, models: const <String>[], error: 'LM Studio linking is only available on Desktop.');
-    }
     final normalized = AiModelConfig.normalizeLmStudioUrl(baseUrl);
     final uri = Uri.tryParse('$normalized/v1/models');
     if (uri == null || uri.host.isEmpty) {
@@ -224,19 +307,19 @@ class AiService {
     }
 
     final client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 4);
+    client.connectionTimeout = const Duration(seconds: 5);
     try {
       final request = await client.getUrl(uri);
       if (apiKey.trim().isNotEmpty) {
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
       }
-      final response = await request.close().timeout(const Duration(seconds: 5));
+      final response = await request.close().timeout(const Duration(seconds: 6));
       final body = await response.transform(utf8.decoder).join();
       if (response.statusCode == 401 || response.statusCode == 403) {
         return (
           ok: false,
           models: const <String>[],
-          error: 'Authentication failed (HTTP ${response.statusCode}). Check your LM Studio API key.',
+          error: 'Authentication failed (HTTP ${response.statusCode}). Check your API key.',
         );
       }
       if (response.statusCode != 200) {
@@ -249,23 +332,129 @@ class AiService {
       final decoded = jsonDecode(body);
       final data = decoded is Map ? decoded['data'] : null;
       final models = <String>[];
+      _lmStudioModelContextLengths.clear();
+      _lmStudioServerDefaultContextLength = null;
       if (data is List) {
         for (final item in data) {
           if (item is Map && item['id'] != null) {
-            models.add(item['id'].toString());
+            final id = item['id'].toString();
+            models.add(id);
+            final ctx = extractContextLengthFromModelJson(item);
+            if (ctx != null) {
+              _lmStudioModelContextLengths[id] = ctx;
+            }
           }
         }
       }
+
+      // If /v1/models did not include context lengths (standard OpenAI format),
+      // best-effort probe LM Studio (/api/v0/models, /api/v1/models), llama-server (/props),
+      // and Ollama (/api/ps) to discover the actual loaded context window.
+      if (models.isNotEmpty && _lmStudioModelContextLengths.length < models.length) {
+        await _probeDesktopServerContextLengths(normalized, apiKey);
+      }
+
       return (ok: true, models: models, error: null);
     } catch (e) {
       return (
         ok: false,
         models: const <String>[],
-        error: 'Could not reach LM Studio at $normalized ($e). Ensure Local Server is running in LM Studio.',
+        error: 'Could not reach server at $normalized ($e). Check that the server is running and reachable over LAN or Tailscale.',
       );
     } finally {
       client.close(force: true);
     }
+  }
+
+  Future<void> _probeDesktopServerContextLengths(String normalizedBaseUrl, String apiKey) async {
+    Future<dynamic> tryGetJson(String path) async {
+      final client = HttpClient();
+      client.connectionTimeout = const Duration(seconds: 2);
+      try {
+        final uri = Uri.tryParse('$normalizedBaseUrl$path');
+        if (uri == null) return null;
+        final req = await client.getUrl(uri);
+        if (apiKey.trim().isNotEmpty) {
+          req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
+        }
+        final resp = await req.close().timeout(const Duration(seconds: 2));
+        if (resp.statusCode != 200) {
+          await resp.drain<void>();
+          return null;
+        }
+        final text = await resp.transform(utf8.decoder).join();
+        return jsonDecode(text);
+      } catch (_) {
+        return null;
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    // 1. LM Studio REST API v0 (/api/v0/models) and v1 (/api/v1/models)
+    for (final ep in const ['/api/v0/models', '/api/v1/models']) {
+      final decoded = await tryGetJson(ep);
+      final list = decoded is Map
+          ? (decoded['data'] ?? decoded['models'])
+          : (decoded is List ? decoded : null);
+      if (list is List && list.isNotEmpty) {
+        bool foundAny = false;
+        for (final item in list) {
+          if (item is Map) {
+            final id = (item['id'] ?? item['key'] ?? item['name'])?.toString();
+            final ctx = extractContextLengthFromModelJson(item);
+            if (id != null && ctx != null) {
+              _lmStudioModelContextLengths[id] = ctx;
+              foundAny = true;
+            }
+          }
+        }
+        if (foundAny) return;
+      }
+    }
+
+    // 2. llama-server /props (`default_generation_settings.n_ctx`)
+    final props = await tryGetJson('/props');
+    if (props is Map) {
+      final dgs = props['default_generation_settings'];
+      final nCtx = dgs is Map ? (dgs['n_ctx'] as num?)?.toInt() : null;
+      if (nCtx != null && nCtx >= 512) {
+        _lmStudioServerDefaultContextLength = nCtx;
+        return;
+      }
+    }
+
+    // 3. Ollama /api/ps (`models[].context_length`)
+    final ps = await tryGetJson('/api/ps');
+    if (ps is Map && ps['models'] is List) {
+      for (final item in (ps['models'] as List)) {
+        if (item is Map) {
+          final id = (item['name'] ?? item['model'])?.toString();
+          final ctx = extractContextLengthFromModelJson(item);
+          if (id != null && ctx != null) {
+            _lmStudioModelContextLengths[id] = ctx;
+          }
+        }
+      }
+    }
+  }
+
+  int? _resolveLmStudioContextLength(String? activeModelId) {
+    if (activeModelId != null && activeModelId.isNotEmpty) {
+      final exact = _lmStudioModelContextLengths[activeModelId];
+      if (exact != null) return exact;
+      final lower = activeModelId.toLowerCase();
+      for (final entry in _lmStudioModelContextLengths.entries) {
+        if (entry.key.toLowerCase() == lower) return entry.value;
+      }
+    }
+    if (_lmStudioServerDefaultContextLength != null) {
+      return _lmStudioServerDefaultContextLength;
+    }
+    if (_lmStudioModelContextLengths.length == 1) {
+      return _lmStudioModelContextLengths.values.first;
+    }
+    return null;
   }
 
   /// Connects the desktop AI service to a configured LM Studio server endpoint.
@@ -274,24 +463,38 @@ class AiService {
       baseUrl: config.lmStudioBaseUrl,
       apiKey: config.lmStudioApiKey,
     );
+    clearLastServerUsage();
     if (result.ok) {
       _isLmStudioConnected = true;
       _lmStudioActiveModelId = config.lmStudioModelId.trim().isNotEmpty
           ? config.lmStudioModelId.trim()
           : (result.models.isNotEmpty ? result.models.first : null);
+      _lmStudioContextLength = _resolveLmStudioContextLength(_lmStudioActiveModelId);
+      if (_lmStudioContextLength != null) {
+        _loadedContextSize = _lmStudioContextLength;
+      }
       _lastLoadError = null;
     } else {
       _isLmStudioConnected = false;
       _lmStudioActiveModelId = null;
+      _lmStudioContextLength = null;
       _lastLoadError = result.error;
     }
     return result;
   }
 
   /// Loads local LiteRT-LM (.litertlm) model on Android or GGUF model on Windows/Linux (local llama-server)
-  Future<bool> loadNativeModel(String modelPath, {int contextSize = 4096}) async {
+  Future<bool> loadNativeModel(
+    String modelPath, {
+    int contextSize = 4096,
+    bool preferCpu = false,
+  }) async {
     if (Platform.isAndroid) {
-      return _loadAndroidNativeModel(modelPath, contextSize: contextSize);
+      return _loadAndroidNativeModel(
+        modelPath,
+        contextSize: contextSize,
+        preferCpu: preferCpu,
+      );
     } else if (_isDesktopLocalServer) {
       return _loadWindowsNativeModel(modelPath, contextSize: contextSize);
     }
@@ -299,9 +502,14 @@ class AiService {
     return false;
   }
 
-  Future<bool> _loadAndroidNativeModel(String modelPath, {int contextSize = 8192}) async {
+  Future<bool> _loadAndroidNativeModel(
+    String modelPath, {
+    int contextSize = 8192,
+    bool preferCpu = false,
+  }) async {
     if (_loadedModelPath == modelPath &&
         _loadedContextSize == contextSize &&
+        _loadedIsCpu == preferCpu &&
         _nativeEngineId != null) {
       _lastLoadError = null;
       return true;
@@ -340,8 +548,8 @@ class AiService {
 
       String? cacheDir;
       try {
-        final appDoc = await getApplicationDocumentsDirectory();
-        final dir = Directory(p.join(appDoc.path, 'litert_cache'));
+        final tempDir = await getTemporaryDirectory();
+        final dir = Directory(p.join(tempDir.path, 'litert_cache'));
         if (!await dir.exists()) {
           await dir.create(recursive: true);
         }
@@ -350,17 +558,26 @@ class AiService {
 
       // Allocate real KV cache with explicit maxNumTokens + multimodal backends, falling back gracefully
       // Prioritize keeping audioBackend enabled even if GPU vision fails on a device.
-      final attempts = <({String backend, String? vision, String? audio, String label})>[
-        (backend: 'gpu', vision: 'gpu', audio: 'cpu', label: 'GPU+vision(gpu)+audio(cpu)'),
-        (backend: 'gpu', vision: 'cpu', audio: 'cpu', label: 'GPU+vision(cpu)+audio(cpu)'),
-        (backend: 'gpu', vision: null, audio: 'cpu', label: 'GPU+audio(cpu)'),
-        (backend: 'cpu', vision: null, audio: 'cpu', label: 'CPU+audio(cpu)'),
-        (backend: 'gpu', vision: 'gpu', audio: null, label: 'GPU+vision(gpu)'),
-        (backend: 'gpu', vision: 'cpu', audio: null, label: 'GPU+vision(cpu)'),
-        (backend: 'gpu', vision: null, audio: null, label: 'GPU text-only'),
-        (backend: 'cpu', vision: null, audio: null, label: 'CPU text-only'),
-      ];
+      final attempts = preferCpu
+          ? <({String backend, String? vision, String? audio, String label})>[
+              (backend: 'cpu', vision: 'gpu', audio: 'cpu', label: 'CPU+vision(gpu)+audio(cpu)'),
+              (backend: 'cpu', vision: 'cpu', audio: 'cpu', label: 'CPU+vision(cpu)+audio(cpu)'),
+              (backend: 'cpu', vision: null, audio: 'cpu', label: 'CPU+audio(cpu)'),
+              (backend: 'cpu', vision: null, audio: null, label: 'CPU text-only'),
+            ]
+          : <({String backend, String? vision, String? audio, String label})>[
+              (backend: 'gpu', vision: 'gpu', audio: 'cpu', label: 'GPU+vision(gpu)+audio(cpu)'),
+              (backend: 'gpu', vision: 'cpu', audio: 'cpu', label: 'GPU+vision(cpu)+audio(cpu)'),
+              (backend: 'gpu', vision: null, audio: 'cpu', label: 'GPU+audio(cpu)'),
+              (backend: 'cpu', vision: null, audio: 'cpu', label: 'CPU+audio(cpu)'),
+              (backend: 'gpu', vision: 'gpu', audio: null, label: 'GPU+vision(gpu)'),
+              (backend: 'gpu', vision: 'cpu', audio: null, label: 'GPU+vision(cpu)'),
+              (backend: 'gpu', vision: null, audio: null, label: 'GPU text-only'),
+              (backend: 'cpu', vision: null, audio: null, label: 'CPU text-only'),
+            ];
       String? engineId;
+      String? succeededLabel;
+      bool succeededIsCpu = preferCpu;
       Object? lastAttemptErr;
       for (final attempt in attempts) {
         try {
@@ -372,6 +589,8 @@ class AiService {
             maxNumTokens: contextSize,
             cacheDir: cacheDir,
           );
+          succeededLabel = attempt.label;
+          succeededIsCpu = attempt.backend == 'cpu';
           break;
         } catch (err) {
           lastAttemptErr = err;
@@ -385,6 +604,8 @@ class AiService {
       _nativeEngineId = engineId;
       _loadedModelPath = modelPath;
       _loadedContextSize = contextSize;
+      _loadedBackendLabel = succeededLabel;
+      _loadedIsCpu = succeededIsCpu;
       _lastLoadError = null;
       _isModelLoading = false;
       return true;
@@ -400,6 +621,8 @@ class AiService {
       }
       _loadedModelPath = null;
       _loadedContextSize = null;
+      _loadedBackendLabel = null;
+      _loadedIsCpu = false;
       return false;
     }
   }
@@ -544,14 +767,15 @@ class AiService {
     const systemPrompt =
         'Summarize the 1–3 main scenes/events in this file in 1–2 concise sentences total (under 45 words). Mention key characters, setting, and what happens. Output ONLY the summary.';
 
-    if (Platform.isAndroid && _nativeEngineId != null) {
+    if (Platform.isAndroid && !(config?.useLmStudio ?? false) && _nativeEngineId != null) {
       String? convId;
       try {
         convId = await _liteRtBridge.createConversation(
           engineId: _nativeEngineId!,
           systemInstruction: systemPrompt,
           temperature: 0.2,
-          topP: 0.9,
+          topP: 0.95,
+          topK: 64,
         );
         final raw = await _liteRtBridge.sendMessage(
           conversationId: convId,
@@ -572,7 +796,7 @@ class AiService {
       return '';
     }
 
-    if (_isDesktopLocalServer) {
+    if (_isDesktopLocalServer || (config != null && config.useLmStudio)) {
       String? endpointBase;
       String apiKey = '';
       String modelId = 'local-model';
@@ -591,13 +815,15 @@ class AiService {
             modelId = _lmStudioActiveModelId!;
           }
         }
-      } else if (_windowsServerProcess != null &&
+      } else if (_isDesktopLocalServer &&
+          _windowsServerProcess != null &&
           await _checkPortResponding(_windowsServerPort, '/health')) {
         endpointBase = 'http://127.0.0.1:$_windowsServerPort';
-      } else if (await _checkEndpointResponding(Uri.parse('$lmUrl/v1/models'), apiKey: lmKey)) {
+      } else if (_isDesktopLocalServer &&
+          await _checkEndpointResponding(Uri.parse('$lmUrl/v1/models'), apiKey: lmKey)) {
         endpointBase = lmUrl;
         apiKey = lmKey;
-      } else if (config != null) {
+      } else if (_isDesktopLocalServer && config != null) {
         final modelPath = _loadedModelPath ?? await resolveModelPath(config);
         if (modelPath != null &&
             modelPath.isNotEmpty &&
@@ -674,8 +900,14 @@ class AiService {
     }
     _isLmStudioConnected = false;
     _lmStudioActiveModelId = null;
+    _lmStudioContextLength = null;
+    _lmStudioModelContextLengths.clear();
+    _lmStudioServerDefaultContextLength = null;
+    clearLastServerUsage();
     _loadedModelPath = null;
     _loadedContextSize = null;
+    _loadedBackendLabel = null;
+    _loadedIsCpu = false;
     _isModelLoading = false;
   }
 
@@ -834,9 +1066,54 @@ class AiService {
     return localFiles.first.path;
   }
 
+  /// Shared base system prompt used across Android (LiteRT-LM), Desktop (llama-server),
+  /// LM Studio / OpenAI-compatible servers, and context token budgeting.
+  static const String baseSystemPrompt =
+      'You are a helpful Markdown writing assistant. Answer questions and discuss ideas directly in chat. '
+      'Only create, append to, or edit files when the user explicitly asks to save or modify a note. '
+      'Format lists, tasks, and notes cleanly in Markdown (use # headings, - bullet lists, or - [ ] checklists when asked for a list or shopping/to-do items, rather than raw run-on sentences). '
+      'Always output natural, grammatically correct English with proper spacing between words.';
+
   /// Default prompt used for direct voice-to-markdown transcription.
   static const String defaultAudioTranscriptionPrompt =
       'Transcribe this audio recording accurately into clean, concise Markdown. Preserve the speaker\'s exact meaning and remove only obvious filler words. Do not add headers, commentary, or action items unless the speaker explicitly asks for them.';
+
+  /// Returns true when a model or server response indicates that the audio
+  /// attachment was stripped, ignored, or rejected (e.g. LM Studio ignoring
+  /// OpenAI `input_audio` parts and forwarding only the text prompt).
+  static bool isMissingAudioResponse(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+    final lower = trimmed.toLowerCase();
+
+    if (lower.contains('rejected the audio payload') ||
+        lower.contains('could not reach openai-compatible server') ||
+        lower.contains('audio input is not enabled')) {
+      return true;
+    }
+
+    final patterns = <RegExp>[
+      RegExp(
+        r"\b(don't|do not|cannot|can't|didn't|did not)\s+(see|have|find|receive|detect|hear|access)\b.{0,30}\b(audio|recording|voice\s*(memo|note)|sound)\b",
+      ),
+      RegExp(
+        r'\bno\s+(audio|recording|voice\s*(memo|note)|sound)(\s+file)?\s+(was\s+)?(attached|provided|included|found|detected|received|supplied)\b',
+      ),
+      RegExp(
+        r'\b(audio|recording|voice\s*(memo|note))(\s+file)?\s+(is\s+)?(missing|not\s+attached|not\s+provided|not\s+included)\b',
+      ),
+      RegExp(
+        r'\b(please|kindly)\s+(attach|provide|upload|share|send|include)\b.{0,25}\b(audio|recording|voice\s*(memo|note))\b',
+      ),
+      RegExp(
+        r"\b(unable|cannot|can't)\s+to\s+(hear|listen|process|transcribe)\b.{0,25}\b(audio|recording)\b",
+      ),
+      RegExp(
+        r"\b(cannot|can't)\s+(hear|listen\s+to|process)\b.{0,25}\b(audio|recording)\b",
+      ),
+    ];
+    return patterns.any((re) => re.hasMatch(lower));
+  }
 
   /// Returns true when an attached audio clip should be processed directly by the
   /// multimodal audio encoder without injecting workspace file tools (preventing
@@ -868,6 +1145,9 @@ class AiService {
     String? scopedFolderPath,
     VoidCallback? onWorkspaceModified,
     OnProposedNoteEdit? onProposedEdit,
+    OnConfirmWriteTool? onConfirmWrite,
+    void Function(String filePath, String fileName)? onFileCreated,
+    void Function(String notice)? onBackendNotice,
   }) async* {
     // 1. Build RAG & document context only when RAG is explicitly enabled
     _cancelRequested = false;
@@ -888,8 +1168,8 @@ class AiService {
     }
     _lastRagContext = ragContext;
 
-    // 2. Check if a real local LiteRT-LM model file is available on Android
-    if (Platform.isAndroid) {
+    // 2. Check if a real local LiteRT-LM model file is available on Android (when not using an OpenAI-compatible endpoint)
+    if (Platform.isAndroid && !config.useLmStudio) {
       String? modelPath = isValidModelPathForPlatform(config.customModelPath)
           ? config.customModelPath
           : null;
@@ -899,100 +1179,125 @@ class AiService {
       if (modelPath != null && modelPath.isNotEmpty) {
         final file = File(modelPath);
         if (await file.exists()) {
+          final validImages = (imagePaths ?? const <String>[])
+              .where((path) => path.isNotEmpty && File(path).existsSync())
+              .toList();
+          final hasAudio = audioPath != null &&
+              audioPath.isNotEmpty &&
+              File(audioPath).existsSync();
+
+          final systemBuffer = StringBuffer(baseSystemPrompt);
+          if (systemPrompt != null && systemPrompt.isNotEmpty) {
+            systemBuffer.write('\n\n$systemPrompt');
+          }
+          final suppressToolsForAudio =
+              hasAudio && shouldSuppressToolsForAttachedAudio(prompt);
+          final toolsEnabled = !suppressToolsForAudio &&
+              workspaceRoot != null &&
+              workspaceRoot.isNotEmpty;
+          if (toolsEnabled) {
+            String? activeDocRel;
+            if (currentDocUri != null && currentDocUri.isNotEmpty) {
+              final bundleRoot = TextBundleService.bundleRootForFile(currentDocUri);
+              final targetPath = bundleRoot ?? currentDocUri;
+              if (targetPath.startsWith(workspaceRoot)) {
+                activeDocRel = p.relative(targetPath, from: workspaceRoot).replaceAll(r'\', '/');
+              } else {
+                activeDocRel = p.basename(targetPath);
+              }
+            }
+            systemBuffer.write(
+              '\n\n${WorkspaceToolExecutor.buildToolInstructions(scopedFolderName: parentFolder, activeDocRelPath: activeDocRel)}',
+            );
+          }
+          if (hasAudio) {
+            systemBuffer.write(
+              '\n\nAn audio recording is already attached directly to this user message. Listen to and process the attached audio directly; do NOT call list_files or read_file to search for this attached recording.',
+            );
+          }
+          if (ragContext.isNotEmpty && !suppressToolsForAudio) {
+            systemBuffer.write('\n\n$ragContext');
+          }
+
+          // Dynamically scale KV-cache budgets; Force GPU caps context safely below the ~2K Adreno FP16 cliff.
+          final isForceGpu = config.androidBackendMode == AndroidBackendMode.forceGpu;
+          final activeCtx = _loadedContextSize ?? config.contextSize;
+          final maxSystemChars = isForceGpu
+              ? 3600
+              : (activeCtx >= 16384 ? 24000 : (activeCtx >= 8192 ? 13500 : 6000));
+          final maxHistoryChars = isForceGpu
+              ? 1600
+              : (activeCtx >= 16384 ? 6000 : (activeCtx >= 8192 ? 3600 : 2000));
+          final maxTotalConversationChars = isForceGpu
+              ? 7000
+              : (activeCtx >= 16384 ? 48000 : (activeCtx >= 8192 ? 26000 : 12500));
+          final maxToolReadChars = isForceGpu
+              ? 2400
+              : (activeCtx >= 16384 ? 20000 : (activeCtx >= 8192 ? 12000 : 5000));
+
+          var effectiveSystem = systemBuffer.toString().trim();
+          if (effectiveSystem.length > maxSystemChars) {
+            effectiveSystem = '${effectiveSystem.substring(0, maxSystemChars)}\n...[context trimmed to fit KV cache]';
+          }
+
+          final initialMessages = <Map<String, String>>[];
+          int cumulativeChars = effectiveSystem.length;
+          if (conversationHistory != null && conversationHistory.isNotEmpty) {
+            final recentHistory = conversationHistory.length > 6
+                ? conversationHistory.sublist(conversationHistory.length - 6)
+                : conversationHistory;
+            int historyChars = 0;
+            for (final msg in recentHistory) {
+              var cleanContent = DiffService.repairMissingSpaces(
+                DiffService.cleanSpecialTokens(msg.content),
+              ).trim();
+              if (cleanContent.isEmpty) continue;
+              if (cleanContent.length > 700) {
+                cleanContent = '${cleanContent.substring(0, 700)}...';
+              }
+              if (historyChars + cleanContent.length > maxHistoryChars) break;
+              historyChars += cleanContent.length;
+              cumulativeChars += cleanContent.length;
+              if (msg.sender == MessageSender.user) {
+                initialMessages.add({'role': 'user', 'text': cleanContent});
+              } else if (msg.sender == MessageSender.assistant) {
+                initialMessages.add({'role': 'model', 'text': cleanContent});
+              }
+            }
+          }
+
+          // Decide GPU vs CPU backend for Android LiteRT-LM (never affects OpenAI API endpoints)
+          final imageTokenOverhead = validImages.length * 600;
+          final estimatedInputTokens = ((cumulativeChars + prompt.length) ~/ 4) + imageTokenOverhead;
+          bool preferCpu;
+          switch (config.androidBackendMode) {
+            case AndroidBackendMode.forceCpu:
+              preferCpu = true;
+              break;
+            case AndroidBackendMode.forceGpu:
+              preferCpu = false;
+              break;
+            case AndroidBackendMode.auto:
+              final staysOnCpuForChat = _loadedIsCpu && initialMessages.isNotEmpty;
+              preferCpu = staysOnCpuForChat || estimatedInputTokens >= androidGpuSafeTokens;
+              if (preferCpu && !_loadedIsCpu) {
+                onBackendNotice?.call(
+                  'Context (~$estimatedInputTokens tokens) exceeded GPU safe limit — switching to CPU backend for accuracy.',
+                );
+              }
+              break;
+          }
+
           bool isLoaded = false;
           try {
-            isLoaded = await loadNativeModel(modelPath, contextSize: config.contextSize);
+            isLoaded = await loadNativeModel(
+              modelPath,
+              contextSize: config.contextSize,
+              preferCpu: preferCpu,
+            );
           } catch (_) {}
 
           if (isLoaded && _nativeEngineId != null) {
-            final validImages = (imagePaths ?? const <String>[])
-                .where((path) => path.isNotEmpty && File(path).existsSync())
-                .toList();
-            final hasAudio = audioPath != null &&
-                audioPath.isNotEmpty &&
-                File(audioPath).existsSync();
-
-            const defaultInstruction =
-                'You are Quill & Papyrus AI, a private on-device markdown assistant. Always output natural, grammatically correct English with proper spacing between words.';
-            final systemBuffer = StringBuffer(defaultInstruction);
-            if (systemPrompt != null && systemPrompt.isNotEmpty) {
-              systemBuffer.write('\n\n$systemPrompt');
-            }
-            final suppressToolsForAudio =
-                hasAudio && shouldSuppressToolsForAttachedAudio(prompt);
-            final toolsEnabled = ragEnabled &&
-                !suppressToolsForAudio &&
-                workspaceRoot != null &&
-                workspaceRoot.isNotEmpty;
-            if (toolsEnabled) {
-              String? activeDocRel;
-              if (currentDocUri != null && currentDocUri.isNotEmpty) {
-                final bundleRoot = TextBundleService.bundleRootForFile(currentDocUri);
-                final targetPath = bundleRoot ?? currentDocUri;
-                if (targetPath.startsWith(workspaceRoot)) {
-                  activeDocRel = p.relative(targetPath, from: workspaceRoot).replaceAll(r'\', '/');
-                } else {
-                  activeDocRel = p.basename(targetPath);
-                }
-              }
-              systemBuffer.write(
-                '\n\n${WorkspaceToolExecutor.buildToolInstructions(scopedFolderName: parentFolder, activeDocRelPath: activeDocRel)}',
-              );
-            }
-            if (hasAudio) {
-              systemBuffer.write(
-                '\n\nAn audio recording is already attached directly to this user message. Listen to and process the attached audio directly; do NOT call list_files, read_file, or transcribe_audio to search for this attached recording.',
-              );
-            }
-            if (ragContext.isNotEmpty && !suppressToolsForAudio) {
-              systemBuffer.write('\n\n$ragContext');
-            }
-
-            // Dynamically scale KV-cache budgets to the real allocated maxNumTokens (4K / 8K / 16K)
-            final activeCtx = _loadedContextSize ?? config.contextSize;
-            final maxSystemChars = activeCtx >= 16384
-                ? 24000
-                : (activeCtx >= 8192 ? 13500 : 6000);
-            final maxHistoryChars = activeCtx >= 16384
-                ? 6000
-                : (activeCtx >= 8192 ? 3600 : 2000);
-            final maxTotalConversationChars = activeCtx >= 16384
-                ? 48000
-                : (activeCtx >= 8192 ? 26000 : 12500);
-            final maxToolReadChars = activeCtx >= 16384
-                ? 20000
-                : (activeCtx >= 8192 ? 12000 : 5000);
-
-            var effectiveSystem = systemBuffer.toString().trim();
-            if (effectiveSystem.length > maxSystemChars) {
-              effectiveSystem = '${effectiveSystem.substring(0, maxSystemChars)}\n...[context trimmed to fit KV cache]';
-            }
-
-            final initialMessages = <Map<String, String>>[];
-            int cumulativeChars = effectiveSystem.length;
-            if (conversationHistory != null && conversationHistory.isNotEmpty) {
-              final recentHistory = conversationHistory.length > 6
-                  ? conversationHistory.sublist(conversationHistory.length - 6)
-                  : conversationHistory;
-              int historyChars = 0;
-              for (final msg in recentHistory) {
-                var cleanContent = DiffService.repairMissingSpaces(
-                  DiffService.cleanSpecialTokens(msg.content),
-                ).trim();
-                if (cleanContent.isEmpty) continue;
-                if (cleanContent.length > 700) {
-                  cleanContent = '${cleanContent.substring(0, 700)}...';
-                }
-                if (historyChars + cleanContent.length > maxHistoryChars) break;
-                historyChars += cleanContent.length;
-                cumulativeChars += cleanContent.length;
-                if (msg.sender == MessageSender.user) {
-                  initialMessages.add({'role': 'user', 'text': cleanContent});
-                } else if (msg.sender == MessageSender.assistant) {
-                  initialMessages.add({'role': 'model', 'text': cleanContent});
-                }
-              }
-            }
 
             String? convId;
             bool receivedToken = false;
@@ -1005,6 +1310,7 @@ class AiService {
                 initialMessages: initialMessages.isNotEmpty ? initialMessages : null,
                 temperature: config.temperature,
                 topP: config.topP,
+                topK: config.topK,
               );
 
               if (validImages.isNotEmpty || hasAudio) {
@@ -1018,21 +1324,98 @@ class AiService {
                         ? prompt.trim()
                         : (hasAudio
                             ? defaultAudioTranscriptionPrompt
-                            : 'Analyze this image and extract any text or key details into clean Markdown.'),
+                            : 'Analyze this image and transcribe all visible text into clean Markdown. If there are multiple columns or a two-page spread, transcribe EVERY column completely (left column first, then right column).'),
                   },
                 ];
-                final responseText = await _liteRtBridge.sendMessage(
+                final multimodalBuffer = StringBuffer();
+                final stream = _liteRtBridge.sendMessageStream(
                   conversationId: convId,
                   contents: contents,
                 );
-                final rawCleaned = DiffService.cleanSpecialTokens(responseText);
+                bool insideToolBlock = false;
+                String pendingTagTail = '';
+                await for (final raw in stream) {
+                  if (_cancelRequested) break;
+                  if (raw.isEmpty) continue;
+                  multimodalBuffer.write(raw);
+                  if (DiffService.hasRepetitionLoop(multimodalBuffer.toString())) {
+                    debugPrint('LiteRT-LM multimodal repetition loop detected; stopping generation.');
+                    break;
+                  }
+                  if (!toolsEnabled) {
+                    final safeOut = DiffService.cleanSpecialTokens(raw);
+                    if (safeOut.isNotEmpty) {
+                      receivedToken = true;
+                      yield safeOut;
+                    }
+                    continue;
+                  }
+                  if (insideToolBlock) continue;
+                  final combined = pendingTagTail + raw;
+                  final ltIndex = combined.indexOf('<');
+                  if (ltIndex == -1) {
+                    pendingTagTail = '';
+                    final safeOut = DiffService.cleanSpecialTokens(combined);
+                    if (safeOut.isNotEmpty) {
+                      receivedToken = true;
+                      yield safeOut;
+                    }
+                  } else {
+                    final before = combined.substring(0, ltIndex);
+                    final fromLt = combined.substring(ltIndex);
+                    if (before.isNotEmpty) {
+                      final safeBefore = DiffService.cleanSpecialTokens(before);
+                      if (safeBefore.isNotEmpty) {
+                        receivedToken = true;
+                        yield safeBefore;
+                      }
+                    }
+                    final lowerFromLt = fromLt.toLowerCase();
+                    const toolTagNames = [
+                      '<tool_call',
+                      '<create_note',
+                      '<append_to_note',
+                      '<replace_in_note',
+                      '<read_file',
+                      '<list_files',
+                      '<search_notes',
+                      '<find_by_tag',
+                      '<get_current_datetime',
+                      '<analyze_folder',
+                    ];
+                    final isToolStart = toolTagNames.any(lowerFromLt.startsWith);
+                    final isToolPrefix = toolTagNames.any((t) => '$t>'.startsWith(lowerFromLt));
+                    if (isToolStart || isToolPrefix) {
+                      if (isToolStart) {
+                        insideToolBlock = true;
+                        pendingTagTail = '';
+                      } else {
+                        pendingTagTail = fromLt;
+                      }
+                    } else {
+                      pendingTagTail = '';
+                      final safeRest = DiffService.cleanSpecialTokens(fromLt);
+                      if (safeRest.isNotEmpty) {
+                        receivedToken = true;
+                        yield safeRest;
+                      }
+                    }
+                  }
+                }
+                if (!insideToolBlock && pendingTagTail.isNotEmpty) {
+                  final safeTail = DiffService.cleanSpecialTokens(pendingTagTail);
+                  if (safeTail.isNotEmpty) {
+                    receivedToken = true;
+                    yield safeTail;
+                  }
+                }
+
+                final rawCleaned = DiffService.cleanSpecialTokens(multimodalBuffer.toString());
                 final multimodalToolCall = toolsEnabled
                     ? WorkspaceToolExecutor.extractToolCall(rawCleaned)
                     : null;
 
                 if (multimodalToolCall != null) {
-                  // If the model mistakenly tried to look up the already-attached audio clip
-                  // in the workspace, transcribe the attached file directly instead.
                   if (hasAudio && multimodalToolCall.name == 'transcribe_audio') {
                     final transcript = await transcribeAudio(
                       File(audioPath),
@@ -1051,27 +1434,22 @@ class AiService {
                       sceneSummarizer: summarizeFileScenes,
                       audioTranscriber: (audioFile) =>
                           transcribeAudio(audioFile, config: config),
+                      imageTranscriber: (paths, name) =>
+                          transcribeScannedPdfPages(paths, config: config, fileName: name),
                       onProposedEdit: onProposedEdit,
+                      onConfirmWrite: onConfirmWrite,
+                      onFileCreated: onFileCreated,
                       maxReadChars: maxToolReadChars,
                     );
                     if (exec.didModifyFiles) {
                       onWorkspaceModified?.call();
                     }
                     lastToolSummary = exec.result;
-                    final commentary = WorkspaceToolExecutor.stripToolCallBlocks(rawCleaned);
-                    final output = commentary.isNotEmpty
-                        ? '$commentary\n\n${exec.result}'
-                        : exec.result;
-                    if (output.isNotEmpty) {
+                    if (exec.result.isNotEmpty) {
+                      final hadPrior = receivedToken;
                       receivedToken = true;
-                      yield output;
+                      yield hadPrior ? '\n\n${exec.result}' : exec.result;
                     }
-                  }
-                } else {
-                  final text = WorkspaceToolExecutor.stripToolCallBlocks(rawCleaned);
-                  if (text.isNotEmpty) {
-                    receivedToken = true;
-                    yield text;
                   }
                 }
               } else {
@@ -1198,7 +1576,11 @@ class AiService {
                       sceneSummarizer: summarizeFileScenes,
                       audioTranscriber: (audioFile) =>
                           transcribeAudio(audioFile, config: config),
+                      imageTranscriber: (paths, name) =>
+                          transcribeScannedPdfPages(paths, config: config, fileName: name),
                       onProposedEdit: onProposedEdit,
+                      onConfirmWrite: onConfirmWrite,
+                      onFileCreated: onFileCreated,
                       maxReadChars: maxToolReadChars,
                     );
                     if (exec.didModifyFiles) {
@@ -1260,9 +1642,9 @@ class AiService {
           }
         }
       }
-    } else if (_isDesktopLocalServer) {
-      String? modelPath = config.customModelPath;
-      if (modelPath == null || modelPath.isEmpty) {
+    } else if (_isDesktopLocalServer || config.useLmStudio) {
+      String? modelPath = _isDesktopLocalServer ? config.customModelPath : null;
+      if (_isDesktopLocalServer && (modelPath == null || modelPath.isEmpty)) {
         modelPath = _loadedModelPath ?? await resolveModelPath(config);
       }
 
@@ -1273,7 +1655,7 @@ class AiService {
 
       final lmBaseUrl = AiModelConfig.normalizeLmStudioUrl(config.lmStudioBaseUrl);
 
-      // 1. If user explicitly enabled LM Studio linking, prioritize their configured IP / API key
+      // 1. If user explicitly enabled OpenAI-compatible / LM Studio endpoint, prioritize their configured IP / API key
       if (config.useLmStudio) {
         final lmReady = await _checkEndpointResponding(
           Uri.parse('$lmBaseUrl/v1/models'),
@@ -1287,19 +1669,23 @@ class AiService {
           activeModelId = config.lmStudioModelId.trim().isNotEmpty
               ? config.lmStudioModelId.trim()
               : _lmStudioActiveModelId;
+        } else {
+          _isLmStudioConnected = false;
+          yield '⚠️ Could not reach OpenAI-compatible server at $lmBaseUrl. Verify Tailscale/LAN connectivity and that your model server is running, or disable the remote endpoint in AI Settings to use on-device AI.';
+          return;
         }
       }
 
-      // 2. Otherwise check running bundled llama-server
-      if (!serverReady && _windowsServerProcess != null) {
+      // 2. Otherwise check running bundled llama-server (Desktop only)
+      if (!serverReady && _isDesktopLocalServer && _windowsServerProcess != null) {
         if (await _checkPortResponding(_windowsServerPort, '/health')) {
           serverReady = true;
           activeBaseUrl = 'http://127.0.0.1:$_windowsServerPort';
         }
       }
 
-      // 3. Fallback: auto-detect external LM Studio on configured URL (default 127.0.0.1:1234)
-      if (!serverReady) {
+      // 3. Fallback: auto-detect external LM Studio on configured URL (Desktop only, default 127.0.0.1:1234)
+      if (!serverReady && _isDesktopLocalServer) {
         final extReady = await _checkEndpointResponding(
           Uri.parse('$lmBaseUrl/v1/models'),
           apiKey: config.lmStudioApiKey,
@@ -1314,8 +1700,9 @@ class AiService {
         }
       }
 
-      // 4. Load native llama-server on demand if local GGUF model path is available
+      // 4. Load native llama-server on demand if local GGUF model path is available (Desktop only)
       if (!serverReady &&
+          _isDesktopLocalServer &&
           !config.useLmStudio &&
           modelPath != null &&
           modelPath.isNotEmpty &&
@@ -1333,8 +1720,7 @@ class AiService {
             File(audioPath).existsSync();
         final suppressToolsForAudio =
             hasAudio && shouldSuppressToolsForAttachedAudio(prompt);
-        final toolsEnabled = ragEnabled &&
-            !suppressToolsForAudio &&
+        final toolsEnabled = !suppressToolsForAudio &&
             workspaceRoot != null &&
             workspaceRoot.isNotEmpty;
 
@@ -1377,6 +1763,7 @@ class AiService {
 
         bool receivedToken = false;
         String? lastToolSummary;
+        String? desktopError;
         final toolLoopHistory = List<ChatMessage>.from(conversationHistory ?? const <ChatMessage>[]);
         var nextTurnPrompt = prompt;
         const maxToolRounds = 5;
@@ -1487,7 +1874,11 @@ class AiService {
                 sceneSummarizer: summarizeFileScenes,
                 audioTranscriber: (audioFile) =>
                     transcribeAudio(audioFile, config: config),
+                imageTranscriber: (paths, name) =>
+                    transcribeScannedPdfPages(paths, config: config, fileName: name),
                 onProposedEdit: onProposedEdit,
+                onConfirmWrite: onConfirmWrite,
+                onFileCreated: onFileCreated,
                 maxReadChars: maxToolReadChars,
               );
               if (exec.didModifyFiles) {
@@ -1536,13 +1927,20 @@ class AiService {
             }
             break;
           }
-        } catch (_) {}
+        } catch (e) {
+          desktopError = e.toString();
+          debugPrint('OpenAI/Desktop stream error: $e');
+        }
 
         if (receivedToken) {
           return;
         }
         if (lastToolSummary != null && lastToolSummary.isNotEmpty) {
           yield lastToolSummary;
+          return;
+        }
+        if (config.useLmStudio) {
+          yield '⚠️ OpenAI endpoint ($activeBaseUrl) returned no output${desktopError != null ? ': $desktopError' : '. Verify a vision-capable model is loaded if sending images or scanned PDFs.'}';
           return;
         }
       }
@@ -1580,11 +1978,9 @@ class AiService {
     List<String>? imagePaths,
     String? audioPath,
   }) async* {
-    const defaultInstruction =
-        'You are Quill & Papyrus AI, a personal on-device markdown writing assistant. Always output natural, grammatically correct English with proper spacing between words.';
     final effectiveSystem = (systemPrompt != null && systemPrompt.isNotEmpty)
-        ? '$defaultInstruction\n\n$systemPrompt'
-        : defaultInstruction;
+        ? '$baseSystemPrompt\n\n$systemPrompt'
+        : baseSystemPrompt;
 
     final systemWithRag = StringBuffer();
     systemWithRag.writeln(effectiveSystem);
@@ -1657,26 +2053,57 @@ class AiService {
       'messages': messages,
       'temperature': config.temperature,
       'top_p': config.topP,
+      if (!config.useLmStudio) 'top_k': config.topK,
       'max_tokens': config.maxTokens > 0 ? config.maxTokens : 2048,
       'stream': true,
+      'stream_options': {'include_usage': true},
     };
 
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 10);
     try {
-      final request = await client.postUrl(Uri.parse('$baseUrl/v1/chat/completions'));
-      request.headers.contentType = ContentType.json;
-      if (apiKey.trim().isNotEmpty) {
-        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
+      Future<HttpClientResponse> sendCompletion(Map<String, dynamic> body) async {
+        final request = await client.postUrl(Uri.parse('$baseUrl/v1/chat/completions'));
+        request.headers.contentType = ContentType.json;
+        if (apiKey.trim().isNotEmpty) {
+          request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
+        }
+        request.write(jsonEncode(body));
+        return request.close();
       }
-      request.write(jsonEncode(payload));
-      final response = await request.close();
+
+      var response = await sendCompletion(payload);
+      // Fallback for servers that reject `stream_options` with HTTP 400
+      if (response.statusCode == 400) {
+        await response.drain<void>();
+        final fallbackPayload = Map<String, dynamic>.from(payload)..remove('stream_options');
+        response = await sendCompletion(fallbackPayload);
+      }
 
       if (response.statusCode != 200) {
+        String errDetail = '';
+        try {
+          final errBody = await response.transform(utf8.decoder).join().timeout(const Duration(seconds: 3));
+          final decoded = jsonDecode(errBody);
+          if (decoded is Map && decoded['error'] is Map && decoded['error']['message'] != null) {
+            errDetail = decoded['error']['message'].toString();
+          } else if (decoded is Map && decoded['error'] != null) {
+            errDetail = decoded['error'].toString();
+          } else {
+            errDetail = errBody.trim();
+          }
+          if (errDetail.length > 260) {
+            errDetail = '${errDetail.substring(0, 260)}…';
+          }
+        } catch (_) {}
         if (response.statusCode == 401 || response.statusCode == 403) {
           yield '⚠️ Authentication failed (HTTP ${response.statusCode}) connecting to $baseUrl. Please verify your LM Studio API key in AI Settings.';
         } else if (hasAudio) {
-          yield '⚠️ The local desktop AI server ($baseUrl) rejected the audio payload (HTTP ${response.statusCode}). Load a multimodal audio-capable model (such as Gemma 4 E2B/E4B with audio projector) to transcribe voice memos on desktop.';
+          yield '⚠️ The local desktop AI server ($baseUrl) rejected the audio payload (HTTP ${response.statusCode}${errDetail.isNotEmpty ? ': $errDetail' : ''}). Load a multimodal audio-capable model (such as Gemma 4 E2B/E4B with audio projector) to transcribe voice memos on desktop.';
+        } else if (validImages.isNotEmpty) {
+          yield '⚠️ OpenAI endpoint ($baseUrl) rejected the image/scanned-PDF request (HTTP ${response.statusCode}${errDetail.isNotEmpty ? ': $errDetail' : ''}). Ensure a vision-capable model (with mmproj/vision enabled) is loaded on the server.';
+        } else {
+          yield '⚠️ OpenAI endpoint ($baseUrl) returned HTTP ${response.statusCode}${errDetail.isNotEmpty ? ': $errDetail' : ''}.';
         }
         return;
       }
@@ -1690,14 +2117,39 @@ class AiService {
           if (dataStr == '[DONE]') break;
           try {
             final json = jsonDecode(dataStr);
-            final choices = json['choices'] as List?;
-            if (choices != null && choices.isNotEmpty) {
-              final delta = choices[0]['delta'] as Map<String, dynamic>?;
-              final content = delta?['content'] as String?;
-              if (content != null && content.isNotEmpty) {
-                final cleaned = DiffService.cleanSpecialTokens(content);
-                if (cleaned.isNotEmpty) {
-                  yield cleaned;
+            if (json is Map) {
+              final usage = json['usage'];
+              if (usage is Map) {
+                final promptTokens = (usage['prompt_tokens'] as num?)?.toInt();
+                final completionTokens = (usage['completion_tokens'] as num?)?.toInt();
+                final totalTokens = (usage['total_tokens'] as num?)?.toInt();
+                if (promptTokens != null && promptTokens > 0) {
+                  _lastServerPromptTokens = promptTokens;
+                }
+                if (totalTokens != null && totalTokens > 0) {
+                  _lastServerTotalTokens = totalTokens;
+                } else if (promptTokens != null && completionTokens != null) {
+                  _lastServerTotalTokens = promptTokens + completionTokens;
+                }
+              } else if (json['timings'] is Map) {
+                final timings = json['timings'] as Map;
+                final promptN = (timings['prompt_n'] as num?)?.toInt();
+                final predN = (timings['predicted_n'] as num?)?.toInt();
+                if (promptN != null && promptN > 0) {
+                  _lastServerPromptTokens = promptN;
+                  _lastServerTotalTokens = promptN + (predN ?? 0);
+                }
+              }
+
+              final choices = json['choices'] as List?;
+              if (choices != null && choices.isNotEmpty) {
+                final delta = choices[0]['delta'] as Map<String, dynamic>?;
+                final content = delta?['content'] as String?;
+                if (content != null && content.isNotEmpty) {
+                  final cleaned = DiffService.cleanSpecialTokens(content);
+                  if (cleaned.isNotEmpty) {
+                    yield cleaned;
+                  }
                 }
               }
             }
@@ -1802,7 +2254,7 @@ class AiService {
     bool ready = isModelLoaded;
     if (!ready) {
       final lmBaseUrl = AiModelConfig.normalizeLmStudioUrl(config.lmStudioBaseUrl);
-      if (_isDesktopLocalServer &&
+      if ((_isDesktopLocalServer || config.useLmStudio) &&
           await _checkEndpointResponding(Uri.parse('$lmBaseUrl/v1/models'), apiKey: config.lmStudioApiKey)) {
         ready = true;
       } else {
@@ -1837,10 +2289,108 @@ class AiService {
     final cleaned = DiffService.repairMissingSpaces(
       DiffService.cleanSpecialTokens(buffer.toString()).trim(),
     ).trim();
-    if (cleaned.isEmpty) {
+
+    final missingAudio = isMissingAudioResponse(cleaned);
+    if (cleaned.isEmpty || missingAudio) {
+      if (config.useLmStudio) {
+        final localConfig = config.copyWith(useLmStudio: false);
+        final fallbackTranscript = await _tryLocalAudioFallback(audioFile, localConfig);
+        if (fallbackTranscript != null &&
+            fallbackTranscript.isNotEmpty &&
+            !isMissingAudioResponse(fallbackTranscript)) {
+          return fallbackTranscript;
+        }
+        final lmBaseUrl = AiModelConfig.normalizeLmStudioUrl(config.lmStudioBaseUrl);
+        throw StateError(
+          'The connected AI server ($lmBaseUrl) did not receive or does not support audio attachments '
+          '(LM Studio currently ignores input_audio). Load an on-device Gemma 4 model or connect to '
+          'llama-server with a multimodal mmproj projector to transcribe voice memos.',
+        );
+      }
+      if (missingAudio) {
+        throw StateError(
+          'The AI model did not receive the audio attachment. Ensure a multimodal audio-capable Gemma 4 model is loaded.',
+        );
+      }
       throw StateError('The AI model returned an empty transcription.');
     }
     return cleaned;
+  }
+
+  Future<String?> _tryLocalAudioFallback(
+    File audioFile,
+    AiModelConfig localConfig,
+  ) async {
+    if (_localAudioFallback != null) {
+      final result = await _localAudioFallback(audioFile, localConfig);
+      return result?.trim();
+    }
+    if (!Platform.isAndroid) return null;
+
+    String? modelPath = isValidModelPathForPlatform(localConfig.customModelPath)
+        ? localConfig.customModelPath
+        : null;
+    modelPath ??= isValidModelPathForPlatform(_loadedModelPath)
+        ? _loadedModelPath
+        : await resolveModelPath(localConfig);
+    if (modelPath == null || modelPath.isEmpty || !await File(modelPath).exists()) {
+      return null;
+    }
+
+    final loaded = await loadNativeModel(
+      modelPath,
+      contextSize: localConfig.contextSize,
+    );
+    if (!loaded || _nativeEngineId == null) return null;
+
+    final fallbackBuffer = StringBuffer();
+    await for (final token in generateStream(
+      prompt: defaultAudioTranscriptionPrompt,
+      config: localConfig.copyWith(customModelPath: modelPath),
+      ragEnabled: false,
+      audioPath: audioFile.path,
+    )) {
+      fallbackBuffer.write(token);
+    }
+
+    return DiffService.repairMissingSpaces(
+      DiffService.cleanSpecialTokens(fallbackBuffer.toString()).trim(),
+    ).trim();
+  }
+
+  /// Transcribes rasterized scanned PDF page images one page at a time using Gemma 4 Vision.
+  Future<String> transcribeScannedPdfPages(
+    List<String> imagePaths, {
+    AiModelConfig config = const AiModelConfig(),
+    String? fileName,
+  }) async {
+    if (imagePaths.isEmpty) return '';
+    final sections = <String>[];
+    for (int i = 0; i < imagePaths.length; i++) {
+      final imgPath = imagePaths[i];
+      if (!await File(imgPath).exists()) continue;
+      final buf = StringBuffer();
+      await for (final token in generateStream(
+        prompt:
+            'Transcribe ALL visible text from this scanned PDF page accurately into clean Markdown. If the page has multiple columns, a table, or a two-page spread, transcribe EVERY column completely from top to bottom (left column first, then right column — do NOT stop after the first column). Preserve headings, lists, and exact wording without adding commentary.',
+        config: config,
+        ragEnabled: false,
+        imagePaths: [imgPath],
+      )) {
+        buf.write(token);
+      }
+      final pageText = DiffService.trimRepetitionLoop(
+        DiffService.cleanSpecialTokens(buf.toString()).trim(),
+      );
+      if (pageText.isNotEmpty) {
+        if (imagePaths.length > 1) {
+          sections.add('## Page ${i + 1}\n\n$pageText');
+        } else {
+          sections.add(pageText);
+        }
+      }
+    }
+    return sections.join('\n\n').trim();
   }
 
   /// Analyzes a journal page image or PDF capture with Gemma Vision/LLM prompt to transcribe text and detect drawings

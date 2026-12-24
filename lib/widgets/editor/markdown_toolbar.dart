@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
@@ -23,6 +24,7 @@ import 'package:quill_papyrus_ai/widgets/dialogs/snapshot_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/snippet_inserter_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/template_generator_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/template_manager_dialog.dart';
+import 'package:quill_papyrus_ai/widgets/dialogs/windows_camera_scan_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/theme_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/voice_recorder_sheet.dart';
 import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
@@ -741,7 +743,6 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
     final converted = TypographyService.instance.applySmartTypography(text);
     if (converted != text) {
       widget.controller.text = converted;
-      ref.read(editorProvider.notifier).updateContent(converted);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: GruvboxColors.bg1,
@@ -763,7 +764,7 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
         context,
         fileUri: activeTab.uri,
         fileName: activeTab.fileName,
-        currentContent: widget.controller.text,
+        currentContent: activeTab.content,
       );
     }
   }
@@ -1081,9 +1082,10 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
         final prefix = needsNewline ? '\n\n' : '\n';
         final insertion = '$prefix$finalContent\n';
         final updated = text.replaceRange(insertPos, insertPos, insertion);
-        ref.read(editorProvider.notifier).updateContent(updated);
-        widget.controller.text = updated;
-        widget.controller.selection = TextSelection.collapsed(offset: insertPos + insertion.length);
+        widget.controller.value = TextEditingValue(
+          text: updated,
+          selection: TextSelection.collapsed(offset: insertPos + insertion.length),
+        );
 
         if (context.mounted) {
           ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -1196,7 +1198,6 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
       if (_insertDirectly) {
         final updated = latestTab.content.replaceRange(0, fmEnd, replacement);
         ref.read(editorProvider.notifier).updateContent(updated);
-        widget.controller.text = updated;
 
         if (context.mounted) {
           ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -1351,22 +1352,70 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
     }
 
     try {
-      final result = await FilePickerPlatform.instance.pickFiles(
-        dialogTitle: imagesOnly ? 'Select Image to Insert' : 'Select File or Media to Attach',
-        type: imagesOnly ? FileType.custom : FileType.any,
-        allowedExtensions: imagesOnly ? ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'] : null,
-      );
-      if (result.isEmpty || result.first.path == null) return;
+      String? sourcePath;
+      if (imagesOnly && (Platform.isAndroid || Platform.isWindows)) {
+        final choice = await showModalBottomSheet<String>(
+          context: context,
+          useSafeArea: true,
+          backgroundColor: GruvboxColors.bg1,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+          ),
+          builder: (sheetCtx) => SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    leading: Icon(Icons.photo_camera_outlined, color: GruvboxColors.aqua),
+                    title: Text('Take Photo with Camera', style: TextStyle(color: GruvboxColors.fg, fontSize: 14)),
+                    subtitle: Text('Snap a photo and embed it into this document', style: TextStyle(color: GruvboxColors.gray, fontSize: 11)),
+                    onTap: () => Navigator.pop(sheetCtx, 'camera'),
+                  ),
+                  ListTile(
+                    leading: Icon(Icons.photo_library_outlined, color: GruvboxColors.yellow),
+                    title: Text('Choose Image from Device', style: TextStyle(color: GruvboxColors.fg, fontSize: 14)),
+                    subtitle: Text('Select an existing image file', style: TextStyle(color: GruvboxColors.gray, fontSize: 11)),
+                    onTap: () => Navigator.pop(sheetCtx, 'file'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        if (choice == null || !mounted) return;
+        if (choice == 'camera') {
+          if (Platform.isWindows) {
+            if (!context.mounted) return;
+            sourcePath = await WindowsCameraScanDialog.captureSinglePhoto(context);
+          } else {
+            const channel = MethodChannel('com.jessiejensen.quill_papyrus_ai/document_scanner');
+            sourcePath = await channel.invokeMethod<String>('capturePhoto');
+          }
+          if (sourcePath == null || sourcePath.isEmpty) return;
+        }
+      }
+
+      if (sourcePath == null) {
+        final result = await FilePickerPlatform.instance.pickFiles(
+          dialogTitle: imagesOnly ? 'Select Image to Insert' : 'Select File or Media to Attach',
+          type: imagesOnly ? FileType.custom : FileType.any,
+          allowedExtensions: imagesOnly ? ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'] : null,
+        );
+        if (result.isEmpty || result.first.path == null) return;
+        sourcePath = result.first.path!;
+      }
 
       final workspaceRoot = ref.read(workspaceProvider).rootUri;
       final imported = await TextBundleService.importAttachmentForDocument(
-        sourceFilePath: result.first.path!,
+        sourceFilePath: sourcePath,
         docUri: activeTab.uri,
         workspaceRoot: workspaceRoot,
       );
 
+      if (!mounted) return;
       _insertText('\n${imported.markdownEmbed}\n');
-      ref.read(editorProvider.notifier).updateContent(widget.controller.text);
       await ref.read(workspaceProvider.notifier).refreshWorkspace();
 
       if (context.mounted) {
@@ -1642,6 +1691,7 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
 
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: activeTheme.bg1,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(12)),

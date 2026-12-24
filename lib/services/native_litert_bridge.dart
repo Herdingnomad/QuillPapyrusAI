@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
 
-/// Direct Dart bridge to our native Android `LiteRtLmBridge` (calling `litertlm-android:0.10.0`
-/// with explicit `maxNumTokens`, `visionBackend`, and `audioBackend`).
+/// Direct Dart bridge to our native Android `LiteRtLmBridge` (calling `litertlm-android:0.21.0`
+/// with explicit `maxNumTokens`, `visionBackend`, `audioBackend`, and `ThinkingConfig`).
 class NativeLiteRtBridge {
   static const MethodChannel _methodChannel =
       MethodChannel('com.jessiejensen.quill_papyrus_ai/litert_lm');
@@ -39,9 +39,9 @@ class NativeLiteRtBridge {
     required String engineId,
     String? systemInstruction,
     List<Map<String, String>>? initialMessages,
-    double temperature = 0.7,
-    double topP = 0.9,
-    int topK = 40,
+    double temperature = 0.55,
+    double topP = 0.95,
+    int topK = 64,
   }) async {
     final id = await _methodChannel.invokeMethod<String>('createConversation', {
       'engineId': engineId,
@@ -73,10 +73,12 @@ class NativeLiteRtBridge {
   Future<String> sendMessage({
     required String conversationId,
     required List<Map<String, dynamic>> contents,
+    bool enableThinking = false,
   }) async {
     final result = await _methodChannel.invokeMethod<Map>('sendMessage', {
       'conversationId': conversationId,
       'contents': contents,
+      'enableThinking': enableThinking,
     });
     return (result?['text'] as String?) ?? '';
   }
@@ -84,6 +86,7 @@ class NativeLiteRtBridge {
   Stream<String> sendMessageStream({
     required String conversationId,
     required List<Map<String, dynamic>> contents,
+    bool enableThinking = false,
   }) {
     final controller = StreamController<String>();
     StreamSubscription<dynamic>? sub;
@@ -119,6 +122,7 @@ class NativeLiteRtBridge {
     _methodChannel.invokeMethod('startMessageStream', {
       'conversationId': conversationId,
       'contents': contents,
+      'enableThinking': enableThinking,
     }).catchError((Object err, StackTrace st) {
       if (!controller.isClosed) {
         controller.addError(err, st);

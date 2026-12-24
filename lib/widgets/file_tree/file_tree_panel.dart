@@ -1568,6 +1568,7 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
 
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: GruvboxColors.bg1,
       builder: (sheetCtx) => SafeArea(
         child: Wrap(
@@ -1739,6 +1740,7 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
 
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: GruvboxColors.bg1,
       builder: (sheetCtx) => SafeArea(
         child: Wrap(

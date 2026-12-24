@@ -61,7 +61,12 @@ app.*.map.json
 
 # Local agent skills & customizations
 /.agents/
+/AGENTS.md
 
-# Local git-ignored documentation
+# Local git-ignored documentation & internal planning
 /docs_local/
+/docs/adr/
+/docs/html_support_plan.md
+/design.md
+/plan.md
 

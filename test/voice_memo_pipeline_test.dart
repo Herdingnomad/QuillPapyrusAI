@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:quill_papyrus_ai/models/ai_model_config.dart';
 import 'package:quill_papyrus_ai/models/editor_tab.dart';
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
@@ -99,11 +101,12 @@ void main() {
       expect(res.result, contains('Legacy M4A memo transcript.'));
     });
 
-    test('buildToolInstructions documents transcribe_audio tool and activeDocRelPath', () {
+    test('buildToolInstructions documents read_file audio support and activeDocRelPath without redundant transcribe_audio', () {
       final instructions = WorkspaceToolExecutor.buildToolInstructions(
         activeDocRelPath: 'Chapters/Chapter1.md',
       );
-      expect(instructions, contains('transcribe_audio'));
+      expect(instructions, isNot(contains('transcribe_audio')));
+      expect(instructions, contains('read_file'));
       expect(instructions, contains('Chapters/Chapter1.md'));
     });
 
@@ -222,6 +225,165 @@ void main() {
         throwsA(isA<StateError>()),
       );
     });
+
+    test('isMissingAudioResponse detects missing/rejected audio refusals without false positives', () {
+      expect(AiService.isMissingAudioResponse("I don't see any audio attached."), isTrue);
+      expect(
+        AiService.isMissingAudioResponse("I don't see an audio file attached to your message. Please provide it."),
+        isTrue,
+      );
+      expect(AiService.isMissingAudioResponse('There is no audio attached to transcribe.'), isTrue);
+      expect(AiService.isMissingAudioResponse('Please attach the audio recording first.'), isTrue);
+      expect(AiService.isMissingAudioResponse("I can't hear or access any audio in this chat."), isTrue);
+      expect(
+        AiService.isMissingAudioResponse(
+          '⚠️ The local desktop AI server (http://127.0.0.1:1234) rejected the audio payload (HTTP 400).',
+        ),
+        isTrue,
+      );
+
+      // Legitimate transcripts mentioning "audio" must NOT be flagged
+      expect(AiService.isMissingAudioResponse('- [ ] Milk\n- [ ] Eggs\n- [ ] Audio cable'), isFalse);
+      expect(
+        AiService.isMissingAudioResponse('Remember to check the audio levels before recording tomorrow.'),
+        isFalse,
+      );
+    });
+
+    test('transcribeAudio throws clear error instead of saving refusal when LM Studio drops input_audio', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      server.listen((HttpRequest req) async {
+        if (req.uri.path == '/v1/models') {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({'data': [{'id': 'google/gemma-4-e4b'}]}));
+          await req.response.close();
+        } else if (req.uri.path == '/v1/chat/completions') {
+          await utf8.decoder.bind(req).join();
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'text/event-stream');
+          req.response.write(
+            'data: {"choices":[{"delta":{"content":"I don\'t see any audio attached. Please provide the audio file."}}]}\n\n',
+          );
+          req.response.write('data: [DONE]\n\n');
+          await req.response.close();
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+          await req.response.close();
+        }
+      });
+
+      final wav = File(p.join(tempDir.path, 'grocery.wav'))
+        ..writeAsBytesSync(List<int>.filled(128, 7));
+      final ai = AiService();
+      final config = AiModelConfig(
+        useLmStudio: true,
+        lmStudioBaseUrl: '127.0.0.1:${server.port}',
+      );
+
+      await expectLater(
+        () => ai.transcribeAudio(wav, config: config),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('audio'), contains('LM Studio')),
+          ),
+        ),
+      );
+    });
+
+    test('transcribeAudio falls back to local audio transcriber when remote server drops input_audio', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      server.listen((HttpRequest req) async {
+        if (req.uri.path == '/v1/models') {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({'data': [{'id': 'google/gemma-4-e4b'}]}));
+          await req.response.close();
+        } else if (req.uri.path == '/v1/chat/completions') {
+          await utf8.decoder.bind(req).join();
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'text/event-stream');
+          req.response.write(
+            'data: {"choices":[{"delta":{"content":"I don\'t see any audio attached."}}]}\n\n',
+          );
+          req.response.write('data: [DONE]\n\n');
+          await req.response.close();
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+          await req.response.close();
+        }
+      });
+
+      final wav = File(p.join(tempDir.path, 'grocery_fallback.wav'))
+        ..writeAsBytesSync(List<int>.filled(128, 9));
+      bool fallbackCalled = false;
+      final ai = AiService(
+        onLocalAudioFallback: (file, cfg) async {
+          fallbackCalled = true;
+          expect(cfg.useLmStudio, isFalse);
+          expect(file.path, equals(wav.path));
+          return '- [ ] Milk\n- [ ] Eggs\n- [ ] Bread';
+        },
+      );
+      final config = AiModelConfig(
+        useLmStudio: true,
+        lmStudioBaseUrl: '127.0.0.1:${server.port}',
+      );
+
+      final transcript = await ai.transcribeAudio(wav, config: config);
+      expect(fallbackCalled, isTrue);
+      expect(transcript, equals('- [ ] Milk\n- [ ] Eggs\n- [ ] Bread'));
+    });
+
+    test('transcribeAudio returns remote transcript directly when server supports input_audio', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      server.listen((HttpRequest req) async {
+        if (req.uri.path == '/v1/models') {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({'data': [{'id': 'gemma-4-e4b'}]}));
+          await req.response.close();
+        } else if (req.uri.path == '/v1/chat/completions') {
+          await utf8.decoder.bind(req).join();
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'text/event-stream');
+          req.response.write(
+            'data: {"choices":[{"delta":{"content":"- [ ] Apples\\n- [ ] Coffee"}}]}\n\n',
+          );
+          req.response.write('data: [DONE]\n\n');
+          await req.response.close();
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+          await req.response.close();
+        }
+      });
+
+      final wav = File(p.join(tempDir.path, 'grocery_ok.wav'))
+        ..writeAsBytesSync(List<int>.filled(128, 5));
+      bool fallbackCalled = false;
+      final ai = AiService(
+        onLocalAudioFallback: (file, cfg) async {
+          fallbackCalled = true;
+          return 'should not be called';
+        },
+      );
+      final config = AiModelConfig(
+        useLmStudio: true,
+        lmStudioBaseUrl: '127.0.0.1:${server.port}',
+      );
+
+      final transcript = await ai.transcribeAudio(wav, config: config);
+      expect(fallbackCalled, isFalse);
+      expect(transcript, equals('- [ ] Apples\n- [ ] Coffee'));
+    });
   });
 
   group('VoiceRecorderSheet & EditorTab Audio Contracts', () {
@@ -287,16 +449,13 @@ void main() {
         typedText: '',
         transcript: 'Change the title to Chapter Two',
       );
-      expect(spokenOnly, contains('ALREADY been transcribed'));
-      expect(spokenOnly, contains('Do NOT ask for an audio file'));
-      expect(spokenOnly, contains('Change the title to Chapter Two'));
+      expect(spokenOnly, equals('Change the title to Chapter Two'));
 
       final typedAndSpoken = AiNotifier.composeVoicePrompt(
         typedText: 'Apply this to the opening:',
         transcript: 'Make it more mysterious',
       );
-      expect(typedAndSpoken, startsWith('Apply this to the opening:'));
-      expect(typedAndSpoken, contains('Make it more mysterious'));
+      expect(typedAndSpoken, equals('Apply this to the opening:\n\nMake it more mysterious'));
     });
 
     test('defaultAudioTranscriptionPrompt does not force action items', () {

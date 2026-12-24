@@ -45,8 +45,31 @@ class ProposedNoteEdit {
 /// Callback invoked when `replace_in_note` prepares an inline diff for user Accept/Reject review.
 typedef OnProposedNoteEdit = Future<void> Function(ProposedNoteEdit edit);
 
+/// Pending `create_note` or `append_to_note` write action awaiting user approval.
+class PendingWriteToolAction {
+  final String toolName;
+  final String displayPath;
+  final String content;
+
+  const PendingWriteToolAction({
+    required this.toolName,
+    required this.displayPath,
+    required this.content,
+  });
+
+  bool get isCreate => toolName == 'create_note';
+  bool get isAppend => toolName == 'append_to_note';
+}
+
+/// Callback invoked before `create_note` or `append_to_note` writes to disk.
+/// Returns `true` if the user approves the write, or `false` to cancel.
+typedef OnConfirmWriteTool = Future<bool> Function(PendingWriteToolAction action);
+
 /// Callback invoked when `transcribe_audio` or `read_file` transcribes a workspace audio file.
 typedef AudioTranscriber = Future<String> Function(File audioFile);
+
+/// Callback invoked when `read_file` encounters a scanned/image-only PDF and rasterizes its pages.
+typedef ImageTranscriber = Future<String> Function(List<String> imagePaths, String fileName);
 
 /// Executes the 7 local, air-gapped workspace tools on behalf of the on-device AI:
 /// 1. `list_files`
@@ -66,52 +89,39 @@ class WorkspaceToolExecutor {
     String? activeDocRelPath,
   }) {
     final scopeHint = (scopedFolderName != null && scopedFolderName.isNotEmpty)
-        ? 'Active folder scope: "$scopedFolderName".'
-        : 'Active scope: entire workspace.';
+        ? 'Scope: "$scopedFolderName".'
+        : 'Scope: entire workspace.';
     final activeDocHint = (activeDocRelPath != null && activeDocRelPath.isNotEmpty)
-        ? ' Currently open active document: "$activeDocRelPath" (when the user refers to "this file", "this document", "this note", or "here", ALWAYS use path="$activeDocRelPath").'
+        ? ' Active doc: "$activeDocRelPath" (already in Active Document Context; use path="$activeDocRelPath" for "this note/file").'
         : '';
-    return '''You have local workspace tools to inspect, search, read, and safely create/append notes. $scopeHint$activeDocHint
-When calling a read/search tool, output ONLY a tool call block in this exact format:
-<tool_call>{"name": "TOOL_NAME", "arguments": {...}}</tool_call>
+    return '''Local workspace tools ($scopeHint$activeDocHint Notes may be `.md` or `.textbundle`).
+Policy: Default to answering directly in chat. Call read/search tools automatically whenever needed to answer questions about the workspace or date/time (check Active Document Context first). Do NOT call any write tool unless the user explicitly asks to create, save, append, or edit a file. When calling a tool, output ONLY the tool block with no prose before it.
 
-When creating or appending a note (especially long/detailed markdown), prefer the block format with NO JSON escaping:
-<create_note path="folder/note.md">
-# Markdown content here
-</create_note>
-or:
-<append_to_note path="folder/note.md">
-Additional markdown content here
-</append_to_note>
+Read/search format: <tool_call>{"name":"TOOL","arguments":{...}}</tool_call>
+Example: <tool_call>{"name":"list_files","arguments":{}}</tool_call>
+1. list_files: {"folder":"optional"} — list notes, PDFs, and audio files.
+2. search_notes: {"query":"keywords","folder":"optional"} — search note text.
+3. read_file: {"path":"rel/path"} — read `.md`/`.textbundle`, extract PDF text, or transcribe audio (`.wav`/`.m4a`/`.mp3`/`.aac`).
+4. find_by_tag: {"tag":"name_without_hash"} — find notes by tag/topic.
+5. get_current_datetime: {} — return current local date and time.
+6. analyze_folder: {"folder":"optional","mode":"scenes|duplicates|overview"} — bulk-scan a folder (use mode="scenes" for continuity/similar events across chapters instead of reading files one by one).
 
-When updating or editing a specific section inside an existing note (opens an inline diff for the user to Accept/Reject):
-<replace_in_note path="folder/note.md">
-<find>exact existing line or paragraph to change</find>
-<replace>updated line or paragraph</replace>
-</replace_in_note>
+Write tools (raw tags, no JSON escaping; only on explicit user request; format lists/tasks with Markdown headings, - bullets, or - [ ] checklists):
+7. Create a new note: <create_note path="folder/note.md">Markdown content</create_note>
+8. Append to an existing note: <append_to_note path="folder/note.md">Markdown content</append_to_note>
+9. Edit an existing section in place: <replace_in_note path="folder/note.md"><find>exact snippet</find><replace>updated text</replace></replace_in_note>''';
+  }
 
-Available tools:
-1. list_files: {"folder": "optional subfolder name"} — Lists markdown (.md), TextBundle (.textbundle), text, PDF, and voice memo audio (.wav, .m4a, .mp3, .aac) files in the folder/workspace.
-2. search_notes: {"query": "keywords", "folder": "optional subfolder"} — Searches all notes (.md and .textbundle) for matching text.
-3. read_file: {"path": "relative path or filename.md/filename.textbundle/filename.pdf/Voice_....wav"} — Reads the full contents of one specific note (.md or .textbundle), extracts text from a PDF file, or transcribes an audio voice memo file.
-4. find_by_tag: {"tag": "tag_without_hash"} — Finds notes matching a #tag or frontmatter tag/topic.
-5. get_current_datetime: {} — Returns today's exact local date, day of week, and time.
-6. create_note: Creates a NEW note (never overwrites). Prefer <create_note path="note.md">...markdown...</create_note> or <create_note path="note.textbundle">...markdown...</create_note>.
-7. append_to_note: Appends text to the end of an existing note (.md or .textbundle). Prefer <append_to_note path="note.md">...markdown...</append_to_note>.
-8. replace_in_note: Proposes a targeted in-place edit (including YAML frontmatter updates) to an existing note (.md or .textbundle; opens inline diff for review). Use <replace_in_note path="note.textbundle"><find>...</find><replace>...</replace></replace_in_note>.
-9. analyze_folder: {"folder": "optional subfolder", "mode": "scenes|duplicates|overview"} — Scans EVERY file in a folder at once!
-   - mode="scenes": Builds/reads cached AI scene beat summaries for ALL files in the folder so you can find semantically similar or repeated scenes/events (even when worded differently) across every chapter!
-   - mode="duplicates": Detects exact or heavily word-overlapping passages across all files.
-   - mode="overview": Returns word counts and headings for all files.
-10. transcribe_audio: {"path": "Assets/VoiceNotes/Voice_....wav or filename"} — Finds a saved voice memo / audio file in the workspace and transcribes its spoken audio into text.
-
-Rules:
-- Notes may be standard `.md` files OR `.textbundle` packages (self-contained folders with `text.markdown` + `assets/`). All tools automatically read and edit `.textbundle` packages when you pass `NoteName.textbundle` (or `NoteName.textbundle/text.markdown`).
-- For requests asking about similar scenes, repeated events, continuity, or comparing ALL files in a folder, ALWAYS call analyze_folder with mode="scenes" first (never read 20+ files one by one).
-- To modify an existing section, character description, or YAML frontmatter in place (instead of adding a duplicate section at the bottom), ALWAYS use <replace_in_note> with a short exact <find> snippet from the note.
-- Output ONLY the tool call block when calling a tool (no extra commentary before it).
-- For very long documents, you may create the first part with <create_note> and add remaining sections with <append_to_note>.
-- After receiving a tool result, give a clear, complete final answer to the user.''';
+  static String _sanitizeToolBody(String raw) {
+    return raw
+        .replaceAll(
+          RegExp(
+            r'</?(?:create_note|append_to_note|replace_in_note|tool_call|find|replace)\b[^>]*>',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .trim();
   }
 
   /// Extracts the first valid tool invocation from model output.
@@ -129,7 +139,7 @@ Rules:
       final rawPath = (replaceBlockMatch.group(1) ?? replaceBlockMatch.group(2) ?? '').trim();
       final pathArg = normalizeNotePath(rawPath);
       final findText = replaceBlockMatch.group(3)!.trim();
-      final replaceText = replaceBlockMatch.group(4)!.trim();
+      final replaceText = _sanitizeToolBody(replaceBlockMatch.group(4)!);
       if (pathArg.isNotEmpty && findText.isNotEmpty) {
         return ParsedToolCall(
           name: 'replace_in_note',
@@ -145,14 +155,14 @@ Rules:
 
     // 1. Non-JSON block format for create_note / append_to_note (immune to JSON escaping errors)
     final blockMatch = RegExp(
-      r'''<(create_note|append_to_note)\s+[^>]*path\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)(?:</\1>|$)''',
+      r'''<(create_note|append_to_note)\s+[^>]*path\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)(?:</(?:create_note|append_to_note|replace_in_note|tool_call)>|$)''',
       caseSensitive: false,
     ).firstMatch(text);
     if (blockMatch != null) {
       final toolName = blockMatch.group(1)!.toLowerCase();
       final rawPath = (blockMatch.group(2) ?? blockMatch.group(3) ?? '').trim();
       final pathArg = normalizeNotePath(rawPath);
-      final body = blockMatch.group(4)!.trim();
+      final body = _sanitizeToolBody(blockMatch.group(4)!);
       if (pathArg.isNotEmpty && body.isNotEmpty) {
         return ParsedToolCall(
           name: toolName,
@@ -417,7 +427,10 @@ Rules:
     String? activeDocPath,
     SceneSummarizer? sceneSummarizer,
     AudioTranscriber? audioTranscriber,
+    ImageTranscriber? imageTranscriber,
     OnProposedNoteEdit? onProposedEdit,
+    OnConfirmWriteTool? onConfirmWrite,
+    void Function(String filePath, String fileName)? onFileCreated,
     int maxReadChars = 12000,
   }) async {
     switch (call.name) {
@@ -452,6 +465,7 @@ Rules:
           scopedFolderPath: scopedFolderPath,
           activeDocPath: activeDocPath,
           audioTranscriber: audioTranscriber,
+          imageTranscriber: imageTranscriber,
           maxChars: maxReadChars,
         );
         return (result: res, didModifyFiles: false);
@@ -477,23 +491,26 @@ Rules:
 
       case 'create_note':
         final pathArg = call.arguments['path']?.toString().trim() ?? '';
-        final content = call.arguments['content']?.toString() ?? '';
+        final content = _sanitizeToolBody(call.arguments['content']?.toString() ?? '');
         return await _createNote(
           pathArg: pathArg,
           content: content,
           workspaceRoot: workspaceRoot,
           scopedFolderPath: scopedFolderPath,
+          onConfirmWrite: onConfirmWrite,
+          onFileCreated: onFileCreated,
         );
 
       case 'append_to_note':
         final pathArg = call.arguments['path']?.toString().trim() ?? '';
-        final content = call.arguments['content']?.toString() ?? '';
+        final content = _sanitizeToolBody(call.arguments['content']?.toString() ?? '');
         return await _appendToNote(
           pathArg: pathArg,
           content: content,
           workspaceRoot: workspaceRoot,
           scopedFolderPath: scopedFolderPath,
           activeDocPath: activeDocPath,
+          onConfirmWrite: onConfirmWrite,
         );
 
       case 'replace_in_note':
@@ -772,6 +789,7 @@ Rules:
     String? scopedFolderPath,
     String? activeDocPath,
     AudioTranscriber? audioTranscriber,
+    ImageTranscriber? imageTranscriber,
     int maxChars = 12000,
   }) async {
     if (pathArg.isEmpty) return 'Error: path parameter is required.';
@@ -802,16 +820,36 @@ Rules:
       }
 
       if (file.path.toLowerCase().endsWith('.pdf')) {
-        final pdfBytes = await file.readAsBytes();
-        final extracted = PdfService.instance.extractTextFromPdf(pdfBytes);
-        if (extracted.trim().isEmpty) {
-          return '=== $rel (PDF) ===\nNo selectable text layer was found in this PDF (it may be a scanned or image-only document). Open or attach this PDF directly in AI Chat to analyze its pages visually.';
+        final pdfRes = await PdfService.instance.preparePdfForAi(
+          file.path,
+          maxChars: maxChars,
+          maxVisionPages: 4,
+        );
+        if (!pdfRes.usedVisionFallback && pdfRes.text.trim().isNotEmpty) {
+          return '=== $rel (PDF text) ===\n${pdfRes.text}';
         }
-        if (extracted.length > maxChars) {
-          return '=== $rel (PDF text, showing first $maxChars of ${extracted.length} chars) ===\n'
-              '${extracted.substring(0, maxChars)}\n...[truncated to fit context window]';
+        if (pdfRes.usedVisionFallback &&
+            pdfRes.fallbackImagePaths.isNotEmpty &&
+            imageTranscriber != null) {
+          try {
+            final transcribed = (await imageTranscriber(pdfRes.fallbackImagePaths, rel)).trim();
+            if (transcribed.isNotEmpty) {
+              if (transcribed.length > maxChars) {
+                return '=== $rel (Scanned PDF — Vision OCR, showing first $maxChars of ${transcribed.length} chars) ===\n'
+                    '${transcribed.substring(0, maxChars)}\n...[truncated to fit context window]';
+              }
+              return '=== $rel (Scanned PDF — Vision OCR) ===\n$transcribed';
+            }
+          } finally {
+            for (final tmpPath in pdfRes.fallbackImagePaths) {
+              try {
+                final f = File(tmpPath);
+                if (await f.exists()) await f.delete();
+              } catch (_) {}
+            }
+          }
         }
-        return '=== $rel (PDF text) ===\n$extracted';
+        return '=== $rel (PDF) ===\nNo selectable text layer was found in this PDF (it may be a scanned or image-only document). Ensure a vision-capable model (Gemma 4 E2B/E4B) is loaded or attach the PDF directly in AI Chat.';
       }
 
       final content = await file.readAsString();
@@ -921,9 +959,14 @@ Rules:
     required String content,
     String? workspaceRoot,
     String? scopedFolderPath,
+    OnConfirmWriteTool? onConfirmWrite,
+    void Function(String filePath, String fileName)? onFileCreated,
   }) async {
     if (pathArg.isEmpty) {
       return (result: 'Error: path parameter is required.', didModifyFiles: false);
+    }
+    if (content.trim().isEmpty) {
+      return (result: 'Error: Cannot create an empty note — content is empty.', didModifyFiles: false);
     }
     if (workspaceRoot == null || workspaceRoot.isEmpty) {
       return (result: 'No workspace folder is currently open.', didModifyFiles: false);
@@ -951,12 +994,27 @@ Rules:
 
     if (isBundleTarget) {
       final bundleDir = Directory(fullPath);
+      final targetRel = p.relative(bundleDir.path, from: workspaceRoot).replaceAll(r'\', '/');
       if (await bundleDir.exists()) {
-        final rel = p.relative(bundleDir.path, from: workspaceRoot).replaceAll(r'\', '/');
         return (
-          result: 'Error: "$rel" already exists. Use append_to_note or replace_in_note to update it without overwriting.',
+          result: 'Error: "$targetRel" already exists. Use append_to_note or replace_in_note to update it without overwriting.',
           didModifyFiles: false,
         );
+      }
+      if (onConfirmWrite != null) {
+        final approved = await onConfirmWrite(
+          PendingWriteToolAction(
+            toolName: 'create_note',
+            displayPath: targetRel,
+            content: content,
+          ),
+        );
+        if (!approved) {
+          return (
+            result: 'User declined to create "$targetRel". Answer the user directly in chat without writing any file.',
+            didModifyFiles: false,
+          );
+        }
       }
       try {
         await bundleDir.parent.create(recursive: true);
@@ -966,9 +1024,11 @@ Rules:
           initialContent: content,
         );
         final rel = _displayRelPath(mdFile, workspaceRoot);
+        final displayName = _displayFileName(mdFile);
         try {
-          await _indexer.indexFile(mdFile.path, _displayFileName(mdFile), _indexParentFolder(mdFile), content);
+          await _indexer.indexFile(mdFile.path, displayName, _indexParentFolder(mdFile), content);
         } catch (_) {}
+        onFileCreated?.call(mdFile.path, displayName);
         return (result: 'Created new TextBundle note: $rel (${content.length} chars).', didModifyFiles: true);
       } catch (e) {
         return (result: 'Error creating TextBundle note: $e', didModifyFiles: false);
@@ -976,22 +1036,39 @@ Rules:
     }
 
     final file = File(fullPath);
+    final targetRel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
     if (await file.exists()) {
-      final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
       return (
-        result: 'Error: "$rel" already exists. Use append_to_note to add to it without overwriting.',
+        result: 'Error: "$targetRel" already exists. Use append_to_note to add to it without overwriting.',
         didModifyFiles: false,
       );
+    }
+
+    if (onConfirmWrite != null) {
+      final approved = await onConfirmWrite(
+        PendingWriteToolAction(
+          toolName: 'create_note',
+          displayPath: targetRel,
+          content: content,
+        ),
+      );
+      if (!approved) {
+        return (
+          result: 'User declined to create "$targetRel". Answer the user directly in chat without writing any file.',
+          didModifyFiles: false,
+        );
+      }
     }
 
     try {
       await file.parent.create(recursive: true);
       await file.writeAsString(content);
-      final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
+      final rel = targetRel;
       try {
         final parentFolder = p.basename(file.parent.path);
         await _indexer.indexFile(file.path, p.basename(file.path), parentFolder, content);
       } catch (_) {}
+      onFileCreated?.call(file.path, p.basename(file.path));
       return (result: 'Created new note: $rel (${content.length} chars).', didModifyFiles: true);
     } catch (e) {
       return (result: 'Error creating note: $e', didModifyFiles: false);
@@ -1004,6 +1081,7 @@ Rules:
     String? workspaceRoot,
     String? scopedFolderPath,
     String? activeDocPath,
+    OnConfirmWriteTool? onConfirmWrite,
   }) async {
     if (pathArg.isEmpty || content.trim().isEmpty) {
       return (
@@ -1028,6 +1106,23 @@ Rules:
       );
     }
 
+    final rel = _displayRelPath(file, workspaceRoot);
+    if (onConfirmWrite != null) {
+      final approved = await onConfirmWrite(
+        PendingWriteToolAction(
+          toolName: 'append_to_note',
+          displayPath: rel,
+          content: content.trim(),
+        ),
+      );
+      if (!approved) {
+        return (
+          result: 'User declined to append to "$rel". Answer the user directly in chat without modifying any file.',
+          didModifyFiles: false,
+        );
+      }
+    }
+
     try {
       final existing = await file.readAsString();
       final separator = existing.isEmpty
@@ -1035,7 +1130,6 @@ Rules:
           : (existing.endsWith('\n\n') ? '' : (existing.endsWith('\n') ? '\n' : '\n\n'));
       final updated = '$existing$separator${content.trim()}\n';
       await file.writeAsString(updated);
-      final rel = _displayRelPath(file, workspaceRoot);
       try {
         await _indexer.indexFile(file.path, _displayFileName(file), _indexParentFolder(file), updated);
       } catch (_) {}

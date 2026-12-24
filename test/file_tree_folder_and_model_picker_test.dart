@@ -204,13 +204,13 @@ void main() {
       addTearDown(container.dispose);
 
       final notifier = container.read(aiProvider.notifier);
-      expect(container.read(aiProvider).ragEnabled, isTrue);
-
-      notifier.toggleRag();
       expect(container.read(aiProvider).ragEnabled, isFalse);
 
       notifier.toggleRag();
       expect(container.read(aiProvider).ragEnabled, isTrue);
+
+      notifier.toggleRag();
+      expect(container.read(aiProvider).ragEnabled, isFalse);
     });
 
     test('AiNotifier setContextSize updates context window configuration', () async {

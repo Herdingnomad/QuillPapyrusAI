@@ -86,13 +86,14 @@ class PdfService {
       final pdfBytes = await file.readAsBytes();
       var text = extractTextFromPdf(pdfBytes);
 
-      final meaningfulChars = text.replaceAll(RegExp(r'\s+'), '').length;
-      if (meaningfulChars >= 40) {
+      if (_isReadableDigitalText(text)) {
         if (maxChars > 0 && text.length > maxChars) {
           text = '${text.substring(0, maxChars)}\n...[truncated to fit context window]';
         }
         return (text: text, fallbackImagePaths: const <String>[], usedVisionFallback: false);
       }
+      // Discard unreadable binary/garbage fragments before vision fallback
+      text = '';
 
       // Fallback for scanned or image-based PDFs: rasterize pages to temp JPGs for vision model
       final jpgPages = await rasterizePdfPages(
@@ -156,6 +157,29 @@ class PdfService {
 
       final rawStreamBytes = pdfBytes.sublist(streamStart, trimmedEnd);
       if (rawStreamBytes.isNotEmpty) {
+        // Skip embedded image streams (JPEG/PNG/DCTDecode/JPXDecode/JBIG2Decode)
+        // so scanned camera PDFs never produce random binary gibberish.
+        final dictStart = (streamIdx - 320).clamp(0, streamIdx);
+        final dictHeader = latin1.decode(pdfBytes.sublist(dictStart, streamIdx), allowInvalid: true);
+        final isImageStream = dictHeader.contains('/Subtype /Image') ||
+            dictHeader.contains('/Subtype/Image') ||
+            dictHeader.contains('/DCTDecode') ||
+            dictHeader.contains('/JPXDecode') ||
+            dictHeader.contains('/JBIG2Decode') ||
+            (rawStreamBytes.length >= 3 &&
+                rawStreamBytes[0] == 0xFF &&
+                rawStreamBytes[1] == 0xD8 &&
+                rawStreamBytes[2] == 0xFF) ||
+            (rawStreamBytes.length >= 4 &&
+                rawStreamBytes[0] == 0x89 &&
+                rawStreamBytes[1] == 0x50 &&
+                rawStreamBytes[2] == 0x4E &&
+                rawStreamBytes[3] == 0x47);
+        if (isImageStream) {
+          offset = endIdx + 9;
+          continue;
+        }
+
         List<int>? decompressed;
         try {
           decompressed = zlib.decode(rawStreamBytes);
@@ -175,6 +199,22 @@ class PdfService {
     }
 
     return streams;
+  }
+
+  /// Returns true only when [text] looks like real selectable digital text
+  /// rather than accidental binary/JPEG noise from a scanned PDF.
+  static bool _isReadableDigitalText(String text) {
+    final compact = text.replaceAll(RegExp(r'\s+'), '');
+    if (compact.length < 40) return false;
+    int cleanChars = 0;
+    for (final unit in compact.codeUnits) {
+      if ((unit >= 0x20 && unit <= 0x7E) || unit >= 0x0100) {
+        cleanChars++;
+      }
+    }
+    if (cleanChars / compact.length < 0.80) return false;
+    final words = RegExp(r'[A-Za-z0-9]{2,}').allMatches(text).length;
+    return words >= 5;
   }
 
   /// Parses PDF `ToUnicode` CMap `beginbfchar` and `beginbfrange` sections into [cmap].

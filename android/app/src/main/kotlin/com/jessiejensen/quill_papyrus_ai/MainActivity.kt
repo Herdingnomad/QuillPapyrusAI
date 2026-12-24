@@ -8,8 +8,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.WindowInsets
+import androidx.core.content.FileProvider
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_JPEG
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_PDF
@@ -24,6 +26,7 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     companion object {
         private const val SCANNER_REQUEST_CODE = 4040
+        private const val CAMERA_PHOTO_REQUEST_CODE = 4041
     }
 
     private val STORAGE_CHANNEL = "com.jessiejensen.quill_papyrus_ai/storage_permissions"
@@ -35,6 +38,8 @@ class MainActivity : FlutterActivity() {
     private var deviceChannel: MethodChannel? = null
     private var pendingActionUri: String? = null
     private var scannerCallback: MethodChannel.Result? = null
+    private var cameraPhotoCallback: MethodChannel.Result? = null
+    private var pendingCameraPhotoFile: File? = null
     private var liteRtLmBridge: LiteRtLmBridge? = null
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -62,6 +67,17 @@ class MainActivity : FlutterActivity() {
                     callback?.error("NO_PDF", "No PDF was returned from document scanner", null)
                 }
             } else {
+                callback?.success(null)
+            }
+        } else if (requestCode == CAMERA_PHOTO_REQUEST_CODE) {
+            val callback = cameraPhotoCallback
+            val photoFile = pendingCameraPhotoFile
+            cameraPhotoCallback = null
+            pendingCameraPhotoFile = null
+            if (resultCode == Activity.RESULT_OK && photoFile != null && photoFile.exists() && photoFile.length() > 0) {
+                callback?.success(photoFile.absolutePath)
+            } else {
+                try { photoFile?.delete() } catch (_: Exception) {}
                 callback?.success(null)
             }
         }
@@ -300,6 +316,32 @@ class MainActivity : FlutterActivity() {
                             }
                     } catch (e: Exception) {
                         result.error("SCANNER_EXCEPTION", e.localizedMessage ?: e.message ?: e.toString(), null)
+                    }
+                }
+                "capturePhoto" -> {
+                    try {
+                        val photoDir = File(cacheDir, "camera_photos").apply { mkdirs() }
+                        val photoFile = File(photoDir, "photo_${System.currentTimeMillis()}.jpg")
+                        val photoUri = FileProvider.getUriForFile(
+                            this,
+                            "$packageName.fileprovider",
+                            photoFile,
+                        )
+                        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                            putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        if (intent.resolveActivity(packageManager) != null) {
+                            cameraPhotoCallback = result
+                            pendingCameraPhotoFile = photoFile
+                            startActivityForResult(intent, CAMERA_PHOTO_REQUEST_CODE)
+                        } else {
+                            result.error("NO_CAMERA_APP", "No camera app found on this device", null)
+                        }
+                    } catch (e: Exception) {
+                        cameraPhotoCallback = null
+                        pendingCameraPhotoFile = null
+                        result.error("CAMERA_EXCEPTION", e.localizedMessage ?: e.message ?: e.toString(), null)
                     }
                 }
                 "isScannerAvailable" -> {

@@ -26,10 +26,12 @@ import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/pdf_service.dart';
 import 'package:quill_papyrus_ai/services/skill_service.dart';
 import 'package:quill_papyrus_ai/services/textbundle_service.dart';
+import 'package:quill_papyrus_ai/services/workspace_tool_executor.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/native_picker_launcher_dialog.dart';
+import 'package:quill_papyrus_ai/widgets/dialogs/windows_camera_scan_dialog.dart';
 
 void _showGruvboxToast(
   BuildContext context,
@@ -162,6 +164,16 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       } else if (next.isStreaming && next.streamingBuffer != previous?.streamingBuffer) {
         WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(immediate: true));
       }
+      if (next.backendNoticeVersion != (previous?.backendNoticeVersion ?? 0) &&
+          next.backendNotice != null &&
+          next.backendNotice!.isNotEmpty) {
+        _showGruvboxToast(
+          context,
+          next.backendNotice!,
+          color: GruvboxColors.yellow,
+          duration: const Duration(seconds: 4),
+        );
+      }
     });
 
     ref.watch(themeProvider);
@@ -210,7 +222,18 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                               Flexible(
                                 child: Text(
                                   aiState.config.useLmStudio
-                                      ? (aiState.isModelLoaded ? 'LM Studio • Active' : 'LM Studio • Standby')
+                                      ? () {
+                                          final normalized = AiModelConfig.normalizeLmStudioUrl(
+                                            aiState.config.lmStudioBaseUrl,
+                                          );
+                                          final matched = aiState.savedEndpoints
+                                              .where((p) => p.baseUrl == normalized)
+                                              .firstOrNull;
+                                          final label = matched?.name ?? 'OpenAI API';
+                                          return aiState.isModelLoaded
+                                              ? '$label • Active'
+                                              : '$label • Standby';
+                                        }()
                                       : (aiState.isModelLoaded
                                           ? '${aiState.config.modelType.shortName} • Active'
                                           : (aiState.config.customModelPath != null &&
@@ -1243,7 +1266,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       directoryFiles: isRag ? directoryFiles : null,
       imagePaths: imagePaths.isNotEmpty ? imagePaths : null,
       audioPath: audioPath,
-      workspaceRoot: isRag ? workspaceState.rootUri : null,
+      workspaceRoot: workspaceState.rootUri,
       scopedFolderPath: isRag ? workspaceState.selectedFolderUri : null,
       onWorkspaceModified: () {
         if (mounted) {
@@ -1285,7 +1308,122 @@ class _AiPanelState extends ConsumerState<AiPanel> {
           duration: const Duration(seconds: 2),
         );
       },
+      onConfirmWrite: _confirmWriteToolAction,
+      onFileCreated: (filePath, fileName) {
+        if (mounted) {
+          ref.read(workspaceProvider.notifier).selectFile(filePath);
+          ref.read(editorProvider.notifier).openFile(filePath, fileName);
+        }
+      },
     );
+  }
+
+  Future<bool> _confirmWriteToolAction(PendingWriteToolAction action) async {
+    if (!mounted) return false;
+    final isCreate = action.isCreate;
+    final title = isCreate ? 'Create New Note?' : 'Append to Note?';
+    final confirmLabel = isCreate ? 'Create Note' : 'Append';
+    final previewText = action.content.length > 2000
+        ? '${action.content.substring(0, 2000)}\n… (${action.content.length} chars total)'
+        : action.content;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: GruvboxColors.bg1,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: GruvboxColors.bg3.withValues(alpha: 0.7)),
+        ),
+        title: Row(
+          children: [
+            Icon(
+              isCreate ? Icons.note_add_outlined : Icons.post_add_outlined,
+              size: 18,
+              color: GruvboxColors.aqua,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                title,
+                style: TextStyle(
+                  color: GruvboxColors.fg0,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: GruvboxColors.bgHard,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: GruvboxColors.bg3.withValues(alpha: 0.6)),
+                ),
+                child: Text(
+                  action.displayPath,
+                  style: TextStyle(
+                    color: GruvboxColors.yellow,
+                    fontSize: 12,
+                    fontFamily: 'monospace',
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 240),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: GruvboxColors.bgHard,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: GruvboxColors.bg2),
+                  ),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      previewText,
+                      style: TextStyle(
+                        color: GruvboxColors.fg1,
+                        fontSize: 12,
+                        height: 1.4,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, false),
+            child: Text('Cancel', style: TextStyle(color: GruvboxColors.fgMuted)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: GruvboxColors.aqua,
+              foregroundColor: GruvboxColors.bgHard,
+            ),
+            onPressed: () => Navigator.pop(dialogCtx, true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+    return confirmed ?? false;
   }
 
   void _applyAsInlineDiff(String aiText, dynamic activeTab) {
@@ -1388,6 +1526,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
 
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: GruvboxColors.bg1,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(12.0)),
@@ -1584,8 +1723,12 @@ class _AiPanelState extends ConsumerState<AiPanel> {
 
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: GruvboxColors.bg1,
       isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(14.0)),
+      ),
       builder: (sheetCtx) => SafeArea(
         child: Container(
           constraints: BoxConstraints(
@@ -1764,8 +1907,12 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   void _showModelConfigSheet(BuildContext context) {
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: GruvboxColors.bg1,
       isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(14.0)),
+      ),
       builder: (sheetCtx) => SafeArea(
         child: Consumer(
           builder: (context, ref, _) {
@@ -1848,7 +1995,9 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                               ),
                               Text(
                                 aiState.isModelLoaded
-                                    ? 'Unload when not in use to keep phone cool and save battery.'
+                                    ? (ref.read(aiServiceProvider).loadedBackendLabel != null
+                                        ? 'Backend: ${ref.read(aiServiceProvider).loadedBackendLabel} • Unload to save battery.'
+                                        : 'Unload when not in use to keep phone cool and save battery.')
                                     : 'Loads automatically when chatting or tap to preload.',
                                 style: TextStyle(color: GruvboxColors.gray, fontSize: 10),
                               ),
@@ -1914,11 +2063,9 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Desktop-only LM Studio Link Card (IP Address / URL + optional API Key)
-                  if (!Platform.isAndroid && !Platform.isIOS) ...[
-                    const _LmStudioDesktopConfigCard(),
-                    const SizedBox(height: 12),
-                  ],
+                  // OpenAI-Compatible API Endpoint Card (LM Studio, llama-server, Ollama over Tailscale / LAN / localhost)
+                  const _OpenAiEndpointConfigCard(),
+                  const SizedBox(height: 12),
 
                   // Current Default Model Banner Card
                   Container(
@@ -1993,6 +2140,19 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                           style: TextStyle(color: GruvboxColors.gray, fontSize: 10),
                         ),
                         const SizedBox(height: 8),
+                        if (currentConfig.useLmStudio &&
+                            ref.read(aiServiceProvider).lmStudioContextLength != null)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              'Desktop server auto-detected: ${_formatTokenCount(ref.read(aiServiceProvider).lmStudioContextLength!)} tokens',
+                              style: TextStyle(
+                                color: GruvboxColors.aqua,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
                         Row(
                           children: [
                             _contextSizeChip(sheetCtx, ref, currentConfig.contextSize, 4096, '4K', 'Compact'),
@@ -2002,10 +2162,127 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                             _contextSizeChip(sheetCtx, ref, currentConfig.contextSize, 16384, '16K', 'Extended (2B)'),
                           ],
                         ),
+                        if (currentConfig.useLmStudio) ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              _contextSizeChip(sheetCtx, ref, currentConfig.contextSize, 32768, '32K', 'Desktop'),
+                              const SizedBox(width: 6),
+                              _contextSizeChip(sheetCtx, ref, currentConfig.contextSize, 65536, '64K', 'Desktop XL'),
+                              const SizedBox(width: 6),
+                              _contextSizeChip(sheetCtx, ref, currentConfig.contextSize, 131072, '128K', 'Full Gemma 4'),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
                   const SizedBox(height: 12),
+
+                  // Sampling Precision Preset Card (Gemma 4: topK=64, topP=0.95)
+                  Container(
+                    padding: const EdgeInsets.all(10.0),
+                    decoration: BoxDecoration(
+                      color: GruvboxColors.bgHard,
+                      borderRadius: BorderRadius.circular(6.0),
+                      border: Border.all(color: GruvboxColors.bg3),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(Icons.tune_rounded, color: GruvboxColors.aqua, size: 16),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Response Precision (Temperature)',
+                              style: TextStyle(color: GruvboxColors.fg, fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Lower values reduce typos and keep numbered lists accurate on E2B/E4B (topK: ${currentConfig.topK}, topP: ${currentConfig.topP}).',
+                          style: TextStyle(color: GruvboxColors.gray, fontSize: 10),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            _temperatureChip(sheetCtx, ref, currentConfig.temperature, 0.30, 'Precise', '0.30'),
+                            const SizedBox(width: 6),
+                            _temperatureChip(sheetCtx, ref, currentConfig.temperature, 0.55, 'Balanced ★', '0.55'),
+                            const SizedBox(width: 6),
+                            _temperatureChip(sheetCtx, ref, currentConfig.temperature, 1.00, 'Creative', '1.00'),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  if (Platform.isAndroid && !currentConfig.useLmStudio) ...[
+                    // Android On-Device Backend Mode Card (does not affect OpenAI API endpoints)
+                    Container(
+                      padding: const EdgeInsets.all(10.0),
+                      decoration: BoxDecoration(
+                        color: GruvboxColors.bgHard,
+                        borderRadius: BorderRadius.circular(6.0),
+                        border: Border.all(color: GruvboxColors.bg3),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.memory_rounded, color: GruvboxColors.orange, size: 16),
+                              const SizedBox(width: 6),
+                              Text(
+                                'On-Device Execution Backend',
+                                style: TextStyle(color: GruvboxColors.fg, fontSize: 12, fontWeight: FontWeight.bold),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Auto starts on fast GPU and upgrades to CPU when context exceeds ~1.7K tokens to avoid GPU FP16 digit/typo drift.',
+                            style: TextStyle(color: GruvboxColors.gray, fontSize: 10),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              _backendModeChip(
+                                sheetCtx,
+                                ref,
+                                currentConfig.androidBackendMode,
+                                AndroidBackendMode.auto,
+                                'Auto ★',
+                                'GPU → CPU',
+                              ),
+                              const SizedBox(width: 6),
+                              _backendModeChip(
+                                sheetCtx,
+                                ref,
+                                currentConfig.androidBackendMode,
+                                AndroidBackendMode.forceGpu,
+                                'Force GPU',
+                                'Fast ≤2K',
+                              ),
+                              const SizedBox(width: 6),
+                              _backendModeChip(
+                                sheetCtx,
+                                ref,
+                                currentConfig.androidBackendMode,
+                                AndroidBackendMode.forceCpu,
+                                'Force CPU',
+                                'Full Ctx',
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   Divider(color: GruvboxColors.bg3),
                   const SizedBox(height: 8),
 
@@ -2499,6 +2776,119 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     );
   }
 
+  Widget _temperatureChip(BuildContext ctx, WidgetRef ref, double currentTemp, double targetTemp, String label, String subtitle) {
+    final isSelected = (currentTemp - targetTemp).abs() < 0.05;
+    return Expanded(
+      child: InkWell(
+        onTap: () async {
+          await ref.read(aiProvider.notifier).setTemperature(targetTemp);
+          if (ctx.mounted) {
+            _showGruvboxToast(
+              ctx,
+              'Sampling set to $label (temp $subtitle)',
+              color: GruvboxColors.aqua,
+              duration: const Duration(seconds: 2),
+            );
+          }
+        },
+        borderRadius: BorderRadius.circular(4.0),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 6.0, horizontal: 4.0),
+          decoration: BoxDecoration(
+            color: isSelected ? GruvboxColors.aqua.withValues(alpha: 0.2) : GruvboxColors.bg2,
+            borderRadius: BorderRadius.circular(4.0),
+            border: Border.all(
+              color: isSelected ? GruvboxColors.aqua : GruvboxColors.bg3,
+              width: isSelected ? 1.4 : 0.8,
+            ),
+          ),
+          child: Column(
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  color: isSelected ? GruvboxColors.aqua : GruvboxColors.fg,
+                  fontSize: 10,
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  color: isSelected ? GruvboxColors.fg : GruvboxColors.gray,
+                  fontSize: 8,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _backendModeChip(
+    BuildContext ctx,
+    WidgetRef ref,
+    AndroidBackendMode currentMode,
+    AndroidBackendMode targetMode,
+    String label,
+    String subtitle,
+  ) {
+    final isSelected = currentMode == targetMode;
+    return Expanded(
+      child: InkWell(
+        onTap: () async {
+          await ref.read(aiProvider.notifier).setAndroidBackendMode(targetMode);
+          if (ctx.mounted) {
+            _showGruvboxToast(
+              ctx,
+              'Backend set to $label ($subtitle)',
+              color: GruvboxColors.orange,
+              duration: const Duration(seconds: 2),
+            );
+          }
+        },
+        borderRadius: BorderRadius.circular(4.0),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 6.0, horizontal: 4.0),
+          decoration: BoxDecoration(
+            color: isSelected ? GruvboxColors.orange.withValues(alpha: 0.2) : GruvboxColors.bg2,
+            borderRadius: BorderRadius.circular(4.0),
+            border: Border.all(
+              color: isSelected ? GruvboxColors.orange : GruvboxColors.bg3,
+              width: isSelected ? 1.4 : 0.8,
+            ),
+          ),
+          child: Column(
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  color: isSelected ? GruvboxColors.orange : GruvboxColors.fg,
+                  fontSize: 10,
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  color: isSelected ? GruvboxColors.fg : GruvboxColors.gray,
+                  fontSize: 8,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   String _formatDuration(Duration d) {
     final mins = d.inMinutes.toString().padLeft(1, '0');
     final secs = (d.inSeconds % 60).toString().padLeft(2, '0');
@@ -2525,7 +2915,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     final docContent = activeTab?.content as String?;
     final lastRagLen = aiService.lastRagContext.length;
     final signature =
-        '${aiState.activeChatId}|${aiState.messages.length}|${aiState.ragEnabled}|${aiState.config.contextSize}|${aiState.isModelLoaded}|${skillState.activeSkillIds.join(",")}|${workspaceState.selectedFolderUri}|${docContent?.length ?? 0}|$lastRagLen';
+        '${aiState.activeChatId}|${aiState.messages.length}|${aiState.ragEnabled}|${aiState.singleDocumentFocus}|${aiState.config.contextSize}|${aiState.config.useLmStudio}|${aiState.config.lmStudioModelId}|${aiService.lmStudioContextLength}|${aiService.lastServerTotalTokens}|${aiState.isModelLoaded}|${skillState.activeSkillIds.join(",")}|${workspaceState.selectedFolderUri}|${docContent?.length ?? 0}|$lastRagLen';
     if (_lastContextSignature != signature && !aiState.isStreaming) {
       _lastContextSignature = signature;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2788,6 +3178,75 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   }
 
   Future<void> _pickImageAttachment(BuildContext context) async {
+    if (Platform.isAndroid || Platform.isWindows) {
+      final choice = await showModalBottomSheet<String>(
+        context: context,
+        useSafeArea: true,
+        backgroundColor: GruvboxColors.bg1,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+        ),
+        builder: (sheetCtx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: Icon(Icons.photo_camera_outlined, color: GruvboxColors.aqua),
+                  title: Text('Take Photo with Camera', style: TextStyle(color: GruvboxColors.fg, fontSize: 14)),
+                  subtitle: Text('Snap a photo to analyze or transcribe in chat', style: TextStyle(color: GruvboxColors.gray, fontSize: 11)),
+                  onTap: () => Navigator.pop(sheetCtx, 'camera'),
+                ),
+                ListTile(
+                  leading: Icon(Icons.photo_library_outlined, color: GruvboxColors.yellow),
+                  title: Text('Choose Image, PDF, or Audio', style: TextStyle(color: GruvboxColors.fg, fontSize: 14)),
+                  subtitle: Text('Select an existing file from your device', style: TextStyle(color: GruvboxColors.gray, fontSize: 11)),
+                  onTap: () => Navigator.pop(sheetCtx, 'file'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (choice == null || !mounted) return;
+      if (choice == 'camera') {
+        await _capturePhotoAttachment();
+        return;
+      }
+    }
+    await _pickFileAttachment();
+  }
+
+  Future<void> _capturePhotoAttachment() async {
+    try {
+      String? photoPath;
+      if (Platform.isWindows) {
+        photoPath = await WindowsCameraScanDialog.captureSinglePhoto(context);
+      } else {
+        const channel = MethodChannel('com.jessiejensen.quill_papyrus_ai/document_scanner');
+        photoPath = await channel.invokeMethod<String>('capturePhoto');
+      }
+      if (photoPath != null && photoPath.isNotEmpty && mounted) {
+        setState(() {
+          if (!_attachedImagePaths.contains(photoPath!)) {
+            _attachedImagePaths.add(photoPath);
+          }
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        _showGruvboxToast(
+          context,
+          'Camera capture failed: $e',
+          color: GruvboxColors.red,
+          duration: const Duration(seconds: 3),
+        );
+      }
+    }
+  }
+
+  Future<void> _pickFileAttachment() async {
     try {
       final result = await FilePickerPlatform.instance.pickFiles(
         dialogTitle: 'Select Image, PDF, or Audio for AI Analysis',
@@ -2861,6 +3320,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     final prefix = usage.isExact ? '' : '~';
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: GruvboxColors.bg1,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
@@ -2902,8 +3362,12 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                 const SizedBox(height: 6),
                 Text(
                   usage.isExact
-                      ? 'Measured directly with LiteRT-LM tokenizer.'
-                      : 'Estimated (~4 chars/token). Exact count activates when LiteRT-LM is loaded on Android.',
+                      ? (ref.read(aiProvider).config.useLmStudio
+                          ? 'Measured directly by the connected desktop server tokenizer.'
+                          : 'Measured directly with LiteRT-LM tokenizer.')
+                      : (ref.read(aiProvider).config.useLmStudio
+                          ? 'Estimated (~4 chars/token) against desktop server context window (${_formatTokenCount(usage.maxTokens)}). Exact token count updates after your next message.'
+                          : 'Estimated (~4 chars/token). Exact count activates when a desktop server or on-device tokenizer reports usage.'),
                   style: TextStyle(color: GruvboxColors.gray, fontSize: 10.5),
                 ),
                 const SizedBox(height: 12),
@@ -2957,6 +3421,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   void _showSkillsSheet(BuildContext context) {
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: GruvboxColors.bg1,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
@@ -3414,16 +3879,16 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   }
 }
 
-/// Desktop-only configuration card for linking to a locally running or LAN LM Studio server
-/// via custom IP address / URL and/or Bearer API key.
-class _LmStudioDesktopConfigCard extends ConsumerStatefulWidget {
-  const _LmStudioDesktopConfigCard();
+/// Cross-platform configuration card for linking to an OpenAI-compatible model server
+/// (LM Studio, llama-server, Ollama, etc.) over Tailscale, LAN, or localhost, with saved server profiles.
+class _OpenAiEndpointConfigCard extends ConsumerStatefulWidget {
+  const _OpenAiEndpointConfigCard();
 
   @override
-  ConsumerState<_LmStudioDesktopConfigCard> createState() => _LmStudioDesktopConfigCardState();
+  ConsumerState<_OpenAiEndpointConfigCard> createState() => _OpenAiEndpointConfigCardState();
 }
 
-class _LmStudioDesktopConfigCardState extends ConsumerState<_LmStudioDesktopConfigCard> {
+class _OpenAiEndpointConfigCardState extends ConsumerState<_OpenAiEndpointConfigCard> {
   late TextEditingController _urlCtrl;
   late TextEditingController _apiKeyCtrl;
   late TextEditingController _modelIdCtrl;
@@ -3450,6 +3915,94 @@ class _LmStudioDesktopConfigCardState extends ConsumerState<_LmStudioDesktopConf
     _apiKeyCtrl.dispose();
     _modelIdCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _promptSaveProfile() async {
+    final normalized = AiModelConfig.normalizeLmStudioUrl(_urlCtrl.text);
+    final existing = ref
+        .read(aiProvider)
+        .savedEndpoints
+        .where((p) => p.baseUrl == normalized)
+        .firstOrNull;
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+
+    final chosenName = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: GruvboxColors.bg1,
+        title: Text(
+          'Save Server Profile',
+          style: TextStyle(color: GruvboxColors.fg, fontSize: 15, fontWeight: FontWeight.bold),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Give this endpoint a short name (e.g., Desktop PC, Laptop) for 1-tap switching:',
+              style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: nameCtrl,
+              autofocus: true,
+              style: TextStyle(color: GruvboxColors.fg, fontSize: 13),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: GruvboxColors.bgHard,
+                hintText: 'e.g. Desktop PC',
+                hintStyle: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: GruvboxColors.bg3),
+                ),
+              ),
+              onSubmitted: (val) => Navigator.pop(dialogCtx, val.trim()),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: Text('Cancel', style: TextStyle(color: GruvboxColors.fgMuted)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: GruvboxColors.accent,
+              foregroundColor: GruvboxColors.bgHard,
+            ),
+            onPressed: () => Navigator.pop(dialogCtx, nameCtrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+
+    if (chosenName == null || chosenName.isEmpty || !mounted) return;
+    final saved = await ref.read(aiProvider.notifier).saveEndpointProfile(
+          name: chosenName,
+          baseUrl: _urlCtrl.text,
+          apiKey: _apiKeyCtrl.text,
+          modelId: _modelIdCtrl.text,
+        );
+    if (!mounted) return;
+    setState(() {
+      _urlCtrl.text = saved.baseUrl;
+      _statusMessage = 'Saved server profile "${saved.name}" (${saved.baseUrl})';
+      _statusIsError = false;
+    });
+  }
+
+  Future<void> _selectProfile(SavedEndpointProfile profile) async {
+    setState(() {
+      _enabled = true;
+      _urlCtrl.text = profile.baseUrl;
+      _apiKeyCtrl.text = profile.apiKey;
+      _modelIdCtrl.text = profile.modelId;
+    });
+    await _saveAndTest(forceEnable: true);
   }
 
   Future<void> _saveAndTest({bool forceEnable = false}) async {
@@ -3479,16 +4032,18 @@ class _LmStudioDesktopConfigCardState extends ConsumerState<_LmStudioDesktopConf
       _isTesting = false;
       _discoveredModels = result.models;
       if (!nextEnabled) {
-        _statusMessage = 'LM Studio link disabled. Using local GGUF engine.';
+        _statusMessage = Platform.isAndroid
+            ? 'Remote endpoint disabled. Using on-device LiteRT-LM engine.'
+            : 'Remote endpoint disabled. Using local GGUF engine.';
         _statusIsError = false;
       } else if (result.ok) {
         final modelCount = result.models.length;
         _statusMessage = modelCount > 0
             ? 'Connected to $normalized ($modelCount model${modelCount == 1 ? '' : 's'} available)'
-            : 'Connected to $normalized (Load a model inside LM Studio to chat)';
+            : 'Connected to $normalized (Load a model on the server to chat)';
         _statusIsError = false;
       } else {
-        _statusMessage = result.error ?? 'Failed to connect to LM Studio.';
+        _statusMessage = result.error ?? 'Failed to connect to OpenAI-compatible server.';
         _statusIsError = true;
       }
     });
@@ -3497,6 +4052,8 @@ class _LmStudioDesktopConfigCardState extends ConsumerState<_LmStudioDesktopConf
   @override
   Widget build(BuildContext context) {
     final isConnected = ref.watch(aiProvider.select((s) => s.config.useLmStudio && s.isModelLoaded));
+    final savedEndpoints = ref.watch(aiProvider.select((s) => s.savedEndpoints));
+    final currentNormalizedUrl = AiModelConfig.normalizeLmStudioUrl(_urlCtrl.text);
 
     return Container(
       padding: const EdgeInsets.all(12.0),
@@ -3525,7 +4082,7 @@ class _LmStudioDesktopConfigCardState extends ConsumerState<_LmStudioDesktopConf
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'LM Studio Server (Desktop)',
+                      'OpenAI-Compatible Endpoint',
                       style: TextStyle(
                         color: GruvboxColors.fg,
                         fontSize: 13,
@@ -3533,7 +4090,7 @@ class _LmStudioDesktopConfigCardState extends ConsumerState<_LmStudioDesktopConf
                       ),
                     ),
                     Text(
-                      'Link via local/LAN IP address and optional API key',
+                      'LM Studio, llama-server, or Ollama over Tailscale / LAN',
                       style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11),
                     ),
                   ],
@@ -3552,6 +4109,41 @@ class _LmStudioDesktopConfigCardState extends ConsumerState<_LmStudioDesktopConf
             ],
           ),
           if (_enabled) ...[
+            if (savedEndpoints.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Saved Servers (Tap to Switch)',
+                style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 11, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: savedEndpoints.map((profile) {
+                  final selected = profile.baseUrl == currentNormalizedUrl;
+                  return InputChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      profile.name,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: selected ? GruvboxColors.bgHard : GruvboxColors.fg,
+                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                    selected: selected,
+                    selectedColor: GruvboxColors.accent,
+                    backgroundColor: GruvboxColors.bg1,
+                    side: BorderSide(color: selected ? GruvboxColors.accent : GruvboxColors.bg3),
+                    deleteIconColor: selected ? GruvboxColors.bgHard : GruvboxColors.fgMuted,
+                    onPressed: _isTesting ? null : () => _selectProfile(profile),
+                    onDeleted: _isTesting
+                        ? null
+                        : () => ref.read(aiProvider.notifier).deleteEndpointProfile(profile.id),
+                  );
+                }).toList(),
+              ),
+            ],
             const SizedBox(height: 10),
             Text(
               'Server IP Address or URL',
@@ -3565,7 +4157,7 @@ class _LmStudioDesktopConfigCardState extends ConsumerState<_LmStudioDesktopConf
                 isDense: true,
                 filled: true,
                 fillColor: GruvboxColors.bg,
-                hintText: '127.0.0.1:1234 or 192.168.1.50:1234',
+                hintText: '100.x.y.z:1234 or 192.168.1.50:1234',
                 hintStyle: TextStyle(color: GruvboxColors.fgMuted, fontSize: 12),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                 border: OutlineInputBorder(
@@ -3684,6 +4276,17 @@ class _LmStudioDesktopConfigCardState extends ConsumerState<_LmStudioDesktopConf
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: GruvboxColors.fg,
+                    side: BorderSide(color: GruvboxColors.bg3),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                  onPressed: _isTesting ? null : _promptSaveProfile,
+                  icon: const Icon(Icons.bookmark_add_outlined, size: 15),
+                  label: const Text('Save Server', style: TextStyle(fontSize: 12)),
+                ),
+                const SizedBox(width: 8),
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: GruvboxColors.accent,

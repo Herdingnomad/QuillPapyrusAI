@@ -15,6 +15,7 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -101,13 +102,14 @@ class LiteRtLmBridge(
                 val maxNumTokens = call.argument<Number>("maxNumTokens")?.toInt()
                 val cacheDir = call.argument<String>("cacheDir")
 
+                val defaultCacheDir = File(context.cacheDir, "litert_cache").apply { mkdirs() }.absolutePath
                 val engineConfig = EngineConfig(
                     modelPath = modelPath,
                     backend = parseBackend(backendName),
                     visionBackend = visionBackendName?.let { parseBackend(it) },
                     audioBackend = audioBackendName?.let { parseBackend(it) },
                     maxNumTokens = maxNumTokens,
-                    cacheDir = cacheDir ?: context.cacheDir.absolutePath,
+                    cacheDir = cacheDir ?: defaultCacheDir,
                 )
 
                 val engine = Engine(engineConfig)
@@ -213,6 +215,7 @@ class LiteRtLmBridge(
                 val convId = call.argument<String>("conversationId")!!
                 @Suppress("UNCHECKED_CAST")
                 val contentsList = call.argument<List<Map<String, Any>>>("contents")!!
+                val enableThinking = call.argument<Boolean>("enableThinking") ?: false
                 val engineId = conversationEngineMap[convId]
                 validateModalitiesForEngine(engineId, contentsList)
                 val contents = parseContents(contentsList)
@@ -220,7 +223,10 @@ class LiteRtLmBridge(
                 val text = inferenceMutex.withLock {
                     val conversation = conversations[convId]
                         ?: throw IllegalStateException("Conversation not found: $convId")
-                    val response = conversation.sendMessage(contents)
+                    val response = conversation.sendMessage(
+                        contents,
+                        thinkingConfig = ThinkingConfig(enableThinking = enableThinking),
+                    )
                     extractText(response)
                 }
 
@@ -239,6 +245,7 @@ class LiteRtLmBridge(
         val convId = call.argument<String>("conversationId")
         @Suppress("UNCHECKED_CAST")
         val contentsList = call.argument<List<Map<String, Any>>>("contents")
+        val enableThinking = call.argument<Boolean>("enableThinking") ?: false
         if (convId == null || contentsList == null) {
             result.error("STREAM_ERROR", "Missing conversationId or contents", null)
             return
@@ -247,12 +254,17 @@ class LiteRtLmBridge(
         val job = scope.launch {
             var methodResultSent = false
             try {
+                val engineId = conversationEngineMap[convId]
+                validateModalitiesForEngine(engineId, contentsList)
                 val contents = parseContents(contentsList)
                 inferenceMutex.withLock {
                     val conversation = conversations[convId]
                         ?: throw IllegalStateException("Conversation not found: $convId")
 
-                    val flow = conversation.sendMessageAsync(contents)
+                    val flow = conversation.sendMessageAsync(
+                        contents,
+                        thinkingConfig = ThinkingConfig(enableThinking = enableThinking),
+                    )
 
                     withContext(Dispatchers.Main) {
                         methodResultSent = true
@@ -331,9 +343,9 @@ class LiteRtLmBridge(
         if (samplerMap != null) {
             config = config.copy(
                 samplerConfig = SamplerConfig(
-                    topK = (samplerMap["topK"] as? Number)?.toInt() ?: 40,
+                    topK = (samplerMap["topK"] as? Number)?.toInt() ?: 64,
                     topP = (samplerMap["topP"] as? Number)?.toDouble() ?: 0.95,
-                    temperature = (samplerMap["temperature"] as? Number)?.toDouble() ?: 0.7,
+                    temperature = (samplerMap["temperature"] as? Number)?.toDouble() ?: 0.55,
                 )
             )
         }
@@ -373,7 +385,7 @@ class LiteRtLmBridge(
             throw IllegalArgumentException("Could not decode image: $rawPath")
         }
 
-        val maxDim = 1024
+        val maxDim = 896
         var sampleSize = 1
         while ((origW / sampleSize) > maxDim * 2 || (origH / sampleSize) > maxDim * 2) {
             sampleSize *= 2

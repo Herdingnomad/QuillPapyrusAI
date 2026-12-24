@@ -1,4 +1,4 @@
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +8,7 @@ import 'package:quill_papyrus_ai/models/editor_tab.dart';
 import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/find_replace_provider.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
@@ -1005,6 +1006,69 @@ class EditorPane extends ConsumerWidget {
                   );
                 }
 
+                if (activeTab != null && activeTab.isImage) {
+                  final imgFile = File(activeTab.uri);
+                  return Container(
+                    color: GruvboxColors.bgHard,
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: InteractiveViewer(
+                            minScale: 0.5,
+                            maxScale: 6.0,
+                            child: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(16.0),
+                                child: Image.file(
+                                  imgFile,
+                                  key: ValueKey(activeTab.uri),
+                                  fit: BoxFit.contain,
+                                  errorBuilder: (_, error, _) => Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.broken_image_outlined, size: 42, color: GruvboxColors.red),
+                                      const SizedBox(height: 10),
+                                      Text(
+                                        'Unable to display ${activeTab.fileName}',
+                                        style: TextStyle(color: GruvboxColors.fg, fontSize: 13),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: GruvboxColors.bg1,
+                            border: Border(top: BorderSide(color: GruvboxColors.subtleDivider, width: 0.75)),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.image_outlined, size: 15, color: GruvboxColors.aqua),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  activeTab.fileName,
+                                  style: TextStyle(color: GruvboxColors.fg, fontSize: 12),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Text(
+                                'Pinch or scroll to zoom',
+                                style: TextStyle(color: GruvboxColors.gray, fontSize: 11),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+
                 final useReadableWidth =
                     layoutState.isReadableLineLength &&
                     editorState.viewMode != EditorViewMode.split &&
@@ -1143,74 +1207,199 @@ class EditorPane extends ConsumerWidget {
   }
 
   void _showCreateFileDialog(BuildContext context, WidgetRef ref, String parentUri) {
-    final controller = TextEditingController(text: 'Note.md');
+    final controller = TextEditingController();
     final workspaceState = ref.read(workspaceProvider);
     final isRoot = parentUri == workspaceState.rootUri;
     final parentLabel = isRoot ? 'Workspace Root' : p.basename(parentUri);
+    bool isTextBundle = false;
+
+    Future<void> submit(BuildContext dialogCtx) async {
+      final rawName = controller.text.trim();
+      if (rawName.isEmpty) return;
+      final lower = rawName.toLowerCase();
+      final stem = lower.endsWith('.textbundle')
+          ? rawName.substring(0, rawName.length - '.textbundle'.length).trim()
+          : (lower.endsWith('.md')
+              ? rawName.substring(0, rawName.length - 3).trim()
+              : rawName);
+      if (stem.isEmpty) return;
+
+      if (isTextBundle) {
+        final mdFile = await TextBundleService.createTextBundle(
+          parentDir: parentUri,
+          title: stem,
+          initialContent: '# $stem\n\n',
+        );
+        await ref.read(workspaceProvider.notifier).refreshWorkspace();
+        ref.read(workspaceProvider.notifier).expandDirectory(parentUri);
+        final bundleName = p.basename(p.dirname(mdFile.path));
+        ref.read(workspaceProvider.notifier).selectFile(mdFile.path);
+        await ref.read(editorProvider.notifier).openFile(mdFile.path, bundleName);
+      } else {
+        final finalName = '$stem.md';
+        final newUri = await ref.read(workspaceProvider.notifier).createFile(parentUri, finalName);
+        if (newUri != null) {
+          ref.read(editorProvider.notifier).openFile(newUri, finalName);
+        }
+        ref.read(workspaceProvider.notifier).expandDirectory(parentUri);
+      }
+      if (dialogCtx.mounted) {
+        Navigator.pop(dialogCtx);
+      }
+    }
 
     showDialog(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        backgroundColor: GruvboxColors.bg1,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'New Document',
-              style: AppTypography.sectionTitle(GruvboxColors.fg, fontSize: 17),
-            ),
-            const SizedBox(height: 4),
-            Row(
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            backgroundColor: GruvboxColors.bg1,
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+            titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
+            contentPadding: const EdgeInsets.fromLTRB(20, 6, 20, 12),
+            actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            title: Row(
               children: [
-                Icon(Icons.folder_outlined, size: 13.5, color: GruvboxColors.accent),
-                const SizedBox(width: 5),
+                Text(
+                  'New Document',
+                  style: AppTypography.sectionTitle(GruvboxColors.fg, fontSize: 16),
+                ),
+                const SizedBox(width: 8),
+                Icon(Icons.folder_outlined, size: 13, color: GruvboxColors.accent),
+                const SizedBox(width: 4),
                 Expanded(
                   child: Text(
-                    'in $parentLabel',
-                    style: AppTypography.uiLabel(GruvboxColors.fgMuted, fontSize: 11.5),
+                    parentLabel,
+                    style: AppTypography.uiLabel(GruvboxColors.fgMuted, fontSize: 11),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ],
             ),
-          ],
-        ),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          style: TextStyle(color: GruvboxColors.fg),
-          decoration: InputDecoration(
-            hintText: 'File name (e.g. notes.md)',
-            hintStyle: TextStyle(color: GruvboxColors.fgMuted),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogCtx),
-            child: Text('Cancel', style: TextStyle(color: GruvboxColors.fgMuted)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: GruvboxColors.accent,
-              foregroundColor: GruvboxColors.bgHard,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setDialogState(() => isTextBundle = false),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+                          decoration: BoxDecoration(
+                            color: !isTextBundle
+                                ? GruvboxColors.accent.withValues(alpha: 0.18)
+                                : GruvboxColors.bgHard,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: !isTextBundle ? GruvboxColors.accent : GruvboxColors.bg3,
+                              width: !isTextBundle ? 1.4 : 0.8,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.article_outlined,
+                                size: 15,
+                                color: !isTextBundle ? GruvboxColors.accent : GruvboxColors.fgMuted,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                'Markdown',
+                                style: TextStyle(
+                                  color: !isTextBundle ? GruvboxColors.accent : GruvboxColors.fg,
+                                  fontSize: 12,
+                                  fontWeight: !isTextBundle ? FontWeight.bold : FontWeight.normal,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setDialogState(() => isTextBundle = true),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+                          decoration: BoxDecoration(
+                            color: isTextBundle
+                                ? GruvboxColors.purple.withValues(alpha: 0.2)
+                                : GruvboxColors.bgHard,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: isTextBundle ? GruvboxColors.purple : GruvboxColors.bg3,
+                              width: isTextBundle ? 1.4 : 0.8,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.inventory_2_outlined,
+                                size: 15,
+                                color: isTextBundle ? GruvboxColors.purple : GruvboxColors.fgMuted,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                'TextBundle',
+                                style: TextStyle(
+                                  color: isTextBundle ? GruvboxColors.purple : GruvboxColors.fg,
+                                  fontSize: 12,
+                                  fontWeight: isTextBundle ? FontWeight.bold : FontWeight.normal,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => submit(dialogCtx),
+                  style: TextStyle(color: GruvboxColors.fg, fontSize: 14),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    hintText: 'Document name',
+                    hintStyle: TextStyle(color: GruvboxColors.fgMuted),
+                    suffixText: isTextBundle ? '.textbundle' : '.md',
+                    suffixStyle: TextStyle(
+                      color: isTextBundle ? GruvboxColors.purple : GruvboxColors.fgMuted,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            onPressed: () async {
-              final name = controller.text.trim();
-              if (name.isNotEmpty) {
-                final newUri = await ref.read(workspaceProvider.notifier).createFile(parentUri, name);
-                if (newUri != null) {
-                  ref.read(editorProvider.notifier).openFile(newUri, name);
-                }
-                ref.read(workspaceProvider.notifier).expandDirectory(parentUri);
-              }
-              if (dialogCtx.mounted) {
-                Navigator.pop(dialogCtx);
-              }
-            },
-            child: const Text('Create & Open'),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogCtx),
+                child: Text('Cancel', style: TextStyle(color: GruvboxColors.fgMuted)),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isTextBundle ? GruvboxColors.purple : GruvboxColors.accent,
+                  foregroundColor: GruvboxColors.bgHard,
+                ),
+                onPressed: () => submit(dialogCtx),
+                child: const Text('Create & Open'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1531,6 +1720,7 @@ class EditorPane extends ConsumerWidget {
   ) {
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (modalCtx) {

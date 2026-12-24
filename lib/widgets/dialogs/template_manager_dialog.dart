@@ -442,6 +442,7 @@ class _TemplateManagerDialogState extends ConsumerState<TemplateManagerDialog> {
 
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: ref.read(themeProvider).activeTheme.bg1,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(12)),

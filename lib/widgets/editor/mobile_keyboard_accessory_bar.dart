@@ -227,6 +227,7 @@ class MobileKeyboardAccessoryBar extends ConsumerWidget {
     HapticFeedback.selectionClick();
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
         return FrostedChrome(
@@ -308,6 +309,7 @@ class MobileKeyboardAccessoryBar extends ConsumerWidget {
 
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetContext) {
         return FrostedChrome(

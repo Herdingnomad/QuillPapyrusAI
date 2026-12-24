@@ -271,8 +271,8 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
         top: isZen,
         child: PageView(
           controller: _pageController,
-          // Disable horizontal swipe when typing/editing an open document (prevents hijacking text selection & toolbars) and in Zen Mode
-          physics: (isZen || isKeyboardOpen || (activeTab != null && _currentIndex == 1))
+          // Disable horizontal swipe while typing (keyboard open) or in Zen Mode
+          physics: (isZen || isKeyboardOpen)
               ? const NeverScrollableScrollPhysics()
               : const PageScrollPhysics(parent: ClampingScrollPhysics()),
           onPageChanged: (index) {

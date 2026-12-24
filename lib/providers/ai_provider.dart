@@ -22,6 +22,9 @@ class AiState {
   final GemmaModelType defaultModelType;
   final String? defaultModelPath;
   final ContextUsage contextUsage;
+  final List<SavedEndpointProfile> savedEndpoints;
+  final String? backendNotice;
+  final int backendNoticeVersion;
 
   const AiState({
     this.messages = const [],
@@ -30,12 +33,15 @@ class AiState {
     this.isStreaming = false,
     this.streamingBuffer = '',
     this.config = const AiModelConfig(),
-    this.ragEnabled = true,
+    this.ragEnabled = false,
     this.singleDocumentFocus = false,
     this.isModelLoaded = false,
     this.defaultModelType = GemmaModelType.gemma4E4B,
     this.defaultModelPath,
     this.contextUsage = const ContextUsage(),
+    this.savedEndpoints = const [],
+    this.backendNotice,
+    this.backendNoticeVersion = 0,
   });
 
   AiState copyWith({
@@ -52,6 +58,9 @@ class AiState {
     String? defaultModelPath,
     bool clearDefaultModelPath = false,
     ContextUsage? contextUsage,
+    List<SavedEndpointProfile>? savedEndpoints,
+    String? backendNotice,
+    int? backendNoticeVersion,
   }) {
     return AiState(
       messages: messages ?? this.messages,
@@ -66,6 +75,9 @@ class AiState {
       defaultModelType: defaultModelType ?? this.defaultModelType,
       defaultModelPath: clearDefaultModelPath ? null : (defaultModelPath ?? this.defaultModelPath),
       contextUsage: contextUsage ?? this.contextUsage,
+      savedEndpoints: savedEndpoints ?? this.savedEndpoints,
+      backendNotice: backendNotice ?? this.backendNotice,
+      backendNoticeVersion: backendNoticeVersion ?? this.backendNoticeVersion,
     );
   }
 }
@@ -127,22 +139,45 @@ class AiNotifier extends StateNotifier<AiState> {
       if (!mounted) return;
 
       final savedContextSizeStr = await _dbService.getSetting('ai_context_size');
+      final savedTempStr = await _dbService.getSetting('ai_temperature');
+      final savedBackendModeStr = await _dbService.getSetting('android_backend_mode');
       if (!mounted) return;
       int contextSize = 8192;
       if (savedContextSizeStr != null) {
         contextSize = int.tryParse(savedContextSizeStr) ?? 8192;
+      }
+      double temperature = state.config.temperature;
+      if (savedTempStr != null) {
+        final parsedTemp = double.tryParse(savedTempStr);
+        if (parsedTemp != null && parsedTemp >= 0.0 && parsedTemp <= 1.5) {
+          temperature = parsedTemp;
+        }
+      }
+      AndroidBackendMode backendMode = AndroidBackendMode.auto;
+      if (savedBackendModeStr != null) {
+        for (final m in AndroidBackendMode.values) {
+          if (m.name == savedBackendModeStr) {
+            backendMode = m;
+            break;
+          }
+        }
       }
 
       final lmEnabledStr = await _dbService.getSetting('lm_studio_enabled');
       final lmUrlStr = await _dbService.getSetting('lm_studio_base_url');
       final lmKeyStr = await _dbService.getSetting('lm_studio_api_key');
       final lmModelStr = await _dbService.getSetting('lm_studio_model_id');
+      final savedEndpointsJson = await _dbService.getSetting('saved_openai_endpoints');
       if (!mounted) return;
+
+      final savedEndpoints = SavedEndpointProfile.decodeList(savedEndpointsJson);
 
       final restoredConfig = state.config.copyWith(
         modelType: defType,
         customModelPath: customPath,
         contextSize: contextSize,
+        temperature: temperature,
+        androidBackendMode: backendMode,
         useLmStudio: lmEnabledStr == 'true',
         lmStudioBaseUrl: (lmUrlStr != null && lmUrlStr.trim().isNotEmpty)
             ? lmUrlStr.trim()
@@ -155,6 +190,7 @@ class AiNotifier extends StateNotifier<AiState> {
         defaultModelType: defType,
         defaultModelPath: (savedDefaultPath != null && savedDefaultPath.isNotEmpty) ? savedDefaultPath : null,
         config: restoredConfig,
+        savedEndpoints: savedEndpoints,
       );
     } catch (_) {
       if (!mounted) return;
@@ -171,6 +207,7 @@ class AiNotifier extends StateNotifier<AiState> {
   }
 
   Future<void> startNewChat({String title = 'New Conversation', String? linkedDocUri}) async {
+    _aiService.clearLastServerUsage();
     final newChatId = _uuid.v4();
     final newChat = Chat(
       id: newChatId,
@@ -203,6 +240,7 @@ class AiNotifier extends StateNotifier<AiState> {
   }
 
   Future<void> switchChat(String chatId) async {
+    _aiService.clearLastServerUsage();
     try {
       final messages = await _dbService.getMessages(chatId);
       state = state.copyWith(
@@ -326,6 +364,7 @@ class AiNotifier extends StateNotifier<AiState> {
       await _aiService.unloadModel();
       if (mounted) {
         state = state.copyWith(isModelLoaded: _aiService.isModelLoaded);
+        refreshContextUsage();
       }
       return (ok: true, models: const <String>[], error: null);
     }
@@ -342,8 +381,71 @@ class AiNotifier extends StateNotifier<AiState> {
       if (resolvedModel.isNotEmpty) {
         await _dbService.setSetting('lm_studio_model_id', resolvedModel);
       }
+      refreshContextUsage();
     }
     return result;
+  }
+
+  /// Saves (or updates by name/URL) a reusable OpenAI-compatible server profile (e.g. PC 1 / PC 2 over Tailscale).
+  Future<SavedEndpointProfile> saveEndpointProfile({
+    required String name,
+    required String baseUrl,
+    String apiKey = '',
+    String modelId = '',
+  }) async {
+    final cleanName = name.trim().isEmpty ? 'Server ${state.savedEndpoints.length + 1}' : name.trim();
+    final normalizedUrl = AiModelConfig.normalizeLmStudioUrl(baseUrl);
+    final existingIdx = state.savedEndpoints.indexWhere(
+      (p) => p.name.toLowerCase() == cleanName.toLowerCase() || p.baseUrl == normalizedUrl,
+    );
+
+    final profile = SavedEndpointProfile(
+      id: existingIdx >= 0 ? state.savedEndpoints[existingIdx].id : _uuid.v4(),
+      name: cleanName,
+      baseUrl: normalizedUrl,
+      apiKey: apiKey.trim(),
+      modelId: modelId.trim(),
+    );
+
+    final updated = List<SavedEndpointProfile>.from(state.savedEndpoints);
+    if (existingIdx >= 0) {
+      updated[existingIdx] = profile;
+    } else {
+      updated.add(profile);
+    }
+
+    await _dbService.setSetting(
+      'saved_openai_endpoints',
+      SavedEndpointProfile.encodeList(updated),
+    );
+    if (mounted) {
+      state = state.copyWith(savedEndpoints: updated);
+    }
+    return profile;
+  }
+
+  /// Removes a saved OpenAI-compatible server profile by ID.
+  Future<void> deleteEndpointProfile(String id) async {
+    final updated = state.savedEndpoints.where((p) => p.id != id).toList();
+    await _dbService.setSetting(
+      'saved_openai_endpoints',
+      SavedEndpointProfile.encodeList(updated),
+    );
+    if (mounted) {
+      state = state.copyWith(savedEndpoints: updated);
+    }
+  }
+
+  /// Activates a saved endpoint profile and immediately tests/connects to it.
+  Future<({bool ok, List<String> models, String? error})> selectEndpointProfile(
+    SavedEndpointProfile profile,
+  ) {
+    return configureAndConnectLmStudio(
+      enabled: true,
+      baseUrl: profile.baseUrl,
+      apiKey: profile.apiKey,
+      modelId: profile.modelId,
+    );
   }
 
   Future<bool> loadModel() async {
@@ -362,7 +464,12 @@ class AiNotifier extends StateNotifier<AiState> {
           : null;
       path ??= await _aiService.resolveModelPath(state.config);
       if (path != null && path.isNotEmpty) {
-        final success = await _aiService.loadNativeModel(path, contextSize: state.config.contextSize);
+        final preferCpu = state.config.androidBackendMode == AndroidBackendMode.forceCpu;
+        final success = await _aiService.loadNativeModel(
+          path,
+          contextSize: state.config.contextSize,
+          preferCpu: preferCpu,
+        );
         state = state.copyWith(
           isModelLoaded: success,
           config: state.config.copyWith(customModelPath: path),
@@ -381,6 +488,21 @@ class AiNotifier extends StateNotifier<AiState> {
     state = state.copyWith(config: state.config.copyWith(contextSize: newSize));
     await _dbService.setSetting('ai_context_size', newSize.toString());
     if (state.isModelLoaded) {
+      await loadModel();
+    }
+    refreshContextUsage();
+  }
+
+  Future<void> setTemperature(double temperature) async {
+    final clamped = temperature.clamp(0.0, 1.5);
+    state = state.copyWith(config: state.config.copyWith(temperature: clamped));
+    await _dbService.setSetting('ai_temperature', clamped.toStringAsFixed(2));
+  }
+
+  Future<void> setAndroidBackendMode(AndroidBackendMode mode) async {
+    state = state.copyWith(config: state.config.copyWith(androidBackendMode: mode));
+    await _dbService.setSetting('android_backend_mode', mode.name);
+    if (state.isModelLoaded && Platform.isAndroid && !state.config.useLmStudio) {
       await loadModel();
     }
     refreshContextUsage();
@@ -421,11 +543,15 @@ class AiNotifier extends StateNotifier<AiState> {
     String? ragContextOverride,
     List<String>? directoryFiles,
   }) async {
-    const baseSystem =
-        'You are Quill & Papyrus AI, a private on-device markdown assistant. Always output natural, grammatically correct English with proper spacing between words.';
     final systemText = (skillsSystemPrompt != null && skillsSystemPrompt.isNotEmpty)
-        ? '$baseSystem\n\n$skillsSystemPrompt'
-        : baseSystem;
+        ? '${AiService.baseSystemPrompt}\n\n$skillsSystemPrompt'
+        : AiService.baseSystemPrompt;
+
+    final effectiveContextSize = (state.config.useLmStudio &&
+            _aiService.lmStudioContextLength != null &&
+            _aiService.lmStudioContextLength! > 0)
+        ? _aiService.lmStudioContextLength!
+        : state.config.contextSize;
 
     String ragText = '';
     if (state.ragEnabled) {
@@ -437,12 +563,12 @@ class AiNotifier extends StateNotifier<AiState> {
         final buf = StringBuffer();
         if (activeDocContent != null && activeDocContent.isNotEmpty) {
           final docBudget = state.singleDocumentFocus
-              ? (state.config.contextSize >= 16384
+              ? (effectiveContextSize >= 16384
                   ? 26000
-                  : (state.config.contextSize >= 8192 ? 14000 : 6000))
-              : (state.config.contextSize >= 8192
+                  : (effectiveContextSize >= 8192 ? 14000 : 6000))
+              : (effectiveContextSize >= 8192
                   ? 14000
-                  : (state.config.contextSize >= 4096 ? 6500 : 3000));
+                  : (effectiveContextSize >= 4096 ? 6500 : 3000));
           buf.writeln(activeDocContent.length > docBudget
               ? activeDocContent.substring(0, docBudget)
               : activeDocContent);
@@ -467,14 +593,36 @@ class AiNotifier extends StateNotifier<AiState> {
     final ragRes = await _aiService.countTokens(ragText);
     final histRes = await _aiService.countTokens(historyText);
 
+    int sysTokens = sysRes.tokens;
+    int ragTokens = ragRes.tokens;
+    int histTokens = histRes.tokens;
+    bool isExact = sysRes.isExact;
+
+    // When connected to a desktop server (LM Studio / LiteRT-LM / llama-server)
+    // and the server reported exact token usage on the latest turn, calibrate the
+    // meter to the exact server-reported total while preserving relative breakdown.
+    final serverTotal = state.config.useLmStudio ? _aiService.lastServerTotalTokens : null;
+    if (serverTotal != null && serverTotal > 0 && state.messages.isNotEmpty) {
+      final estTotal = sysTokens + ragTokens + histTokens;
+      if (estTotal > 0) {
+        final scale = serverTotal / estTotal;
+        sysTokens = (sysTokens * scale).round();
+        ragTokens = (ragTokens * scale).round();
+        histTokens = (serverTotal - sysTokens - ragTokens).clamp(0, serverTotal);
+      } else {
+        histTokens = serverTotal;
+      }
+      isExact = true;
+    }
+
     if (!mounted) return;
     state = state.copyWith(
       contextUsage: ContextUsage(
-        systemAndSkillsTokens: sysRes.tokens,
-        ragTokens: ragRes.tokens,
-        historyTokens: histRes.tokens,
-        maxTokens: state.config.contextSize,
-        isExact: sysRes.isExact,
+        systemAndSkillsTokens: sysTokens,
+        ragTokens: ragTokens,
+        historyTokens: histTokens,
+        maxTokens: effectiveContextSize,
+        isExact: isExact,
       ),
     );
   }
@@ -490,9 +638,9 @@ class AiNotifier extends StateNotifier<AiState> {
     ).hasMatch(lower);
   }
 
-  /// Combines any typed chat instruction with the transcribed spoken audio prompt,
-  /// explicitly telling the model that speech-to-text is already complete so it never
-  /// asks for an audio file or calls `transcribe_audio` on the already-transcribed prompt.
+  /// Combines any typed chat instruction with the transcribed spoken audio prompt.
+  /// When the user only spoke a command (no typed text), passes the transcript directly
+  /// as a normal prompt so small on-device models execute it instead of echoing it back.
   static String composeVoicePrompt({
     required String typedText,
     required String transcript,
@@ -500,14 +648,8 @@ class AiNotifier extends StateNotifier<AiState> {
     final cleanTyped = typedText.trim();
     final cleanTranscript = transcript.trim();
     if (cleanTranscript.isEmpty) return cleanTyped;
-
-    final voiceBlock =
-        '[The user\'s voice message has ALREADY been transcribed for you below. '
-        'Do NOT ask for an audio file or call transcribe_audio—use this text directly as the completed transcription and follow the user\'s request.]\n\n'
-        'Voice transcription:\n"$cleanTranscript"';
-
-    if (cleanTyped.isEmpty) return voiceBlock;
-    return '$cleanTyped\n\n$voiceBlock';
+    if (cleanTyped.isEmpty) return cleanTranscript;
+    return '$cleanTyped\n\n$cleanTranscript';
   }
 
   Future<void> sendMessage({
@@ -524,6 +666,8 @@ class AiNotifier extends StateNotifier<AiState> {
     String? scopedFolderPath,
     void Function()? onWorkspaceModified,
     OnProposedNoteEdit? onProposedEdit,
+    OnConfirmWriteTool? onConfirmWrite,
+    void Function(String filePath, String fileName)? onFileCreated,
   }) async {
     final cleanText = text.trim();
     final hasAudioAttachment = audioPath != null && audioPath.isNotEmpty;
@@ -584,10 +728,13 @@ class AiNotifier extends StateNotifier<AiState> {
     final previousMessages = List<ChatMessage>.from(state.messages);
 
     // Update state immediately
+    final hasImageAttachment = imagePaths != null && imagePaths.isNotEmpty;
     state = state.copyWith(
       messages: [...state.messages, userMsg],
       isStreaming: true,
-      streamingBuffer: hasAudioAttachment ? '🎙️ Listening to voice prompt...' : '',
+      streamingBuffer: hasAudioAttachment
+          ? '🎙️ Listening to voice prompt...'
+          : (hasImageAttachment ? '🖼️ Analyzing image...' : ''),
       isModelLoaded: _aiService.isModelLoaded,
     );
 
@@ -648,23 +795,35 @@ class AiNotifier extends StateNotifier<AiState> {
     }
 
     if (buffer.isEmpty) {
+      final hasAttachedDocContext =
+          !state.ragEnabled && currentDocContent != null && currentDocContent.trim().isNotEmpty;
       final stream = _aiService.generateStream(
         prompt: effectivePrompt,
         systemPrompt: systemPrompt,
         config: state.config,
-        ragEnabled: state.ragEnabled,
-        singleDocumentFocus: state.singleDocumentFocus,
+        ragEnabled: state.ragEnabled || hasAttachedDocContext,
+        singleDocumentFocus: hasAttachedDocContext ? true : state.singleDocumentFocus,
         currentDocUri: state.ragEnabled ? currentDocUri : null,
-        currentDocContent: state.ragEnabled ? currentDocContent : null,
+        currentDocContent: (state.ragEnabled || hasAttachedDocContext) ? currentDocContent : null,
         parentFolder: state.ragEnabled ? parentFolder : null,
         directoryFiles: (state.ragEnabled && !state.singleDocumentFocus) ? directoryFiles : null,
         conversationHistory: previousMessages,
         imagePaths: imagePaths,
         audioPath: audioPathForStream,
-        workspaceRoot: state.ragEnabled ? workspaceRoot : null,
+        workspaceRoot: workspaceRoot,
         scopedFolderPath: state.ragEnabled ? scopedFolderPath : null,
         onWorkspaceModified: onWorkspaceModified,
         onProposedEdit: onProposedEdit,
+        onConfirmWrite: onConfirmWrite,
+        onFileCreated: onFileCreated,
+        onBackendNotice: (notice) {
+          if (mounted) {
+            state = state.copyWith(
+              backendNotice: notice,
+              backendNoticeVersion: state.backendNoticeVersion + 1,
+            );
+          }
+        },
       );
 
       try {

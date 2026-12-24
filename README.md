@@ -8,8 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android_8.0+_%7C_Windows_%7C_Linux-3DDC84.svg?logo=android&logoColor=white)](https://android.com)
-[![Offline](https://img.shields.io/badge/Network-Air--Gapped_%280_Internet_Permissions%29-red.svg)](android/app/src/main/AndroidManifest.xml)
-[![Android AI](https://img.shields.io/badge/Android_AI-LiteRT--LM_%28GPU%2FNPU%29-purple.svg)](docs/adr/0001-use-litert-lm-on-android.md)
+[![Android AI](https://img.shields.io/badge/Android_AI-LiteRT--LM_0.21_%28GPU%2FCPU%29-purple.svg)](android/app/src/main/kotlin/com/jessiejensen/quill_papyrus_ai/LiteRtLmBridge.kt)
 [![Flutter](https://img.shields.io/badge/Built_With-Flutter_3.x-02569B.svg?logo=flutter&logoColor=white)](https://flutter.dev)
 
 </div>
@@ -22,20 +21,21 @@ Most modern "AI writing" apps are thin wrappers around cloud APIs: they require 
 
 **Quill & Papyrus AI takes the opposite approach.** It is a dedicated, local-first Markdown IDE and long-form authoring studio engineered for on-device **Gemma 4 E2B** and **Gemma 4 E4B** inference executing **directly on your hardware**:
 
-* **Android (Mobile, Foldables, Tablets & Samsung DeX):** Powered by **Google LiteRT-LM** (`flutter_litert_lm` + native `LiteRtLmBridge.kt`) running `.litertlm` / `.task` bundles with GPU (OpenCL) / NPU / CPU (XNNPACK) hardware acceleration, native Gemma 4 turn formatting, and multimodal (vision/audio) support. See [ADR 0001](docs/adr/0001-use-litert-lm-on-android.md).
-* **Windows & Linux Desktop (Ubuntu / Linux Mint):** Powered by local `llama-server` (Vulkan / CUDA / AVX2) or an existing local LM Studio server (`http://127.0.0.1:1234`) running `.gguf` weights.
+* **Android (Mobile, Foldables, Tablets & Samsung DeX):** Powered directly by **Google LiteRT-LM** (`com.google.ai.edge.litertlm:litertlm-android:0.21.0` + native `LiteRtLmBridge.kt`) running `.litertlm` / `.task` bundles with **Auto GPU → CPU** backend switching, OpenCL GPU / XNNPACK CPU acceleration, native Gemma 4 turn formatting, and streaming multimodal (vision/audio) support.
+* **Windows & Linux Desktop (Ubuntu / Linux Mint):** Powered by local `llama-server` (Vulkan / CUDA / AVX2) or any **OpenAI-compatible endpoint** (LM Studio, Ollama, `llama-server` over localhost, LAN, or Tailscale) running `.gguf` weights.
 * 🚫 **No subscriptions or accounts:** Completely free and open-source.
-* 🔒 **Zero network permissions on Android:** The release [`AndroidManifest.xml`](android/app/src/main/AndroidManifest.xml) omits `android.permission.INTERNET`. The OS physically forbids outbound network calls.
-* ⚡ **Private Document Intelligence:** Your prose, notes, journals, and manuscripts never leave your silicon.
+* 🔒 **Local-first privacy:** Runs 100% on-device with zero telemetry or cloud accounts; optional OpenAI-compatible LAN/Tailscale endpoints stay strictly on your own machines.
+* ⚡ **Private Document Intelligence:** Your prose, notes, journals, and manuscripts stay under your control.
 
 ---
 
 ## 🚀 Key Features
 
-* **⚡ On-Device AI Engine (`lib/services/ai_service.dart`):**
-  * **Android LiteRT-LM:** Hardware-accelerated `.litertlm` / `.task` inference via `flutter_litert_lm` and `LiteRtLmBridge.kt`, configurable **4K–16K context windows**, multimodal image/audio/PDF chat attachments, in-app **AI Skills** (`.skills/` visible in the File Tree with create/edit/delete/reload in the Skills sheet and auto-refresh on save), and local **Workspace Tool Execution** (`lib/services/workspace_tool_executor.dart`).
-  * **Windows Local GGUF:** Automatically connects to a managed local `llama-server.exe` or a running LM Studio server on port `1234`.
-  * **Offline PDF Reading (`lib/services/pdf_service.dart`):** Extracts digital text from PDFs (including `ToUnicode` CMap hex-encoded fonts) for active PDF tabs, PDF chat attachments, and AI `list_files`/`read_file` workspace tools—with automatic page rasterization fallback for scanned/image-only PDFs.
+* **⚡ On-Device & LAN AI Engine (`lib/services/ai_service.dart`):**
+  * **Android LiteRT-LM (`0.21.0`):** Direct native `LiteRtLmBridge.kt` integration with **4K–16K context windows**, **Auto GPU → CPU** backend switching (starts fast on GPU and automatically upgrades to XNNPACK CPU above ~1.75K tokens to avoid mobile GPU FP16 digit/typo drift, plus `Force GPU ≤2K` and `Force CPU` overrides), Gemma 4 sampling presets (**Precise `0.30` / Balanced `0.55` / Creative `1.00`** with `topK: 64`, `topP: 0.95`), explicit `ThinkingConfig`, live streaming image/audio multimodal chat, and in-app **AI Skills** (`.skills/`).
+  * **Windows / Linux Local GGUF & OpenAI-Compatible Endpoints:** Connects to a managed local `llama-server` or saved OpenAI-compatible server profiles (LM Studio, Ollama, `llama-server` over localhost, LAN, or Tailscale) with Bearer API key support and automatic context-length detection.
+  * **Decoupled Workspace Tools & Opt-In RAG (`lib/services/workspace_tool_executor.dart`):** RAG defaults to **Off** so casual chats stay compact and fast, while local workspace tools (`list_files`, `search_notes`, `read_file`, `find_by_tag`, `get_current_datetime`, `analyze_folder`, `create_note`, `append_to_note`, `replace_in_note`) remain available on demand—auto-opening newly created notes and formatting dictated lists/tasks in clean Markdown.
+  * **Offline & Camera-Scanned PDF Reading (`lib/services/pdf_service.dart`):** Extracts selectable digital text (including `ToUnicode` CMap hex-encoded fonts) while skipping raw JPEG image streams, and automatically rasterizes camera-scanned / image-only PDFs for **Gemma 4 Vision OCR** (including multi-column scans) in chat attachments, active PDF tabs, and `read_file`.
   * Includes a deterministic offline chat fallback when no local model is loaded.
 * **🧠 Heading-Aware Local RAG (`lib/services/rag_service.dart`):** Automatically chunks workspace Markdown files by `# Headings`, extracts YAML frontmatter metadata, and indexes them in an on-device SQLite database (`sqflite` / `sqflite_common_ffi`) for context-aware Q&A and drafting.
 * **🗂️ Interactive Board / Corkboard (`lib/widgets/corkboard/corkboard_view.dart`, `lib/services/corkboard_service.dart`):**
@@ -43,11 +43,11 @@ Most modern "AI writing" apps are thin wrappers around cloud APIs: they require 
   * **Inline Summary Editing:** Click any card's summary (or edit icon) to update its YAML frontmatter `synopsis:` directly on the Board.
   * **AI Auto-Summarization:** Generate summaries for individual cards, missing cards, or all cards in a folder using the active local AI model (LiteRT-LM on Android or `llama-server`/LM Studio on Windows) with no rule-based fallback if no model is loaded.
   * **Live Sync & Persistent Ordering:** Reflects open-tab edits in real time and persists drag-and-drop card order to frontmatter `order:`.
-* **📱 Adaptive Tri-Pane Layout (`lib/layout/`):** Responsive layout tailored for inner foldable screens (e.g., Samsung Galaxy Z Fold), Samsung DeX desktop mode, Windows desktop, and tablets:
-  * **Left:** Workspace file explorer and frontmatter tag browser.
-  * **Center:** Multi-mode Markdown editor (Source, Live Split View, and Rich Preview via `flutter_markdown_plus`), two-tier persistence engine (hot-exit SQLite drafts + debounced atomic write-back), and Pacing Quota tracker.
+* **📱 Adaptive Tri-Pane Layout (`lib/layout/`):** Responsive layout tailored for inner foldable screens (e.g., Samsung Galaxy Z Fold), Samsung DeX desktop mode, Windows/Linux desktop, and tablets:
+  * **Left:** Workspace file explorer (with 400 ms haptic long-press drag-and-drop on Android/DeX and instant drag-and-drop on desktop) and frontmatter tag browser.
+  * **Center:** Multi-mode Markdown editor (**Live View** with inline asset cards & editable frontmatter, Source, Split View, and Rich Preview via `flutter_markdown_plus`), built-in pinch-to-zoom **Image Viewer** and flicker-free **PDF Viewer** tabs, two-tier persistence engine (hot-exit SQLite drafts + debounced atomic write-back), and Pacing Quota tracker.
   * **Right Sidecar:** AI Co-Pilot drawer, Document Outline/Map, Grammar Check, Document Metadata (`Info`), and Corkboard (`Board`).
-  * *Collapses automatically into a compact single-pane navigation flow (`SinglePaneNav`) on standard phone displays.*
+  * *Collapses automatically into a swipeable single-pane navigation flow (`SinglePaneNav`) on phone screens (with swipe locked during typing and Zen Mode).*
 * **🔍 Visual AI Diff Review (`lib/services/diff_service.dart`):** Compare AI-suggested completions, rewrites, and edits against existing buffer text with inline, color-coded diff gutters before choosing to Accept or Reject changes.
 * **📚 Scrivenings, Snapshots & Long-Form Manuscript Compiler:**
   * **Scrivenings Mode (`lib/services/scrivenings_service.dart`):** Stitch multiple scenes or chapter files into one seamless editable buffer.
@@ -55,8 +55,8 @@ Most modern "AI writing" apps are thin wrappers around cloud APIs: they require 
   * **Manuscript Compiler & PDF Engine (`lib/services/compiler_service.dart`, `pdf_service.dart`):** Combine folders or selected chapters into unified manuscripts with custom frontmatter stripping, chapter separators, title pages, and export or print directly via `pdf` and `printing`.
 * **🎨 Atelier Themes & Bespoke Typography (`lib/theme/`):** Full dynamic theming (Atelier Sepia, Dark Obsidian, Parchment, Classic Ink) with 6 bundled variable and literary font families: Newsreader, Plus Jakarta Sans, JetBrains Mono, Courier Prime, Arimo, and Roboto.
 * **📦 TextBundle v2 (`.textbundle`), `.textpack`, & `.zip` Archive Studio (`lib/services/textbundle_service.dart`, `lib/widgets/editor/archive_viewer_widget.dart`):**
-  * **First-Class `.textbundle` Support:** Create new `.textbundle` packages (`info.json`, `text.markdown`, `assets/`) or convert existing `.md` notes into `.textbundle` with automatic local asset copying and link rewriting. Bundles appear as single clickable documents in the File Tree and are indexed for RAG and AI tools.
-  * **One-Tap Media & File Insertion:** Insert images (`Insert Image...`) or any file (`Insert File / Attachment...`) directly from the editor toolbar into `<note>.textbundle/assets/` (or `Assets/` for plain `.md`), with interactive in-app preview links for bundled PDFs, images, audio, and archives.
+  * **First-Class `.textbundle` Support:** Create new `.md` or `.textbundle` packages (`info.json`, `text.markdown`, `assets/`) directly from the unified **New Document** dialog (with automatic extension handling) or convert existing `.md` notes into `.textbundle` with automatic local asset copying and link rewriting. Bundles appear as single clickable documents in the File Tree and are indexed for RAG and AI tools.
+  * **One-Tap Media, Camera & File Insertion:** Snap a photo directly with your **phone or Windows camera** or pick an existing image/file from the editor toolbar (`Insert → Insert Image...` / `Insert File / Attachment...`) or AI Chat, saving directly into `<note>.textbundle/assets/` (or `Assets/Images/` for plain `.md`), with built-in zoomable image preview and interactive links for bundled PDFs, audio, and archives.
   * **Smart `.textpack` & `.zip` Export:** Export any `.textbundle` as a `.textpack` or `.zip` using **ZIP STORE** (no recompression) for already-compressed media/archives (JPG, PNG, M4A, MP4, PDF, etc.) and **DEFLATE** for text and Markdown.
   * **In-App Archive Viewer:** Open `.zip` and `.textpack` files directly inside the app to browse entries, preview Markdown/text/JSON/images in memory, import `.textpack` bundles, or extract safely to your workspace (with Zip Slip protection).
 * **🎙️ Universal File Import, Audio & Sketch Ingestion (`lib/services/ingest_service.dart`, `scripts/ingest.py`):**
@@ -118,15 +118,15 @@ graph TD
 
 | Layer | Technology | Purpose |
 | :--- | :--- | :--- |
-| **Language & Framework** | Dart `^3.12.2` / Flutter 3.x | Cross-platform UI (Android, Windows Desktop) |
+| **Language & Framework** | Dart `^3.12.2` / Flutter 3.x | Cross-platform UI (Android, Windows Desktop, Linux Desktop) |
 | **State Management** | `flutter_riverpod` (`^2.6.1`) | Reactive state, tab management, and streaming controllers |
-| **Android AI Inference** | `flutter_litert_lm` (`^0.3.0`) + `LiteRtLmBridge.kt` | On-device LiteRT-LM (`.litertlm` / `.task`) GPU/NPU/CPU inference |
-| **Windows AI Inference** | Local `llama-server.exe` / LM Studio | On-device `.gguf` inference over local loopback (`127.0.0.1`) |
-| **Persistence & Indexing** | `sqflite` (`^2.4.6`) / `sqflite_common_ffi` (`^2.4.7`) | Local heading index, hot-exit drafts, metadata tags, chats, and RAG store |
+| **Android AI Inference** | `litertlm-android:0.21.0` + `LiteRtLmBridge.kt` | Native LiteRT-LM (`.litertlm` / `.task`) GPU/CPU multimodal inference |
+| **Desktop / LAN AI Inference** | Local `llama-server` / OpenAI-compatible API | On-device `.gguf` or LAN/Tailscale LM Studio & Ollama inference |
+| **Persistence & Indexing** | `sqflite` (`^2.4.8`) / `sqflite_common_ffi` (`^2.4.7`) | Local heading index, hot-exit drafts, metadata tags, chats, and RAG store |
 | **Markdown & Formatting** | `flutter_markdown_plus` (`^1.0.12`), `markdown` (`^7.3.0`), `highlight`, `yaml` | Markdown parsing, live split preview, code highlighting, and YAML frontmatter |
-| **Publishing & Documents** | `pdf` (`^3.13.1`), `printing` (`^5.15.1`) | Manuscript compiling, PDF rendering, and direct printing |
-| **Media, Audio & Archives** | `record` (`^7.2.0`), `audioplayers` (`^6.8.1`), `image` (`^4.13.1`), `archive` (`^4.5.2`) | Voice recording, playback, image pre-processing, and `.textbundle`/`.textpack`/`.zip` archiving |
-| **Testing** | `flutter_test`, `flutter_lints` (`^6.0.0`) | 30 unit, widget, and service integration test suites in `test/` |
+| **Publishing & Documents** | `pdf` (`^3.14.0`), `printing` (`^6.0.0`) | Manuscript compiling, PDF rendering, rasterization, and direct printing |
+| **Media, Audio & Archives** | `record` (`^7.2.0`), `audioplayers` (`^6.8.1`), `image` (`^4.14.0`), `archive` (`^4.8.0`), `file_picker` (`^13.6.3`) | Voice recording, playback, camera capture, image pre-processing, and `.textbundle`/`.textpack`/`.zip` archiving |
+| **Testing** | `flutter_test`, `flutter_lints` (`^6.0.0`) | Automated unit, widget, and service integration test suites in `test/` |
 
 ---
 
@@ -140,7 +140,7 @@ Because the application is strictly air-gapped, you supply your own model weight
 | **Gemma 4 E4B** | `.litertlm` / `.task` | `.gguf` (`Q4_K_M`, ~2.7 GB) | 6 GB - 8 GB+ | Deep RAG reasoning, multi-turn workspace tools, and long-form outlining |
 
 > 💡 **Performance Guidance:**
-> * **Android Devices:** Use `.litertlm` bundles for hardware-accelerated GPU/NPU inference and native multimodal/chat template support (`.gguf` files are no longer used on Android — see [ADR 0001](docs/adr/0001-use-litert-lm-on-android.md)).
+> * **Android Devices:** Use `.litertlm` bundles for hardware-accelerated GPU/CPU inference and native multimodal/chat template support (`.gguf` files are used on desktop).
 > * **Windows Desktop:** Use `.gguf` weights with a local `llama-server.exe` binary (auto-discovered from LM Studio backends or `PATH`) or run LM Studio's local server on port `1234`.
 > * **Offline Chat Fallback:** If no model file is loaded, chat provides a deterministic offline rule-based assistant. Board AI auto-summarization requires a loaded local model and never overwrites summaries with heuristic placeholders.
 
@@ -235,42 +235,28 @@ flutter test test/workspace_tool_executor_test.dart
 .
 ├── android/                    # Android host project, manifest & native LiteRT-LM bridge
 │   └── app/src/main/
-│       ├── AndroidManifest.xml # Air-gapped manifest (0 internet permissions)
-│       └── kotlin/.../LiteRtLmBridge.kt # Native LiteRT-LM MethodChannel bridge
+│       ├── AndroidManifest.xml # OpenCL native libs, FileProvider camera capture, DeX metadata
+│       └── kotlin/.../LiteRtLmBridge.kt # Native LiteRT-LM 0.21 MethodChannel bridge
 ├── assets/                     # App icons and 6 bundled variable/literary font families
 │   ├── fonts/                  # Newsreader, PlusJakartaSans, JetBrainsMono, CourierPrime, Arimo, Roboto
 │   └── icon/                   # App launcher icons
-├── docs/
-│   └── adr/                    # Architecture Decision Records (including ADR 0001: LiteRT-LM)
 ├── lib/
 │   ├── app.dart                # MaterialApp shell and theme wrapper
 │   ├── layout/                 # Adaptive shell (Tri-pane layout & single-pane navigation)
 │   ├── main.dart               # Entrypoint, window setup, and database initialization
-│   ├── models/                 # 17 domain entities (FileNode, EditorTab, ManuscriptMetadata, etc.)
-│   ├── providers/              # 13 Riverpod state providers and controllers
-│   ├── services/               # 31 core services (LiteRT-LM/AI, RAG, TextBundle, Corkboard, SAF, PDF, Diff, Tools)
+│   ├── models/                 # Domain entities (FileNode, EditorTab, AiModelConfig, etc.)
+│   ├── providers/              # Riverpod state providers and controllers
+│   ├── services/               # Core services (LiteRT-LM/AI, RAG, TextBundle, Corkboard, SAF, PDF, Diff, Tools)
 │   ├── theme/                  # Atelier color schemes and typography definitions
 │   └── widgets/                # UI components (AI panel, corkboard, dialogs, editor, archive viewer, preview, sidecar)
 ├── scripts/
 │   └── ingest.py               # Python Gemma 4 E2B journal artwork cropper & handwriting OCR worker
-├── test/                       # 30 unit, widget, and service integration test suites
+├── test/                       # Unit, widget, and service integration test suites
 ├── linux/                      # Linux Desktop GTK3 runner and CMake configuration (Ubuntu / Mint)
 ├── windows/                    # Windows Desktop C++ runner and CMake configuration
-├── design.md                   # System architecture and technical design specification
-├── plan.md                     # Implementation roadmap and milestone tracking
 ├── pubspec.yaml                # Flutter dependencies and asset registrations
 └── README.md                   # Project overview and documentation
 ```
-
----
-
-## 📐 Specifications & Architecture Decisions
-
-* [Architecture Decision Records Index](docs/adr/README.md)
-* [ADR 0001: Use LiteRT-LM for On-Device AI Inference on Android](docs/adr/0001-use-litert-lm-on-android.md)
-* [Design & Architecture Specification](design.md)
-* [Implementation Plan & Milestone Status](plan.md)
-* [Contribution Guidelines](CONTRIBUTING.md)
 
 ---
 
@@ -278,12 +264,12 @@ flutter test test/workspace_tool_executor_test.dart
 
 <details>
 <summary><b>Why doesn't the app download models automatically inside the UI?</b></summary>
-Quill & Papyrus AI enforces an absolute air-gap guarantee: the release <code>AndroidManifest.xml</code> contains <b>zero network permissions</b>. Requesting network access for model downloads would compromise verifiable privacy. Sideloading models gives you complete transparency and ownership of your files.
+Quill & Papyrus AI is built around local-first ownership and zero cloud accounts or telemetry. Sideloading your own `.litertlm` or `.gguf` weights (or pointing at your own LAN/Tailscale LM Studio/Ollama server) gives you complete transparency and control over your models and data.
 </details>
 
 <details>
-<summary><b>Why does Android use <code>.litertlm</code> while Windows uses <code>.gguf</code>?</b></summary>
-Google's LiteRT-LM runtime provides hardware-accelerated GPU/NPU execution, native Gemma 4 chat templates, and multimodal support on Android using <code>.litertlm</code> bundles, whereas Windows desktop runs local <code>llama-server.exe</code> or LM Studio with standard <code>.gguf</code> weights. See <a href="docs/adr/0001-use-litert-lm-on-android.md">ADR 0001</a> for the full rationale.
+<summary><b>Why does Android use <code>.litertlm</code> while Windows/Linux use <code>.gguf</code>?</b></summary>
+Google's LiteRT-LM runtime provides hardware-accelerated GPU/CPU execution, native Gemma 4 chat templates, and multimodal vision/audio support on Android using <code>.litertlm</code> bundles, whereas Windows and Linux desktop run local <code>llama-server</code> or OpenAI-compatible servers with standard <code>.gguf</code> weights.
 </details>
 
 <details>

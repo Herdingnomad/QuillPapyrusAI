@@ -263,7 +263,6 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
     }
 
     final bool isDesktop = !Platform.isAndroid && !Platform.isIOS;
-    final bool isNarrowScreen = MediaQuery.sizeOf(context).width < 650;
 
     Widget buildFeedback() {
       return Material(
@@ -318,9 +317,6 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
           ref.read(editorProvider.notifier).openFile(node.uri, node.name);
         }
       },
-      onLongPress: !isDesktop
-          ? () => _showContextMenu(context, ref)
-          : null,
       onSecondaryTapDown: (details) {
         _showContextMenu(context, ref, tapPosition: details.globalPosition);
       },
@@ -328,7 +324,7 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
     );
 
     Widget draggableItem;
-    if (isDesktop && !isNarrowScreen) {
+    if (isDesktop) {
       draggableItem = Draggable<FileNode>(
         data: node,
         dragAnchorStrategy: pointerDragAnchorStrategy,
@@ -337,8 +333,16 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
         child: inkWellChild,
       );
     } else {
-      // On touch devices, long-press opens the action menu cleanly without hijacking vertical scrolls
-      draggableItem = inkWellChild;
+      // Android (including DeX) & iOS: 400ms long-press drag with haptic feedback
+      draggableItem = LongPressDraggable<FileNode>(
+        data: node,
+        delay: const Duration(milliseconds: 400),
+        hapticFeedbackOnStart: true,
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        feedback: buildFeedback(),
+        childWhenDragging: Opacity(opacity: 0.35, child: itemContent),
+        child: inkWellChild,
+      );
     }
 
     return Column(
