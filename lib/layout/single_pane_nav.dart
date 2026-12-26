@@ -12,7 +12,6 @@ import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
 import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
-import 'package:quill_papyrus_ai/widgets/dialogs/compiler_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/quick_open_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/theme_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/editor_pane.dart';
@@ -141,58 +140,62 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
                           color: GruvboxColors.accent,
                         ),
                         const SizedBox(width: 6),
-                        if (activeTab != null)
-                          Expanded(
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
                             child: TactilePressable(
                               tooltip: 'Quick Open (Ctrl+P)',
                               onTap: () => QuickOpenDialog.show(context),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      activeTab.fileName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: AppTypography.sectionTitle(
-                                        GruvboxColors.fg,
-                                        fontSize: 15,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: GruvboxColors.bg1.withValues(alpha: 0.72),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: GruvboxColors.subtleDivider,
+                                    width: 0.75,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        activeTab != null ? activeTab.fileName : 'Quick Open...',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: activeTab != null
+                                            ? AppTypography.sectionTitle(
+                                                GruvboxColors.fg,
+                                                fontSize: 14,
+                                              )
+                                            : AppTypography.uiLabel(
+                                                GruvboxColors.fgMuted,
+                                                fontSize: 13,
+                                              ),
                                       ),
                                     ),
-                                  ),
-                                  if (activeTab.isDirty) ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      width: 6,
-                                      height: 6,
-                                      decoration: BoxDecoration(
-                                        color: GruvboxColors.accent,
-                                        shape: BoxShape.circle,
+                                    if (activeTab?.isDirty == true) ...[
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: BoxDecoration(
+                                          color: GruvboxColors.accent,
+                                          shape: BoxShape.circle,
+                                        ),
                                       ),
+                                    ],
+                                    const SizedBox(width: 7),
+                                    Icon(
+                                      Icons.search_rounded,
+                                      size: 14.5,
+                                      color: GruvboxColors.fgMuted,
                                     ),
                                   ],
-                                ],
+                                ),
                               ),
                             ),
-                          )
-                        else
-                          Expanded(
-                            child: Text(
-                              'Quill & Papyrus',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTypography.brandWordmark(
-                                GruvboxColors.fg,
-                                fontSize: 15,
-                              ),
-                            ),
-                          ),
-                        TactilePressable(
-                          tooltip: 'Quick Open (Ctrl+P)',
-                          onTap: () => QuickOpenDialog.show(context),
-                          child: Padding(
-                            padding: const EdgeInsets.all(10.0),
-                            child: Icon(Icons.search, size: 19, color: GruvboxColors.fgMuted),
                           ),
                         ),
                         TactilePressable(
@@ -210,8 +213,6 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
                           onSelected: (val) {
                             if (val == 'voice') {
                               VoiceRecorderSheet.show(context);
-                            } else if (val == 'export') {
-                              CompilerDialog.show(context);
                             } else if (val == 'themes') {
                               showThemeManagerDialog(context, ref);
                             } else if (val == 'zen') {
@@ -226,16 +227,6 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
                                   Icon(Icons.mic_none_rounded, size: 16, color: GruvboxColors.fg2),
                                   const SizedBox(width: 10),
                                   Text('Record Voice Memo', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                                ],
-                              ),
-                            ),
-                            PopupMenuItem(
-                              value: 'export',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.menu_book_outlined, size: 16, color: GruvboxColors.fg2),
-                                  const SizedBox(width: 10),
-                                  Text('Export Document', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
                                 ],
                               ),
                             ),

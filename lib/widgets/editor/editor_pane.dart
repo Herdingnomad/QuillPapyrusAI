@@ -22,16 +22,13 @@ import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/compiler_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/global_search_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/pacing_dialog.dart';
-import 'package:quill_papyrus_ai/widgets/dialogs/pdf_viewer_dialog.dart';
 import 'package:quill_papyrus_ai/services/document_scanner_service.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/quick_open_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/snapshot_manager_dialog.dart';
-import 'package:quill_papyrus_ai/widgets/dialogs/theme_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/archive_viewer_widget.dart';
 import 'package:quill_papyrus_ai/widgets/editor/code_editor_widget.dart';
 import 'package:quill_papyrus_ai/widgets/editor/inline_diff_widget.dart';
 import 'package:quill_papyrus_ai/widgets/editor/pacing_status_widget.dart';
-import 'package:quill_papyrus_ai/widgets/editor/sync_settings_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/sync_status_indicator.dart';
 import 'package:quill_papyrus_ai/widgets/pdf/pdf_viewer_widget.dart';
 import 'package:quill_papyrus_ai/widgets/preview/audio_player_card.dart';
@@ -848,11 +845,11 @@ class EditorPane extends ConsumerWidget {
                         ],
                       ),
 
-                      // Tools Menu Dropdown
+                      // Document Menu Dropdown (Active document tools only)
                       _buildTopBarMenuButton(
                         icon: Icons.tune_rounded,
-                        label: 'Tools',
-                        tooltip: 'Publish, Snapshots & Settings',
+                        label: 'Document',
+                        tooltip: 'Snapshots, Word Goals & Export',
                         onSelected: (val) {
                           if (val == 'compile') {
                             CompilerDialog.show(context);
@@ -865,58 +862,11 @@ class EditorPane extends ConsumerWidget {
                                 currentContent: activeTab.content,
                               );
                             }
-                          } else if (val == 'view_pdf') {
-                            PdfViewerDialog.pickAndOpenPdf(context);
-                          } else if (val == 'scan_to_pdf') {
-                            ref.read(documentScannerServiceProvider).scanAndSave(context);
-                          } else if (val == 'themes') {
-                            showThemeManagerDialog(context, ref);
-                          } else if (val == 'sync') {
-                            SyncSettingsDialog.show(context);
+                          } else if (val == 'pacing') {
+                            PacingDialog.show(context);
                           }
                         },
                         items: [
-                          PopupMenuItem(
-                            value: 'view_pdf',
-                            child: Row(
-                              children: [
-                                Icon(Icons.picture_as_pdf_outlined,
-                                    size: 16, color: GruvboxColors.fg2),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text('View PDF Document...',
-                                      style: TextStyle(color: GruvboxColors.fg, fontSize: 12)),
-                                ),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'scan_to_pdf',
-                            child: Row(
-                              children: [
-                                Icon(Icons.document_scanner_outlined,
-                                    size: 16, color: GruvboxColors.aqua),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text('Scan Document to PDF...',
-                                      style: TextStyle(color: GruvboxColors.fg, fontSize: 12)),
-                                ),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'compile',
-                            child: Row(
-                              children: [
-                                Icon(Icons.print_outlined, size: 16, color: GruvboxColors.fg2),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text('Export Document (EPUB/PDF/DOCX)',
-                                      style: TextStyle(color: GruvboxColors.fg, fontSize: 12)),
-                                ),
-                              ],
-                            ),
-                          ),
                           if (activeTab != null)
                             PopupMenuItem(
                               value: 'snapshots',
@@ -933,27 +883,27 @@ class EditorPane extends ConsumerWidget {
                               ),
                             ),
                           PopupMenuItem(
-                            value: 'themes',
+                            value: 'pacing',
                             child: Row(
                               children: [
-                                Icon(Icons.palette_outlined,
+                                Icon(Icons.track_changes_rounded,
                                     size: 16, color: GruvboxColors.accent),
                                 const SizedBox(width: 8),
                                 Expanded(
-                                  child: Text('Color Themes',
+                                  child: Text('Word Goals & Pacing',
                                       style: TextStyle(color: GruvboxColors.fg, fontSize: 12)),
                                 ),
                               ],
                             ),
                           ),
                           PopupMenuItem(
-                            value: 'sync',
+                            value: 'compile',
                             child: Row(
                               children: [
-                                Icon(Icons.sync_rounded, size: 16, color: GruvboxColors.fg2),
+                                Icon(Icons.print_outlined, size: 16, color: GruvboxColors.fg2),
                                 const SizedBox(width: 8),
                                 Expanded(
-                                  child: Text('Cloud Folder Sync Settings',
+                                  child: Text('Export Document (EPUB/PDF/DOCX)',
                                       style: TextStyle(color: GruvboxColors.fg, fontSize: 12)),
                                 ),
                               ],
@@ -1490,7 +1440,7 @@ class EditorPane extends ConsumerWidget {
     LayoutState layoutState,
   ) {
     return TactilePressable(
-      tooltip: 'Studio & Editor Options',
+      tooltip: 'Editor & Canvas Options',
       pressedScale: 0.94,
       onTap: () {
         final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
@@ -1514,7 +1464,7 @@ class EditorPane extends ConsumerWidget {
             Icon(Icons.tune_rounded, size: 13, color: GruvboxColors.fg2),
             const SizedBox(width: 4),
             Text(
-              'Studio',
+              'Canvas',
               style: AppTypography.uiLabel(
                 GruvboxColors.fg,
                 fontSize: 11.5,
@@ -1634,17 +1584,7 @@ class EditorPane extends ConsumerWidget {
         PopupMenuItem(
           enabled: false,
           height: 24,
-          child: Text('DOCUMENT TOOLS', style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 10, fontWeight: FontWeight.bold)),
-        ),
-        PopupMenuItem(
-          value: 'compile',
-          child: Row(
-            children: [
-              Icon(Icons.print_outlined, size: 16, color: GruvboxColors.fg2),
-              const SizedBox(width: 8),
-              Text('Export Document', style: TextStyle(color: GruvboxColors.fg, fontSize: 12)),
-            ],
-          ),
+          child: Text('DOCUMENT', style: TextStyle(color: GruvboxColors.fgMuted, fontSize: 10, fontWeight: FontWeight.bold)),
         ),
         if (activeTab != null)
           PopupMenuItem(
@@ -1658,22 +1598,22 @@ class EditorPane extends ConsumerWidget {
             ),
           ),
         PopupMenuItem(
-          value: 'themes',
+          value: 'pacing',
           child: Row(
             children: [
-              Icon(Icons.palette_outlined, size: 16, color: GruvboxColors.accent),
+              Icon(Icons.track_changes_rounded, size: 16, color: GruvboxColors.accent),
               const SizedBox(width: 8),
-              Text('Color Themes', style: TextStyle(color: GruvboxColors.fg, fontSize: 12)),
+              Text('Word Goals & Pacing', style: TextStyle(color: GruvboxColors.fg, fontSize: 12)),
             ],
           ),
         ),
         PopupMenuItem(
-          value: 'sync',
+          value: 'compile',
           child: Row(
             children: [
-              Icon(Icons.sync_rounded, size: 16, color: GruvboxColors.fg2),
+              Icon(Icons.print_outlined, size: 16, color: GruvboxColors.fg2),
               const SizedBox(width: 8),
-              Text('Cloud Folder Sync Settings', style: TextStyle(color: GruvboxColors.fg, fontSize: 12)),
+              Text('Export Document', style: TextStyle(color: GruvboxColors.fg, fontSize: 12)),
             ],
           ),
         ),
@@ -1695,6 +1635,8 @@ class EditorPane extends ConsumerWidget {
         GlobalSearchDialog.show(context);
       } else if (val == 'compile') {
         CompilerDialog.show(context);
+      } else if (val == 'pacing') {
+        PacingDialog.show(context);
       } else if (val == 'snapshots') {
         if (activeTab != null) {
           SnapshotManagerDialog.show(
@@ -1704,10 +1646,6 @@ class EditorPane extends ConsumerWidget {
             currentContent: activeTab.content,
           );
         }
-      } else if (val == 'themes') {
-        showThemeManagerDialog(context, ref);
-      } else if (val == 'sync') {
-        SyncSettingsDialog.show(context);
       }
     });
   }
@@ -1718,286 +1656,394 @@ class EditorPane extends ConsumerWidget {
     EditorTab? activeTab,
     LayoutState layoutState,
   ) {
+    String? expandedSection;
     showModalBottomSheet(
       context: context,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (modalCtx) {
-        return Container(
-          decoration: BoxDecoration(
-            color: GruvboxColors.bg1,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
-            border: Border(
-              top: BorderSide(color: GruvboxColors.hairlineBorder, width: 1),
-              left: BorderSide(color: GruvboxColors.hairlineBorder, width: 1),
-              right: BorderSide(color: GruvboxColors.hairlineBorder, width: 1),
-            ),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: SafeArea(
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      margin: const EdgeInsets.only(bottom: 12),
-                      decoration: BoxDecoration(
-                        color: GruvboxColors.fgMuted.withValues(alpha: 0.4),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  Row(
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            void toggleSection(String id) {
+              setSheetState(() {
+                expandedSection = expandedSection == id ? null : id;
+              });
+            }
+
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(sheetCtx).height * 0.85,
+              ),
+              decoration: BoxDecoration(
+                color: GruvboxColors.bg1,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+                border: Border(
+                  top: BorderSide(color: GruvboxColors.hairlineBorder, width: 1),
+                  left: BorderSide(color: GruvboxColors.hairlineBorder, width: 1),
+                  right: BorderSide(color: GruvboxColors.hairlineBorder, width: 1),
+                ),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      FountainNibMark(size: 16, color: GruvboxColors.accent),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Workspace Options',
-                          style: AppTypography.sectionTitle(GruvboxColors.fg, fontSize: 15),
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          margin: const EdgeInsets.only(bottom: 12),
+                          decoration: BoxDecoration(
+                            color: GruvboxColors.fgMuted.withValues(alpha: 0.4),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
-                      IconButton(
-                        icon: Icon(Icons.close_rounded, size: 18, color: GruvboxColors.fgMuted),
-                        onPressed: () => Navigator.of(modalCtx).pop(),
+                      Row(
+                        children: [
+                          FountainNibMark(size: 16, color: GruvboxColors.accent),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Editor & Canvas',
+                              style: AppTypography.sectionTitle(GruvboxColors.fg, fontSize: 15.5),
+                            ),
+                          ),
+                          IconButton(
+                            icon: Icon(Icons.close_rounded, size: 18, color: GruvboxColors.fgMuted),
+                            onPressed: () => Navigator.of(modalCtx).pop(),
+                          ),
+                        ],
                       ),
+                      const SizedBox(height: 6),
+                      _buildSheetSectionHeader('EDITOR FONT'),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: EditorFontFamily.values.map((font) {
+                            final isSelected = font == layoutState.editorFont;
+                            return TactilePressable(
+                              onTap: () {
+                                ref.read(layoutProvider.notifier).setEditorFont(font);
+                                Navigator.of(modalCtx).pop();
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? GruvboxColors.accent.withValues(alpha: 0.14)
+                                      : GruvboxColors.bg,
+                                  borderRadius: BorderRadius.circular(7),
+                                  border: Border.all(
+                                    color: isSelected
+                                        ? GruvboxColors.accent
+                                        : GruvboxColors.subtleDivider,
+                                  ),
+                                ),
+                                child: Text(
+                                  font.label,
+                                  style: font.editorStyle(
+                                    color: isSelected ? GruvboxColors.accent : GruvboxColors.fg,
+                                    fontSizeOverride: 12,
+                                    heightOverride: 1.2,
+                                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                      _buildSheetSectionHeader('PAPER GRAIN TEXTURE'),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: PaperGrainIntensity.values.map((grain) {
+                            final isSelected = grain == layoutState.paperGrain;
+                            return TactilePressable(
+                              tooltip: 'Paper grain: ${grain.label}',
+                              onTap: () {
+                                ref.read(layoutProvider.notifier).setPaperGrain(grain);
+                                Navigator.of(modalCtx).pop();
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? GruvboxColors.accent.withValues(alpha: 0.14)
+                                      : GruvboxColors.bg,
+                                  borderRadius: BorderRadius.circular(7),
+                                  border: Border.all(
+                                    color: isSelected
+                                        ? GruvboxColors.accent
+                                        : GruvboxColors.subtleDivider,
+                                  ),
+                                ),
+                                child: Text(
+                                  grain.label,
+                                  style: AppTypography.uiLabel(
+                                    isSelected ? GruvboxColors.accent : GruvboxColors.fg,
+                                    fontSize: 12,
+                                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _buildSheetAccordionCard(
+                        icon: Icons.view_quilt_outlined,
+                        iconColor: GruvboxColors.accent,
+                        title: 'View & Layout',
+                        subtitle: 'Sidebars, Zen Mode & line measure',
+                        count: 3,
+                        isExpanded: expandedSection == 'view',
+                        onToggle: () => toggleSection('view'),
+                        children: [
+                          _buildSheetActionTile(
+                            icon: layoutState.isFocusMode ? Icons.fullscreen_exit : Icons.fullscreen,
+                            iconColor: layoutState.isFocusMode ? GruvboxColors.accent : GruvboxColors.fg2,
+                            title: layoutState.isFocusMode ? 'Show Sidebars' : 'Hide Sidebars',
+                            onTap: () {
+                              Navigator.of(modalCtx).pop();
+                              ref.read(layoutProvider.notifier).toggleFocusMode();
+                            },
+                          ),
+                          _buildSheetActionTile(
+                            icon: Icons.self_improvement_outlined,
+                            iconColor: GruvboxColors.fg2,
+                            title: 'Zen Mode (Distraction Free)',
+                            onTap: () {
+                              Navigator.of(modalCtx).pop();
+                              ref.read(layoutProvider.notifier).toggleZenMode();
+                            },
+                          ),
+                          _buildSheetActionTile(
+                            icon: layoutState.isReadableLineLength
+                                ? Icons.format_align_justify
+                                : Icons.format_align_center,
+                            iconColor: layoutState.isReadableLineLength
+                                ? GruvboxColors.accent
+                                : GruvboxColors.fg2,
+                            title: layoutState.isReadableLineLength
+                                ? 'Expand to Full Pane Width'
+                                : 'Centered Line Measure',
+                            onTap: () {
+                              Navigator.of(modalCtx).pop();
+                              ref.read(layoutProvider.notifier).toggleReadableLineLength();
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      _buildSheetAccordionCard(
+                        icon: Icons.search_rounded,
+                        iconColor: GruvboxColors.yellow,
+                        title: 'Search & Navigate',
+                        subtitle: 'Find in file, workspace search & Quick Open',
+                        count: 3,
+                        isExpanded: expandedSection == 'search',
+                        onToggle: () => toggleSection('search'),
+                        children: [
+                          _buildSheetActionTile(
+                            icon: Icons.search_rounded,
+                            iconColor: GruvboxColors.fg2,
+                            title: 'Find & Replace in Document',
+                            onTap: () {
+                              Navigator.of(modalCtx).pop();
+                              ref.read(findReplaceProvider.notifier).openFind(
+                                    replaceMode: false,
+                                    currentBuffer: activeTab?.content,
+                                  );
+                            },
+                          ),
+                          _buildSheetActionTile(
+                            icon: Icons.manage_search_rounded,
+                            iconColor: GruvboxColors.fg2,
+                            title: 'Search Workspace Files',
+                            onTap: () {
+                              Navigator.of(modalCtx).pop();
+                              GlobalSearchDialog.show(context);
+                            },
+                          ),
+                          _buildSheetActionTile(
+                            icon: Icons.file_open_outlined,
+                            iconColor: GruvboxColors.fg2,
+                            title: 'Quick Open Document',
+                            onTap: () {
+                              Navigator.of(modalCtx).pop();
+                              QuickOpenDialog.show(context);
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      _buildSheetAccordionCard(
+                        icon: Icons.description_outlined,
+                        iconColor: GruvboxColors.purple,
+                        title: 'Document',
+                        subtitle: 'Snapshots, word goals & export',
+                        count: activeTab != null ? 3 : 2,
+                        isExpanded: expandedSection == 'document',
+                        onToggle: () => toggleSection('document'),
+                        children: [
+                          if (activeTab != null)
+                            _buildSheetActionTile(
+                              icon: Icons.camera_alt_outlined,
+                              iconColor: GruvboxColors.fg2,
+                              title: 'Snapshots & Revisions',
+                              onTap: () {
+                                Navigator.of(modalCtx).pop();
+                                SnapshotManagerDialog.show(
+                                  context,
+                                  fileUri: activeTab.uri,
+                                  fileName: activeTab.fileName,
+                                  currentContent: activeTab.content,
+                                );
+                              },
+                            ),
+                          _buildSheetActionTile(
+                            icon: Icons.track_changes_rounded,
+                            iconColor: GruvboxColors.accent,
+                            title: 'Word Goals & Pacing',
+                            onTap: () {
+                              Navigator.of(modalCtx).pop();
+                              PacingDialog.show(context);
+                            },
+                          ),
+                          _buildSheetActionTile(
+                            icon: Icons.print_outlined,
+                            iconColor: GruvboxColors.fg2,
+                            title: 'Export Document (EPUB/PDF/DOCX)',
+                            onTap: () {
+                              Navigator.of(modalCtx).pop();
+                              CompilerDialog.show(context);
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  _buildSheetSectionHeader('EDITOR FONT'),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: EditorFontFamily.values.map((font) {
-                        final isSelected = font == layoutState.editorFont;
-                        return TactilePressable(
-                          onTap: () {
-                            ref.read(layoutProvider.notifier).setEditorFont(font);
-                            Navigator.of(modalCtx).pop();
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? GruvboxColors.accent.withValues(alpha: 0.14)
-                                  : GruvboxColors.bg,
-                              borderRadius: BorderRadius.circular(7),
-                              border: Border.all(
-                                color: isSelected
-                                    ? GruvboxColors.accent
-                                    : GruvboxColors.subtleDivider,
-                              ),
-                            ),
-                            child: Text(
-                              font.label,
-                              style: font.editorStyle(
-                                color: isSelected ? GruvboxColors.accent : GruvboxColors.fg,
-                                fontSizeOverride: 12,
-                                heightOverride: 1.2,
-                                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-                              ),
-                            ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildSheetAccordionCard({
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String subtitle,
+    required int count,
+    required bool isExpanded,
+    required VoidCallback onToggle,
+    required List<Widget> children,
+  }) {
+    return AnimatedContainer(
+      duration: AppMotion.fastTransition,
+      curve: AppMotion.snappyEaseOut,
+      decoration: BoxDecoration(
+        color: isExpanded
+            ? GruvboxColors.bg.withValues(alpha: 0.92)
+            : GruvboxColors.bg.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: isExpanded
+              ? GruvboxColors.accent.withValues(alpha: 0.45)
+              : GruvboxColors.subtleDivider,
+          width: isExpanded ? 1.0 : 0.75,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(11),
+            onTap: onToggle,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: iconColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(icon, size: 16, color: iconColor),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: AppTypography.uiLabel(
+                            GruvboxColors.fg,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
                           ),
-                        );
-                      }).toList(),
+                        ),
+                        Text(
+                          subtitle,
+                          style: AppTypography.uiLabel(GruvboxColors.fgMuted, fontSize: 11),
+                        ),
+                      ],
                     ),
                   ),
-                  _buildSheetSectionHeader('PAPER GRAIN TEXTURE'),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: PaperGrainIntensity.values.map((grain) {
-                        final isSelected = grain == layoutState.paperGrain;
-                        return TactilePressable(
-                          tooltip: 'Paper grain: ${grain.label}',
-                          onTap: () {
-                            ref.read(layoutProvider.notifier).setPaperGrain(grain);
-                            Navigator.of(modalCtx).pop();
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? GruvboxColors.accent.withValues(alpha: 0.14)
-                                  : GruvboxColors.bg,
-                              borderRadius: BorderRadius.circular(7),
-                              border: Border.all(
-                                color: isSelected
-                                    ? GruvboxColors.accent
-                                    : GruvboxColors.subtleDivider,
-                              ),
-                            ),
-                            child: Text(
-                              grain.label,
-                              style: AppTypography.uiLabel(
-                                isSelected ? GruvboxColors.accent : GruvboxColors.fg,
-                                fontSize: 12,
-                                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-                              ),
-                            ),
-                          ),
-                        );
-                      }).toList(),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: GruvboxColors.bg1,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: GruvboxColors.subtleDivider, width: 0.6),
+                    ),
+                    child: Text(
+                      '$count',
+                      style: AppTypography.tabularMetric(GruvboxColors.fgMuted, fontSize: 10.5),
                     ),
                   ),
-                  Divider(height: 16, color: GruvboxColors.subtleDivider),
-                  _buildSheetSectionHeader('VIEW & CANVAS'),
-                  _buildSheetActionTile(
-                    icon: layoutState.isFocusMode ? Icons.fullscreen_exit : Icons.fullscreen,
-                    iconColor: layoutState.isFocusMode ? GruvboxColors.accent : GruvboxColors.fg2,
-                    title: layoutState.isFocusMode
-                        ? 'Show Sidebars'
-                        : 'Hide Sidebars',
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      ref.read(layoutProvider.notifier).toggleFocusMode();
-                    },
-                  ),
-                  _buildSheetActionTile(
-                    icon: Icons.self_improvement_outlined,
-                    iconColor: GruvboxColors.fg2,
-                    title: 'Zen Mode (Distraction Free)',
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      ref.read(layoutProvider.notifier).toggleZenMode();
-                    },
-                  ),
-                  _buildSheetActionTile(
-                    icon: layoutState.isReadableLineLength
-                        ? Icons.format_align_justify
-                        : Icons.format_align_center,
-                    iconColor: layoutState.isReadableLineLength
-                        ? GruvboxColors.accent
-                        : GruvboxColors.fg2,
-                    title: layoutState.isReadableLineLength
-                        ? 'Expand to Full Pane Width'
-                        : 'Centered Line Measure',
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      ref.read(layoutProvider.notifier).toggleReadableLineLength();
-                    },
-                  ),
-                  Divider(height: 14, color: GruvboxColors.subtleDivider),
-                  _buildSheetSectionHeader('SEARCH & NAVIGATION'),
-                  _buildSheetActionTile(
-                    icon: Icons.search_rounded,
-                    iconColor: GruvboxColors.fg2,
-                    title: 'Find & Replace in Document',
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      ref.read(findReplaceProvider.notifier).openFind(
-                            replaceMode: false,
-                            currentBuffer: activeTab?.content,
-                          );
-                    },
-                  ),
-                  _buildSheetActionTile(
-                    icon: Icons.manage_search_rounded,
-                    iconColor: GruvboxColors.fg2,
-                    title: 'Search Workspace Files',
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      GlobalSearchDialog.show(context);
-                    },
-                  ),
-                  _buildSheetActionTile(
-                    icon: Icons.file_open_outlined,
-                    iconColor: GruvboxColors.fg2,
-                    title: 'Quick Open Document',
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      QuickOpenDialog.show(context);
-                    },
-                  ),
-                  Divider(height: 14, color: GruvboxColors.subtleDivider),
-                  _buildSheetSectionHeader('EXPORT & TOOLS'),
-                  _buildSheetActionTile(
-                    icon: Icons.print_outlined,
-                    iconColor: GruvboxColors.fg2,
-                    title: 'Export Document (EPUB/PDF/DOCX)',
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      CompilerDialog.show(context);
-                    },
-                  ),
-                  _buildSheetActionTile(
-                    icon: Icons.picture_as_pdf_outlined,
-                    iconColor: GruvboxColors.fg2,
-                    title: 'View PDF Document in App',
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      PdfViewerDialog.pickAndOpenPdf(context);
-                    },
-                  ),
-                  _buildSheetActionTile(
-                    icon: Icons.document_scanner_outlined,
-                    iconColor: GruvboxColors.aqua,
-                    title: Platform.isWindows
-                        ? 'Scan Document to PDF (Windows Camera)'
-                        : (Platform.isAndroid ? 'Scan Document to PDF (Android Scanner)' : 'Scan Document to PDF'),
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      ref.read(documentScannerServiceProvider).scanAndSave(context);
-                    },
-                  ),
-                  if (activeTab != null)
-                    _buildSheetActionTile(
-                      icon: Icons.camera_alt_outlined,
-                      iconColor: GruvboxColors.fg2,
-                      title: 'Snapshots & Revisions',
-                      onTap: () {
-                        Navigator.of(modalCtx).pop();
-                        SnapshotManagerDialog.show(
-                          context,
-                          fileUri: activeTab.uri,
-                          fileName: activeTab.fileName,
-                          currentContent: activeTab.content,
-                        );
-                      },
+                  const SizedBox(width: 6),
+                  AnimatedRotation(
+                    turns: isExpanded ? 0.5 : 0.0,
+                    duration: AppMotion.fastTransition,
+                    child: Icon(
+                      Icons.expand_more_rounded,
+                      size: 18,
+                      color: isExpanded ? GruvboxColors.accent : GruvboxColors.fgMuted,
                     ),
-                  _buildSheetActionTile(
-                    icon: Icons.track_changes_rounded,
-                    iconColor: GruvboxColors.accent,
-                    title: 'Word Goals & Pacing',
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      PacingDialog.show(context);
-                    },
                   ),
-                  _buildSheetActionTile(
-                    icon: Icons.palette_outlined,
-                    iconColor: GruvboxColors.accent,
-                    title: 'Color Themes & Styling',
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      showThemeManagerDialog(context, ref);
-                    },
-                  ),
-                  _buildSheetActionTile(
-                    icon: Icons.sync_rounded,
-                    iconColor: GruvboxColors.fg2,
-                    title: 'Cloud Folder Sync Settings',
-                    onTap: () {
-                      Navigator.of(modalCtx).pop();
-                      SyncSettingsDialog.show(context);
-                    },
-                  ),
-                  const SizedBox(height: 8),
                 ],
               ),
             ),
           ),
-        );
-      },
+          if (isExpanded) ...[
+            Divider(height: 1, thickness: 0.75, color: GruvboxColors.subtleDivider),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: Column(children: children),
+            ),
+          ],
+        ],
+      ),
     );
   }
 

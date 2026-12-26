@@ -1,10 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:quill_papyrus_ai/layout/single_pane_nav.dart';
+import 'package:quill_papyrus_ai/models/editor_tab.dart';
 import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/models/workspace_state.dart';
+import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
+import 'package:quill_papyrus_ai/widgets/common/desktop_window_bar.dart';
+import 'package:quill_papyrus_ai/widgets/editor/editor_pane.dart';
+import 'package:quill_papyrus_ai/widgets/editor/markdown_toolbar.dart';
+import 'package:quill_papyrus_ai/widgets/file_tree/file_tree_item.dart';
 import 'package:quill_papyrus_ai/widgets/file_tree/file_tree_panel.dart';
 import 'package:quill_papyrus_ai/widgets/file_tree/workspace_options_menu.dart';
 
@@ -117,6 +124,11 @@ void main() {
       expect(find.text('Vault & Sync'), findsOneWidget);
       expect(find.text('Tools & Customize'), findsOneWidget);
       expect(find.text('Export Document...'), findsNothing);
+
+      // SubmenuButton relies on Flutter's built-in arrow without a duplicate trailingIcon
+      for (final sub in tester.widgetList<SubmenuButton>(find.byType(SubmenuButton))) {
+        expect(sub.trailingIcon, isNull);
+      }
 
       // Tap top-level New TextBundle quick action
       await tester.tap(find.text('New TextBundle Note...'));
@@ -251,6 +263,235 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(WorkspaceOptionsMenuButton), findsOneWidget);
+      // Root row keeps New File & New Folder icons, removing icons already inside Workspace Options
+      expect(find.byTooltip('New File in Root'), findsOneWidget);
+      expect(find.byTooltip('New Folder in Root'), findsOneWidget);
+      expect(find.byTooltip("New Today's Journal Entry"), findsNothing);
+      expect(find.byTooltip('Document Templates'), findsNothing);
+    });
+  });
+
+  group('Deduplicated & organized editor, toolbar, and item menus', () {
+    testWidgets('EditorPane phone Canvas sheet uses "Editor & Canvas" accordion without vault duplicates', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      late WidgetRef capturedRef;
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: GruvboxTheme.darkTheme(),
+            home: Scaffold(
+              body: Consumer(
+                builder: (context, ref, _) {
+                  capturedRef = ref;
+                  return const EditorPane();
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+
+      capturedRef.read(editorProvider.notifier).state = const EditorState(
+        tabs: [
+          EditorTab(
+            uri: 'memory://chapter.md',
+            fileName: 'chapter.md',
+            content: '# Chapter 1\nHello world',
+            savedContent: '# Chapter 1\nHello world',
+          ),
+        ],
+        activeTabIndex: 0,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Canvas'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Editor & Canvas'), findsOneWidget);
+      expect(find.text('Workspace Options'), findsNothing);
+      expect(find.text('View & Layout'), findsOneWidget);
+      expect(find.text('Search & Navigate'), findsOneWidget);
+      expect(find.text('Document'), findsOneWidget);
+
+      // Vault-level duplicates removed from Editor & Canvas sheet
+      expect(find.text('Cloud Folder Sync Settings'), findsNothing);
+      expect(find.text('View PDF Document in App'), findsNothing);
+      expect(find.text('Color Themes & Styling'), findsNothing);
+
+      // Expand Document accordion -> reveals Snapshots, Word Goals, Export
+      await tester.tap(find.text('Document'));
+      await tester.pumpAndSettle();
+      expect(find.text('Snapshots & Revisions'), findsOneWidget);
+      expect(find.text('Word Goals & Pacing'), findsOneWidget);
+    });
+
+    testWidgets('MarkdownToolbar Insert has section headers and Publish removes Themes & Snapshots duplicates', (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final controller = TextEditingController(text: 'Hello');
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: GruvboxTheme.darkTheme(),
+            home: Scaffold(
+              body: MarkdownToolbar(controller: controller),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Insert'));
+      await tester.pumpAndSettle();
+      expect(find.text('MEDIA & VOICE'), findsOneWidget);
+      expect(find.text('BLOCKS'), findsOneWidget);
+      expect(find.text('STRUCTURE'), findsOneWidget);
+      // Close Insert menu
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Publish'));
+      await tester.pumpAndSettle();
+      expect(find.text('Export Document (EPUB/PDF/DOCX)'), findsOneWidget);
+      expect(find.text('Export Themed HTML'), findsOneWidget);
+      expect(find.text('Color Themes & Hex Builder'), findsNothing);
+      expect(find.text('Snapshots (Ctrl+Shift+S)'), findsNothing);
+    });
+
+    testWidgets('FileTreeItem folder menu opens grouped bottom sheet on phone (< 650px)', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      const folder = FileNode(
+        uri: 'memory://vault/Chapters',
+        path: 'memory://vault/Chapters',
+        name: 'Chapters',
+        isDirectory: true,
+        children: [],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: GruvboxTheme.darkTheme(),
+            home: const Scaffold(
+              body: FileTreeItem(node: folder, indentLevel: 0),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Actions'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('CREATE'), findsOneWidget);
+      expect(find.text('FOLDER TOOLS'), findsOneWidget);
+      expect(find.text('MANAGE'), findsOneWidget);
+      expect(find.text('New TextBundle Note'), findsOneWidget);
+      expect(find.text('Delete'), findsOneWidget);
+    });
+
+    testWidgets('SinglePaneNav phone AppBar menu keeps global actions without duplicate Export Document', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: GruvboxTheme.darkTheme(),
+            home: const SinglePaneNav(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('More Actions'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Record Voice Memo'), findsOneWidget);
+      expect(find.text('Color Themes'), findsOneWidget);
+      expect(find.text('Zen Mode'), findsOneWidget);
+      expect(find.text('Export Document'), findsNothing);
+    });
+
+    testWidgets('DesktopWindowBar and SinglePaneNav expose a single unified Quick Open pill', (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      late WidgetRef refDesktop;
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: GruvboxTheme.darkTheme(),
+            home: Scaffold(
+              body: Consumer(
+                builder: (context, ref, _) {
+                  refDesktop = ref;
+                  return const DesktopWindowBar();
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      refDesktop.read(editorProvider.notifier).state = const EditorState(
+        tabs: [
+          EditorTab(
+            uri: 'memory://draft.md',
+            fileName: 'draft.md',
+            content: 'Hello',
+            savedContent: 'Hello',
+          ),
+        ],
+        activeTabIndex: 0,
+      );
+      await tester.pumpAndSettle();
+
+      // Only one Quick Open trigger (the centered filename pill)
+      expect(find.byIcon(Icons.search_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.search), findsNothing);
+      expect(find.text('draft.md'), findsOneWidget);
+
+      // Phone SinglePaneNav also exposes a single unified Quick Open pill
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: GruvboxTheme.darkTheme(),
+            home: const SinglePaneNav(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Quick Open (Ctrl+P)'), findsOneWidget);
+      expect(find.byIcon(Icons.search), findsNothing);
     });
   });
 }

@@ -376,137 +376,106 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
           },
           builder: (context, candidateData, rejectedData) {
             final isRootSelected = workspaceState.selectedFolderUri == rootNode.uri;
+            final targetFolderUri = workspaceState.selectedFolderUri ?? rootNode.uri;
+            final selectedFolderLabel = workspaceState.selectedFolderUri != null && workspaceState.selectedFolderUri != rootNode.uri
+                ? p.basename(workspaceState.selectedFolderUri!)
+                : 'Root';
             return Container(
               color: _isRootDragHovered
                   ? GruvboxColors.aqua.withValues(alpha: 0.25)
                   : (isRootSelected ? GruvboxColors.bg2 : GruvboxColors.bg1),
               padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 2.0),
-              child: LayoutBuilder(
-                builder: (context, boxConstraints) {
-                  final showExtraActions = boxConstraints.maxWidth >= 240;
-                  final targetFolderUri = workspaceState.selectedFolderUri ?? rootNode.uri;
-                  final selectedFolderLabel = workspaceState.selectedFolderUri != null && workspaceState.selectedFolderUri != rootNode.uri
-                      ? p.basename(workspaceState.selectedFolderUri!)
-                      : 'Root';
-
-                  return Row(
-                    children: [
-                      InkWell(
-                        onTap: () {
-                          ref.read(workspaceProvider.notifier).selectFolder(rootNode.uri);
-                        },
-                        child: Icon(
-                          Icons.folder_outlined,
-                          color: isRootSelected ? GruvboxColors.accent : GruvboxColors.fgMuted,
-                          size: 15,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: InkWell(
-                          onTap: () {
-                            ref.read(workspaceProvider.notifier).selectFolder(rootNode.uri);
-                          },
-                          child: Tooltip(
-                            message: 'Workspace Root: ${rootNode.uri} (tap to select)',
-                            child: Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    rootNode.name,
-                                    style: AppTypography.uiLabel(
-                                      isRootSelected ? GruvboxColors.accent : GruvboxColors.fg,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 12,
-                                    ),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
+              child: Row(
+                children: [
+                  InkWell(
+                    onTap: () {
+                      ref.read(workspaceProvider.notifier).selectFolder(rootNode.uri);
+                    },
+                    child: Icon(
+                      Icons.folder_outlined,
+                      color: isRootSelected ? GruvboxColors.accent : GruvboxColors.fgMuted,
+                      size: 15,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () {
+                        ref.read(workspaceProvider.notifier).selectFolder(rootNode.uri);
+                      },
+                      child: Tooltip(
+                        message: 'Workspace Root: ${rootNode.uri} (tap to select)',
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                rootNode.name,
+                                style: AppTypography.uiLabel(
+                                  isRootSelected ? GruvboxColors.accent : GruvboxColors.fg,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12,
                                 ),
-                                if (workspaceState.selectedFolderUri != null && workspaceState.selectedFolderUri != rootNode.uri) ...[
-                                  const SizedBox(width: 4),
-                                  Icon(Icons.chevron_right_rounded, size: 12, color: GruvboxColors.fgMuted),
-                                  const SizedBox(width: 2),
-                                  Flexible(
-                                    child: Text(
-                                      selectedFolderLabel,
-                                      style: AppTypography.uiLabel(
-                                        GruvboxColors.accent,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                ],
-                              ],
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                          ),
+                            if (workspaceState.selectedFolderUri != null && workspaceState.selectedFolderUri != rootNode.uri) ...[
+                              const SizedBox(width: 4),
+                              Icon(Icons.chevron_right_rounded, size: 12, color: GruvboxColors.fgMuted),
+                              const SizedBox(width: 2),
+                              Flexible(
+                                child: Text(
+                                  selectedFolderLabel,
+                                  style: AppTypography.uiLabel(
+                                    GruvboxColors.accent,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
-                      if (showExtraActions)
-                        // Daily Journal Entry Quick Creator
-                        IconButton(
-                          icon: Icon(Icons.today_outlined, color: GruvboxColors.fgMuted, size: 15.5),
-                          tooltip: "New Today's Journal Entry",
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 25, minHeight: 25),
-                          onPressed: () => _createDailyJournal(context),
-                        ),
-                      // New File in selected folder (or root)
-                      IconButton(
-                        icon: Icon(Icons.note_add_outlined, color: GruvboxColors.fgMuted, size: 15.5),
-                        tooltip: 'New File in $selectedFolderLabel',
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 25, minHeight: 25),
-                        onPressed: () => _showCreateDialog(context, targetFolderUri, isFolder: false),
-                      ),
-                      // New Folder in selected folder (or root)
-                      IconButton(
-                        icon: Icon(Icons.create_new_folder_outlined, color: GruvboxColors.fgMuted, size: 15.5),
-                        tooltip: 'New Folder in $selectedFolderLabel',
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 25, minHeight: 25),
-                        onPressed: () => _showCreateDialog(context, targetFolderUri, isFolder: true),
-                      ),
-                      // Android Native Scanner to PDF
-                      IconButton(
-                        icon: Icon(Icons.document_scanner_outlined, color: GruvboxColors.fgMuted, size: 15.5),
-                        tooltip: Platform.isWindows
-                            ? 'Scan Document with Windows Camera in $selectedFolderLabel'
-                            : 'Scan Document to PDF in $selectedFolderLabel',
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 25, minHeight: 25),
-                        onPressed: () => ref.read(documentScannerServiceProvider).scanAndSave(context, targetFolderUri),
-                      ),
-                      if (showExtraActions)
-                        // Document Templates Library
-                        IconButton(
-                          icon: Icon(Icons.style_outlined, color: GruvboxColors.fgMuted, size: 15.5),
-                          tooltip: 'Document Templates',
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 25, minHeight: 25),
-                          onPressed: () => showTemplateManagerDialog(context, ref),
-                        ),
-                      // Hierarchical Workspace Options Menu
-                      WorkspaceOptionsMenuButton(
-                        selectedFolderLabel: selectedFolderLabel,
-                        hasAndroidFallbackVault: Platform.isAndroid &&
-                            Directory(SyncService.fallbackAndroidSyncPath).existsSync(),
-                        onSelected: (action) => _handleWorkspaceOptionAction(
-                          context,
-                          action,
-                          targetFolderUri: targetFolderUri,
-                          selectedFolderLabel: selectedFolderLabel,
-                        ),
-                      ),
-                    ],
-                  );
-                },
+                    ),
+                  ),
+                  // New File in selected folder (or root)
+                  IconButton(
+                    icon: Icon(Icons.note_add_outlined, color: GruvboxColors.fgMuted, size: 15.5),
+                    tooltip: 'New File in $selectedFolderLabel',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                    style: IconButton.styleFrom(
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => _showCreateDialog(context, targetFolderUri, isFolder: false),
+                  ),
+                  // New Folder in selected folder (or root)
+                  IconButton(
+                    icon: Icon(Icons.create_new_folder_outlined, color: GruvboxColors.fgMuted, size: 15.5),
+                    tooltip: 'New Folder in $selectedFolderLabel',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                    style: IconButton.styleFrom(
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => _showCreateDialog(context, targetFolderUri, isFolder: true),
+                  ),
+                  // Hierarchical Workspace Options Menu
+                  WorkspaceOptionsMenuButton(
+                    selectedFolderLabel: selectedFolderLabel,
+                    hasAndroidFallbackVault: Platform.isAndroid &&
+                        Directory(SyncService.fallbackAndroidSyncPath).existsSync(),
+                    onSelected: (action) => _handleWorkspaceOptionAction(
+                      context,
+                      action,
+                      targetFolderUri: targetFolderUri,
+                      selectedFolderLabel: selectedFolderLabel,
+                    ),
+                  ),
+                ],
               ),
             );
           },

@@ -13,7 +13,6 @@ import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
 import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
-import 'package:quill_papyrus_ai/widgets/dialogs/compiler_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/quick_open_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/theme_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/voice_recorder_sheet.dart';
@@ -33,8 +32,8 @@ class DesktopWindowBar extends ConsumerWidget {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final showPillLabels = width >= 820;
-        final showFullSearchBox = width >= 980;
-        final maxBreadcrumbWidth = (width * 0.25).clamp(80.0, 240.0);
+        final showShortcutBadge = width >= 920;
+        final maxBreadcrumbWidth = (width * 0.30).clamp(110.0, 280.0);
 
         return FrostedChrome(
           blur: 20.0,
@@ -94,121 +93,91 @@ class DesktopWindowBar extends ConsumerWidget {
 
                 const SizedBox(width: 8),
 
-                // Center Document Folio Slip
+                // Unified Center Document Folio & Quick Open Pill (VS Code style)
                 Expanded(
                   child: Center(
-                    child: activeTab != null
-                        ? TactilePressable(
-                            tooltip: 'Current Document • Click for Quick Open (Ctrl+P)',
-                            onTap: () => QuickOpenDialog.show(context),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: GruvboxColors.bg1.withValues(alpha: 0.72),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: GruvboxColors.subtleDivider, width: 0.75),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    activeTab.isPdf ? Icons.picture_as_pdf_outlined : Icons.article_outlined,
-                                    size: 13,
-                                    color: GruvboxColors.fgMuted,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  ConstrainedBox(
-                                    constraints: BoxConstraints(maxWidth: maxBreadcrumbWidth),
-                                    child: Text(
-                                      activeTab.fileName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: AppTypography.uiLabel(
-                                        GruvboxColors.fg,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                  if (activeTab.isDirty) ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      width: 6,
-                                      height: 6,
-                                      decoration: BoxDecoration(
-                                        color: GruvboxColors.accent,
-                                        shape: BoxShape.circle,
-                                      ),
-                                    ),
-                                  ],
-                                ],
+                    child: TactilePressable(
+                      tooltip: activeTab != null
+                          ? '${activeTab.fileName} • Click for Quick Open (Ctrl+P)'
+                          : 'Quick Open Files (Ctrl+P)',
+                      onTap: () => QuickOpenDialog.show(context),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: GruvboxColors.bg1.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: GruvboxColors.subtleDivider, width: 0.75),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              activeTab != null
+                                  ? (activeTab.isPdf
+                                      ? Icons.picture_as_pdf_outlined
+                                      : Icons.article_outlined)
+                                  : Icons.search_rounded,
+                              size: 13.5,
+                              color: GruvboxColors.fgMuted,
+                            ),
+                            const SizedBox(width: 6),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(maxWidth: maxBreadcrumbWidth),
+                              child: Text(
+                                activeTab != null
+                                    ? activeTab.fileName
+                                    : (workspaceState.rootUri != null
+                                        ? 'Quick Open • ${workspaceState.rootUri!.split(RegExp(r'[/\\]')).last}'
+                                        : 'Quick Open'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.uiLabel(
+                                  activeTab != null ? GruvboxColors.fg : GruvboxColors.fgMuted,
+                                  fontSize: 12,
+                                  fontWeight: activeTab != null ? FontWeight.w600 : FontWeight.w500,
+                                ),
                               ),
                             ),
-                          )
-                        : Text(
-                            workspaceState.rootUri != null
-                                ? workspaceState.rootUri!.split(RegExp(r'[/\\]')).last
-                                : 'Markdown Workspace',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTypography.uiLabel(
-                              GruvboxColors.fgMuted,
-                              fontSize: 12,
-                            ),
-                          ),
+                            if (activeTab?.isDirty == true) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: GruvboxColors.accent,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ],
+                            if (activeTab != null) ...[
+                              const SizedBox(width: 7),
+                              Icon(Icons.search_rounded, size: 12.5, color: GruvboxColors.fgMuted),
+                            ],
+                            if (showShortcutBadge) ...[
+                              const SizedBox(width: 7),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: GruvboxColors.bg2.withValues(alpha: 0.7),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  'Ctrl P',
+                                  style: AppTypography.tabularMetric(
+                                    GruvboxColors.fgMuted,
+                                    fontSize: 9.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                 ),
 
                 const SizedBox(width: 8),
-
-                // Quick Open / Search Trigger
-                if (showFullSearchBox)
-                  TactilePressable(
-                    tooltip: 'Quick Open Files (Ctrl+P)',
-                    onTap: () => QuickOpenDialog.show(context),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: GruvboxColors.bg1.withValues(alpha: 0.65),
-                        borderRadius: BorderRadius.circular(7),
-                        border: Border.all(color: GruvboxColors.subtleDivider, width: 0.75),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.search, size: 13.5, color: GruvboxColors.fgMuted),
-                          const SizedBox(width: 5),
-                          Text(
-                            'Quick Open',
-                            style: AppTypography.uiLabel(GruvboxColors.fgMuted, fontSize: 11.5),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                            decoration: BoxDecoration(
-                              color: GruvboxColors.bg2.withValues(alpha: 0.7),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text(
-                              'Ctrl P',
-                              style: AppTypography.tabularMetric(
-                                GruvboxColors.fgMuted,
-                                fontSize: 9.5,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                else
-                  _HeaderIconButton(
-                    icon: Icons.search,
-                    tooltip: 'Quick Open (Ctrl+P)',
-                    onTap: () => QuickOpenDialog.show(context),
-                  ),
-
-                const SizedBox(width: 4),
 
                 // Quick Note (+)
                 _HeaderIconButton(
@@ -222,13 +191,6 @@ class DesktopWindowBar extends ConsumerWidget {
                   icon: Icons.mic_none_rounded,
                   tooltip: 'Record Voice Memo',
                   onTap: () => VoiceRecorderSheet.show(context),
-                ),
-
-                // Export Document
-                _HeaderIconButton(
-                  icon: Icons.menu_book_outlined,
-                  tooltip: 'Export Document (EPUB / PDF)',
-                  onTap: () => CompilerDialog.show(context),
                 ),
 
                 // Theme Manager

@@ -359,7 +359,314 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
     );
   }
 
+  List<_FileItemActionSection> _buildContextMenuSections() {
+    final isFolder = widget.node.isDirectory && !widget.node.isTextBundle;
+    final lowerName = widget.node.name.toLowerCase();
+    final isMd = lowerName.endsWith('.md') || lowerName.endsWith('.markdown');
+    final isPdf = lowerName.endsWith('.pdf');
+    final sections = <_FileItemActionSection>[];
+
+    if (isFolder) {
+      sections.add(
+        _FileItemActionSection(
+          header: 'CREATE',
+          actions: [
+            _FileItemAction(
+              id: 'new_file',
+              label: 'New File',
+              icon: Icons.note_add_outlined,
+              iconColor: GruvboxColors.aqua,
+            ),
+            _FileItemAction(
+              id: 'new_textbundle',
+              label: 'New TextBundle Note',
+              icon: Icons.inventory_2_outlined,
+              iconColor: GruvboxColors.purple,
+            ),
+            _FileItemAction(
+              id: 'new_folder',
+              label: 'New Folder',
+              icon: Icons.create_new_folder_outlined,
+              iconColor: GruvboxColors.yellow,
+            ),
+          ],
+        ),
+      );
+      sections.add(
+        _FileItemActionSection(
+          header: 'FOLDER TOOLS',
+          actions: [
+            _FileItemAction(
+              id: 'compile_folder',
+              label: 'Compile Folder...',
+              icon: Icons.print_outlined,
+              iconColor: GruvboxColors.yellow,
+            ),
+            _FileItemAction(
+              id: 'folder_goal',
+              label: 'Folder Goal...',
+              icon: Icons.track_changes_rounded,
+              iconColor: GruvboxColors.yellow,
+            ),
+            _FileItemAction(
+              id: 'scan_to_pdf',
+              label: Platform.isWindows ? 'Scan with Windows Camera...' : 'Scan Document to PDF...',
+              icon: Icons.document_scanner_outlined,
+              iconColor: GruvboxColors.aqua,
+            ),
+          ],
+        ),
+      );
+    } else {
+      final docActions = <_FileItemAction>[
+        if (widget.node.isArchive) ...[
+          _FileItemAction(
+            id: 'open_archive',
+            label: 'Open Archive in App',
+            icon: Icons.folder_zip_outlined,
+            iconColor: GruvboxColors.orange,
+          ),
+          _FileItemAction(
+            id: 'extract_archive',
+            label: widget.node.isTextPack ? 'Import as .textbundle' : 'Extract to Workspace',
+            icon: Icons.unarchive_outlined,
+            iconColor: GruvboxColors.aqua,
+          ),
+        ],
+        if (isPdf)
+          _FileItemAction(
+            id: 'view_pdf',
+            label: 'View PDF in App',
+            icon: Icons.picture_as_pdf_outlined,
+            iconColor: GruvboxColors.red,
+          ),
+        if (isMd) ...[
+          _FileItemAction(
+            id: 'convert_to_textbundle',
+            label: 'Convert to .textbundle',
+            icon: Icons.inventory_2_outlined,
+            iconColor: GruvboxColors.purple,
+          ),
+          _FileItemAction(
+            id: 'print_file',
+            label: 'Print File...',
+            icon: Icons.print_outlined,
+            iconColor: GruvboxColors.aqua,
+          ),
+        ],
+      ];
+      if (docActions.isNotEmpty) {
+        sections.add(_FileItemActionSection(header: 'DOCUMENT', actions: docActions));
+      }
+    }
+
+    sections.add(
+      _FileItemActionSection(
+        header: 'MANAGE',
+        actions: [
+          _FileItemAction(
+            id: 'move_to',
+            label: 'Move to Folder...',
+            icon: Icons.drive_file_move_outlined,
+            iconColor: GruvboxColors.orange,
+          ),
+          _FileItemAction(
+            id: 'rename',
+            label: 'Rename',
+            icon: Icons.edit_outlined,
+            iconColor: GruvboxColors.blue,
+          ),
+          _FileItemAction(
+            id: 'copy_path',
+            label: 'Copy Path',
+            icon: Icons.copy_rounded,
+            iconColor: GruvboxColors.gray,
+          ),
+        ],
+      ),
+    );
+
+    sections.add(
+      _FileItemActionSection(
+        header: null,
+        actions: [
+          _FileItemAction(
+            id: 'delete',
+            label: 'Delete',
+            icon: Icons.delete_outline_rounded,
+            iconColor: GruvboxColors.red,
+            isDestructive: true,
+          ),
+        ],
+      ),
+    );
+
+    return sections;
+  }
+
+  void _handleContextMenuAction(String value, WidgetRef ref) {
+    if (!mounted) return;
+    if (value == 'new_file') {
+      _showCreateDialog(context, ref, isFolder: false);
+    } else if (value == 'new_textbundle') {
+      _showCreateTextBundleDialog(context, ref);
+    } else if (value == 'new_folder') {
+      _showCreateDialog(context, ref, isFolder: true);
+    } else if (value == 'open_archive') {
+      ref.read(editorProvider.notifier).openFile(widget.node.uri, widget.node.name);
+    } else if (value == 'extract_archive') {
+      _extractArchive(context, ref);
+    } else if (value == 'convert_to_textbundle') {
+      _convertToTextBundle(context, ref);
+    } else if (value == 'compile_folder') {
+      CompilerDialog.show(context, initialFolderUri: widget.node.uri);
+    } else if (value == 'folder_goal') {
+      PacingDialog.show(context, folderUri: widget.node.uri, folderName: widget.node.name);
+    } else if (value == 'scan_to_pdf') {
+      ref.read(documentScannerServiceProvider).scanAndSave(context, widget.node.uri);
+    } else if (value == 'view_pdf') {
+      ref.read(editorProvider.notifier).openFile(widget.node.uri, widget.node.name);
+    } else if (value == 'print_file') {
+      CompilerDialog.show(context, initialFileUri: widget.node.uri, singleFileMode: true);
+    } else if (value == 'move_to') {
+      _showMoveToDialog(context, ref);
+    } else if (value == 'rename') {
+      _showRenameDialog(context, ref);
+    } else if (value == 'copy_path') {
+      Clipboard.setData(ClipboardData(text: widget.node.uri));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: GruvboxColors.bg1,
+          duration: const Duration(seconds: 1),
+          content: Text('Copied path: ${widget.node.name}', style: TextStyle(color: GruvboxColors.green)),
+        ),
+      );
+    } else if (value == 'delete') {
+      _showDeleteConfirmation(context, ref);
+    }
+  }
+
   void _showContextMenu(BuildContext targetContext, WidgetRef ref, {Offset? tapPosition}) {
+    final sections = _buildContextMenuSections();
+    final useBottomSheet = MediaQuery.sizeOf(targetContext).width < 650;
+
+    if (useBottomSheet) {
+      final isFolder = widget.node.isDirectory && !widget.node.isTextBundle;
+      showModalBottomSheet<void>(
+        context: targetContext,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        isScrollControlled: true,
+        builder: (modalCtx) => Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(modalCtx).height * 0.8,
+          ),
+          decoration: BoxDecoration(
+            color: GruvboxColors.bg1,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+            border: Border(
+              top: BorderSide(color: GruvboxColors.hairlineBorder, width: 1),
+              left: BorderSide(color: GruvboxColors.hairlineBorder, width: 1),
+              right: BorderSide(color: GruvboxColors.hairlineBorder, width: 1),
+            ),
+          ),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: GruvboxColors.fgMuted.withValues(alpha: 0.4),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      Icon(
+                        isFolder
+                            ? Icons.folder_outlined
+                            : (widget.node.isTextBundle
+                                ? Icons.inventory_2_outlined
+                                : Icons.article_outlined),
+                        size: 18,
+                        color: isFolder ? GruvboxColors.accent : GruvboxColors.fg2,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          widget.node.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.sectionTitle(GruvboxColors.fg, fontSize: 15),
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.close_rounded, size: 18, color: GruvboxColors.fgMuted),
+                        onPressed: () => Navigator.of(modalCtx).pop(),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  for (int sIdx = 0; sIdx < sections.length; sIdx++) ...[
+                    if (sIdx > 0) Divider(height: 14, color: GruvboxColors.subtleDivider),
+                    if (sections[sIdx].header != null)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4, top: 2, bottom: 4),
+                        child: Text(
+                          sections[sIdx].header!,
+                          style: AppTypography.uiLabel(
+                            GruvboxColors.fgMuted,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ).copyWith(letterSpacing: 1.0),
+                        ),
+                      ),
+                    for (final item in sections[sIdx].actions)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () {
+                          Navigator.of(modalCtx).pop();
+                          _handleContextMenuAction(item.id, ref);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                          child: Row(
+                            children: [
+                              Icon(item.icon, size: 17, color: item.iconColor),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  item.label,
+                                  style: AppTypography.uiLabel(
+                                    item.isDestructive ? GruvboxColors.red : GruvboxColors.fg,
+                                    fontSize: 13.5,
+                                    fontWeight: item.isDestructive ? FontWeight.w600 : FontWeight.w400,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
     final RenderBox? overlay = Overlay.of(targetContext).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
 
@@ -380,215 +687,59 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
       );
     }
 
+    final menuItems = <PopupMenuEntry<String>>[];
+    for (int sIdx = 0; sIdx < sections.length; sIdx++) {
+      final section = sections[sIdx];
+      if (sIdx > 0) {
+        menuItems.add(const PopupMenuDivider(height: 8));
+      }
+      if (section.header != null) {
+        menuItems.add(
+          PopupMenuItem<String>(
+            enabled: false,
+            height: 22,
+            child: Text(
+              section.header!,
+              style: AppTypography.uiLabel(
+                GruvboxColors.fgMuted,
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+              ).copyWith(letterSpacing: 0.9),
+            ),
+          ),
+        );
+      }
+      for (final item in section.actions) {
+        menuItems.add(
+          PopupMenuItem<String>(
+            value: item.id,
+            height: 36,
+            child: Row(
+              children: [
+                Icon(item.icon, size: 16, color: item.iconColor),
+                const SizedBox(width: 8),
+                Text(
+                  item.label,
+                  style: TextStyle(
+                    color: item.isDestructive ? GruvboxColors.red : GruvboxColors.fg,
+                    fontSize: 13,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+    }
+
     showMenu<String>(
       context: targetContext,
       position: position,
       color: GruvboxColors.bg1,
-      items: [
-        if (widget.node.isDirectory && !widget.node.isTextBundle) ...[
-          PopupMenuItem(
-            value: 'new_file',
-            child: Row(
-              children: [
-                Icon(Icons.note_add, size: 16, color: GruvboxColors.aqua),
-                SizedBox(width: 8),
-                Text('New File', style: TextStyle(color: GruvboxColors.fg)),
-              ],
-            ),
-          ),
-          PopupMenuItem(
-            value: 'new_textbundle',
-            child: Row(
-              children: [
-                Icon(Icons.inventory_2_outlined, size: 16, color: GruvboxColors.purple),
-                SizedBox(width: 8),
-                Text('New TextBundle Note', style: TextStyle(color: GruvboxColors.fg)),
-              ],
-            ),
-          ),
-          PopupMenuItem(
-            value: 'new_folder',
-            child: Row(
-              children: [
-                Icon(Icons.create_new_folder, size: 16, color: GruvboxColors.yellow),
-                SizedBox(width: 8),
-                Text('New Folder', style: TextStyle(color: GruvboxColors.fg)),
-              ],
-            ),
-          ),
-          PopupMenuItem(
-            value: 'compile_folder',
-            child: Row(
-              children: [
-                Icon(Icons.print_outlined, size: 16, color: GruvboxColors.yellow),
-                SizedBox(width: 8),
-                Text('Compile Folder...', style: TextStyle(color: GruvboxColors.fg)),
-              ],
-            ),
-          ),
-          PopupMenuItem(
-            value: 'folder_goal',
-            child: Row(
-              children: [
-                Icon(Icons.track_changes_rounded, size: 16, color: GruvboxColors.yellow),
-                SizedBox(width: 8),
-                Text('Folder Goal...', style: TextStyle(color: GruvboxColors.fg)),
-              ],
-            ),
-          ),
-          PopupMenuItem(
-            value: 'scan_to_pdf',
-            child: Row(
-              children: [
-                Icon(Icons.document_scanner_outlined, size: 16, color: GruvboxColors.aqua),
-                const SizedBox(width: 8),
-                Text(
-                  Platform.isWindows ? 'Scan with Windows Camera...' : 'Scan Document to PDF...',
-                  style: TextStyle(color: GruvboxColors.fg),
-                ),
-              ],
-            ),
-          ),
-        ],
-        if (widget.node.isArchive) ...[
-          PopupMenuItem(
-            value: 'open_archive',
-            child: Row(
-              children: [
-                Icon(Icons.folder_zip_outlined, size: 16, color: GruvboxColors.orange),
-                SizedBox(width: 8),
-                Text('Open Archive in App', style: TextStyle(color: GruvboxColors.fg)),
-              ],
-            ),
-          ),
-          PopupMenuItem(
-            value: 'extract_archive',
-            child: Row(
-              children: [
-                Icon(Icons.unarchive_outlined, size: 16, color: GruvboxColors.aqua),
-                SizedBox(width: 8),
-                Text(
-                  widget.node.isTextPack ? 'Import as .textbundle' : 'Extract to Workspace',
-                  style: TextStyle(color: GruvboxColors.fg),
-                ),
-              ],
-            ),
-          ),
-        ],
-        if (widget.node.name.toLowerCase().endsWith('.pdf'))
-          PopupMenuItem(
-            value: 'view_pdf',
-            child: Row(
-              children: [
-                Icon(Icons.picture_as_pdf, size: 16, color: GruvboxColors.red),
-                SizedBox(width: 8),
-                Text('View PDF in App', style: TextStyle(color: GruvboxColors.fg)),
-              ],
-            ),
-          ),
-        if (widget.node.name.toLowerCase().endsWith('.md') || widget.node.name.toLowerCase().endsWith('.markdown')) ...[
-          PopupMenuItem(
-            value: 'convert_to_textbundle',
-            child: Row(
-              children: [
-                Icon(Icons.inventory_2_outlined, size: 16, color: GruvboxColors.purple),
-                SizedBox(width: 8),
-                Text('Convert to .textbundle', style: TextStyle(color: GruvboxColors.fg)),
-              ],
-            ),
-          ),
-          PopupMenuItem(
-            value: 'print_file',
-            child: Row(
-              children: [
-                Icon(Icons.print, size: 16, color: GruvboxColors.aqua),
-                SizedBox(width: 8),
-                Text('Print File...', style: TextStyle(color: GruvboxColors.fg)),
-              ],
-            ),
-          ),
-        ],
-        PopupMenuItem(
-          value: 'move_to',
-          child: Row(
-            children: [
-              Icon(Icons.drive_file_move_outlined, size: 16, color: GruvboxColors.orange),
-              SizedBox(width: 8),
-              Text('Move to Folder...', style: TextStyle(color: GruvboxColors.fg)),
-            ],
-          ),
-        ),
-        PopupMenuItem(
-          value: 'rename',
-          child: Row(
-            children: [
-              Icon(Icons.edit, size: 16, color: GruvboxColors.blue),
-              SizedBox(width: 8),
-              Text('Rename', style: TextStyle(color: GruvboxColors.fg)),
-            ],
-          ),
-        ),
-        PopupMenuItem(
-          value: 'copy_path',
-          child: Row(
-            children: [
-              Icon(Icons.copy, size: 16, color: GruvboxColors.gray),
-              SizedBox(width: 8),
-              Text('Copy Path', style: TextStyle(color: GruvboxColors.fg)),
-            ],
-          ),
-        ),
-        PopupMenuItem(
-          value: 'delete',
-          child: Row(
-            children: [
-              Icon(Icons.delete, size: 16, color: GruvboxColors.red),
-              SizedBox(width: 8),
-              Text('Delete', style: TextStyle(color: GruvboxColors.red)),
-            ],
-          ),
-        ),
-      ],
+      items: menuItems,
     ).then((value) {
-      if (value == null || !mounted) return;
-      if (value == 'new_file') {
-        _showCreateDialog(context, ref, isFolder: false);
-      } else if (value == 'new_textbundle') {
-        _showCreateTextBundleDialog(context, ref);
-      } else if (value == 'new_folder') {
-        _showCreateDialog(context, ref, isFolder: true);
-      } else if (value == 'open_archive') {
-        ref.read(editorProvider.notifier).openFile(widget.node.uri, widget.node.name);
-      } else if (value == 'extract_archive') {
-        _extractArchive(context, ref);
-      } else if (value == 'convert_to_textbundle') {
-        _convertToTextBundle(context, ref);
-      } else if (value == 'compile_folder') {
-        CompilerDialog.show(context, initialFolderUri: widget.node.uri);
-      } else if (value == 'folder_goal') {
-        PacingDialog.show(context, folderUri: widget.node.uri, folderName: widget.node.name);
-      } else if (value == 'scan_to_pdf') {
-        ref.read(documentScannerServiceProvider).scanAndSave(context, widget.node.uri);
-      } else if (value == 'view_pdf') {
-        ref.read(editorProvider.notifier).openFile(widget.node.uri, widget.node.name);
-      } else if (value == 'print_file') {
-        CompilerDialog.show(context, initialFileUri: widget.node.uri, singleFileMode: true);
-      } else if (value == 'move_to') {
-        _showMoveToDialog(context, ref);
-      } else if (value == 'rename') {
-        _showRenameDialog(context, ref);
-      } else if (value == 'copy_path') {
-        Clipboard.setData(ClipboardData(text: widget.node.uri));
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: GruvboxColors.bg1,
-            duration: const Duration(seconds: 1),
-            content: Text('Copied path: ${widget.node.name}', style: TextStyle(color: GruvboxColors.green)),
-          ),
-        );
-      } else if (value == 'delete') {
-        _showDeleteConfirmation(context, ref);
-      }
+      if (value == null) return;
+      _handleContextMenuAction(value, ref);
     });
   }
 
@@ -953,4 +1104,30 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
       }
     }
   }
+}
+
+class _FileItemAction {
+  final String id;
+  final String label;
+  final IconData icon;
+  final Color iconColor;
+  final bool isDestructive;
+
+  const _FileItemAction({
+    required this.id,
+    required this.label,
+    required this.icon,
+    required this.iconColor,
+    this.isDestructive = false,
+  });
+}
+
+class _FileItemActionSection {
+  final String? header;
+  final List<_FileItemAction> actions;
+
+  const _FileItemActionSection({
+    required this.header,
+    required this.actions,
+  });
 }

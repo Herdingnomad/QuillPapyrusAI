@@ -20,12 +20,10 @@ import 'package:quill_papyrus_ai/services/themed_export_service.dart';
 import 'package:quill_papyrus_ai/services/typography_service.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/compiler_dialog.dart';
-import 'package:quill_papyrus_ai/widgets/dialogs/snapshot_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/snippet_inserter_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/template_generator_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/template_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/windows_camera_scan_dialog.dart';
-import 'package:quill_papyrus_ai/widgets/dialogs/theme_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/voice_recorder_sheet.dart';
 import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
 
@@ -550,14 +548,17 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
         }
       },
       itemBuilder: (ctx) => [
-        PopupMenuItem(
-          value: 'link',
-          child: Row(
-            children: [
-              Icon(Icons.link, size: 16, color: GruvboxColors.aqua),
-              const SizedBox(width: 8),
-              Expanded(child: Text('Hyperlink ([text](url))', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
-            ],
+        PopupMenuItem<String>(
+          enabled: false,
+          height: 24,
+          child: Text(
+            'MEDIA & VOICE',
+            style: TextStyle(
+              color: GruvboxColors.fgMuted,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.8,
+            ),
           ),
         ),
         PopupMenuItem(
@@ -590,6 +591,30 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
             ],
           ),
         ),
+        const PopupMenuDivider(),
+        PopupMenuItem<String>(
+          enabled: false,
+          height: 24,
+          child: Text(
+            'BLOCKS',
+            style: TextStyle(
+              color: GruvboxColors.fgMuted,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.8,
+            ),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'link',
+          child: Row(
+            children: [
+              Icon(Icons.link, size: 16, color: GruvboxColors.aqua),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Hyperlink ([text](url))', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
+            ],
+          ),
+        ),
         PopupMenuItem(
           value: 'table',
           child: Row(
@@ -611,6 +636,19 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
           ),
         ),
         const PopupMenuDivider(),
+        PopupMenuItem<String>(
+          enabled: false,
+          height: 24,
+          child: Text(
+            'STRUCTURE',
+            style: TextStyle(
+              color: GruvboxColors.fgMuted,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.8,
+            ),
+          ),
+        ),
         PopupMenuItem(
           value: 'frontmatter',
           child: Row(
@@ -649,14 +687,11 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
     return _buildToolbarMenuButton<String>(
       icon: Icons.publish,
       label: 'Publish',
-      tooltip: 'Compile, Snapshots, Export & Themes',
+      tooltip: 'Compile & Export Document',
       onSelected: (val) {
         switch (val) {
           case 'compile':
             CompilerDialog.show(context);
-            break;
-          case 'snapshots':
-            _openSnapshots(context);
             break;
           case 'html':
             _handleThemedExport(context);
@@ -666,9 +701,6 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
             break;
           case 'export_zip':
             _handleTextBundleExport(context, extension: '.zip');
-            break;
-          case 'themes':
-            showThemeManagerDialog(context, ref);
             break;
         }
       },
@@ -680,16 +712,6 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
               Icon(Icons.print_outlined, size: 16, color: GruvboxColors.purple),
               const SizedBox(width: 8),
               Expanded(child: Text('Export Document (EPUB/PDF/DOCX)', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
-            ],
-          ),
-        ),
-        PopupMenuItem(
-          value: 'snapshots',
-          child: Row(
-            children: [
-              Icon(Icons.camera_alt_outlined, size: 16, color: GruvboxColors.orange),
-              const SizedBox(width: 8),
-              Expanded(child: Text('Snapshots (Ctrl+Shift+S)', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
             ],
           ),
         ),
@@ -723,17 +745,6 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
             ],
           ),
         ),
-        const PopupMenuDivider(),
-        PopupMenuItem(
-          value: 'themes',
-          child: Row(
-            children: [
-              Icon(Icons.palette_outlined, size: 16, color: GruvboxColors.yellow),
-              const SizedBox(width: 8),
-              Expanded(child: Text('Color Themes & Hex Builder', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
-            ],
-          ),
-        ),
       ],
     );
   }
@@ -755,18 +766,6 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
 
   void _insertSceneDivider() {
     _insertText('\n\n* * *\n\n');
-  }
-
-  void _openSnapshots(BuildContext context) {
-    final activeTab = ref.read(editorProvider).activeTab;
-    if (activeTab != null) {
-      SnapshotManagerDialog.show(
-        context,
-        fileUri: activeTab.uri,
-        fileName: activeTab.fileName,
-        currentContent: activeTab.content,
-      );
-    }
   }
 
   Widget _buildAiMenuButton(BuildContext context) {

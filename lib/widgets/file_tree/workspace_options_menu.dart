@@ -387,11 +387,6 @@ class WorkspaceOptionsMenuButton extends StatelessWidget {
             style: itemStyle,
             menuStyle: menuStyle,
             leadingIcon: Icon(group.icon, color: group.iconColor, size: 16),
-            trailingIcon: Icon(
-              Icons.chevron_right_rounded,
-              color: GruvboxColors.fgMuted,
-              size: 16,
-            ),
             menuChildren: [
               for (final item in group.items)
                 MenuItemButton(
