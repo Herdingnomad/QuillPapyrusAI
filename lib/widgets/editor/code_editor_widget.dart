@@ -11,11 +11,11 @@ import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
 import 'package:quill_papyrus_ai/services/grammar_service.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
-import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/quick_open_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/global_search_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/snapshot_manager_dialog.dart';
+import 'package:quill_papyrus_ai/widgets/editor/editor_line_gutter.dart';
 import 'package:quill_papyrus_ai/widgets/editor/find_replace_bar.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_asset_parser.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_document_editor.dart';
@@ -41,7 +41,19 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
   MarkdownTextEditingController? _activeSegmentController;
   late UndoHistoryController _undoController;
   final ScrollController _scrollController = ScrollController();
+  final GlobalKey _textFieldKey = GlobalKey();
+  final GlobalKey _gutterKey = GlobalKey();
+  String? _cachedLineStartsText;
+  List<int> _cachedLineStarts = const [0];
   int _currentLine = 1;
+
+  List<int> _getLineStartOffsets(String text) {
+    if (_cachedLineStartsText != text) {
+      _cachedLineStartsText = text;
+      _cachedLineStarts = computeLineStartOffsets(text);
+    }
+    return _cachedLineStarts;
+  }
   String? _lastLoadedUri;
   bool _isUpdatingFromProvider = false;
   int _lastWordCount = 0;
@@ -595,40 +607,74 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                     isDark: isDark,
                     child: LayoutBuilder(
                       builder: (context, constraints) {
-                        final showGutter = !isZenMode && !isLivePreview;
-                        final gutterWidth = showGutter ? 42.0 : 0.0;
+                        final showGutter = !isZenMode;
+                        final showOuterGutter = showGutter && !useInterleavedAssets;
+                        final textScaler = MediaQuery.textScalerOf(context);
+                        final verticalPad = (isZenMode || isLivePreview) ? 20.0 : 12.0;
                         final horizontalPad = isLivePreview ? 24.0 : (isZenMode ? 24.0 : 14.0);
+                        final lineCountForWidth = _getLineStartOffsets(
+                          useInterleavedAssets ? activeContent : _controller.text,
+                        ).length;
+                        final gutterWidth = showGutter
+                            ? EditorLineGutterLayout.computeGutterWidth(
+                                lineCount: lineCountForWidth,
+                                textScaler: textScaler,
+                              )
+                            : 0.0;
+                        final viewportHeight =
+                            (constraints.maxHeight - verticalPad * 2).clamp(0.0, double.infinity);
                         // Calculate available width for text inside the editor padding
-                        final editorWidth =
-                            (constraints.maxWidth - gutterWidth - (horizontalPad * 2))
-                                .clamp(100.0, 5000.0);
+                        final editorWidth = (constraints.maxWidth -
+                                (showOuterGutter ? gutterWidth : 0.0) -
+                                (horizontalPad * 2))
+                            .clamp(100.0, 5000.0);
 
                         return Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            // Seamless Margin Gutter (Source & Split modes only; hidden in Live Preview & Zen Mode)
-                            if (showGutter)
-                              SizedBox(
-                                width: gutterWidth,
-                                child: AnimatedBuilder(
-                                  animation: Listenable.merge([_scrollController, _controller]),
-                                  builder: (context, _) {
-                                    return ClipRect(
-                                      child: CustomPaint(
-                                        size: Size(gutterWidth, constraints.maxHeight),
-                                        painter: _LineGutterPainter(
-                                          text: _controller.text,
-                                          currentLine: _currentLine,
-                                          scrollOffset: _scrollController.hasClients
-                                              ? _scrollController.offset
-                                              : 0.0,
-                                          editorWidth: editorWidth,
-                                          editorTextStyle: textStyle,
-                                          paddingTop: 12.0,
+                            // Seamless Margin Gutter (Source, Split, and Standard Live modes; hidden in Zen Mode)
+                            if (showOuterGutter)
+                              Padding(
+                                padding: EdgeInsets.symmetric(vertical: verticalPad),
+                                child: SizedBox(
+                                  width: gutterWidth,
+                                  height: viewportHeight,
+                                  child: AnimatedBuilder(
+                                    animation: Listenable.merge([_scrollController, _controller]),
+                                    builder: (context, _) {
+                                      final lineStarts = _getLineStartOffsets(_controller.text);
+                                      return ClipRect(
+                                        child: CustomPaint(
+                                          key: _gutterKey,
+                                          size: Size(gutterWidth, viewportHeight),
+                                          painter: EditorLineGutterPainter(
+                                            textFieldKey: _textFieldKey,
+                                            gutterKey: _gutterKey,
+                                            text: _controller.text,
+                                            lineStartOffsets: lineStarts,
+                                            currentLine: _currentLine,
+                                            scrollOffset: _scrollController.hasClients
+                                                ? _scrollController.offset
+                                                : 0.0,
+                                            editorWidth: editorWidth,
+                                            viewportHeight: viewportHeight,
+                                            editorTextStyle: textStyle,
+                                            textScaler: textScaler,
+                                            normalColor:
+                                                GruvboxColors.fgMuted.withValues(alpha: 0.62),
+                                            activeColor: GruvboxColors.accent,
+                                            overlaySignature: Object.hash(
+                                              isLivePreview,
+                                              _controller.value.composing,
+                                              _controller.searchMatches.length,
+                                              _controller.currentSearchMatchIndex,
+                                              _controller.activeHighlightRange,
+                                            ),
+                                          ),
                                         ),
-                                      ),
-                                    );
-                                  },
+                                      );
+                                    },
+                                  ),
                                 ),
                               ),
 
@@ -642,7 +688,10 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                       editorFont: editorFont,
                                       scrollController: _scrollController,
                                       horizontalPad: horizontalPad,
-                                      verticalPad: (isZenMode || isLivePreview) ? 20.0 : 12.0,
+                                      verticalPad: verticalPad,
+                                      showLineNumbers: showGutter,
+                                      gutterWidth: gutterWidth,
+                                      currentLine: _currentLine,
                                       grammarIssues: _controller.grammarIssues,
                                       searchMatches: _controller.searchMatches,
                                       currentSearchMatchIndex: _controller.currentSearchMatchIndex,
@@ -724,8 +773,12 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                       },
                                     )
                                   : Padding(
-                                      padding: EdgeInsets.symmetric(horizontal: horizontalPad),
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: horizontalPad,
+                                        vertical: verticalPad,
+                                      ),
                                       child: TextField(
+                                        key: _textFieldKey,
                                         controller: _controller,
                                         undoController: _undoController,
                                         scrollController: _scrollController,
@@ -740,15 +793,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                                 (Platform.isAndroid || Platform.isIOS))
                                             ? const SpellCheckConfiguration()
                                             : const SpellCheckConfiguration.disabled(),
-                                        decoration: InputDecoration(
-                                          border: InputBorder.none,
-                                          focusedBorder: InputBorder.none,
-                                          enabledBorder: InputBorder.none,
-                                          filled: false,
-                                          contentPadding: EdgeInsets.symmetric(
-                                            vertical: (isZenMode || isLivePreview) ? 20.0 : 12.0,
-                                          ),
-                                        ),
+                                        decoration: null,
                                         contextMenuBuilder: (context, editableTextState) {
                                           final List<ContextMenuButtonItem> buttonItems =
                                               editableTextState.contextMenuButtonItems;
@@ -831,86 +876,5 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
         },
       ),
     );
-  }
-}
-
-/// Custom painter that precisely measures line wrap heights and aligns line numbers
-/// with the exact vertical baseline of each paragraph and scroll position.
-class _LineGutterPainter extends CustomPainter {
-  final String text;
-  final int currentLine;
-  final double scrollOffset;
-  final double editorWidth;
-  final TextStyle editorTextStyle;
-  final double paddingTop;
-
-  _LineGutterPainter({
-    required this.text,
-    required this.currentLine,
-    required this.scrollOffset,
-    required this.editorWidth,
-    required this.editorTextStyle,
-    this.paddingTop = 8.0,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final lines = text.split('\n');
-    double currentY = paddingTop - scrollOffset;
-
-    final normalStyle = AppTypography.tabularMetric(
-      GruvboxColors.fgMuted.withValues(alpha: 0.62),
-      fontSize: 11,
-      fontWeight: FontWeight.w500,
-    ).copyWith(height: editorTextStyle.height ?? 1.6);
-
-    final activeStyle = AppTypography.tabularMetric(
-      GruvboxColors.accent,
-      fontSize: 11,
-      fontWeight: FontWeight.w700,
-    ).copyWith(height: editorTextStyle.height ?? 1.6);
-
-    for (int i = 0; i < lines.length; i++) {
-      final lineText = lines[i];
-      final lineNum = i + 1;
-      final isCurrent = lineNum == currentLine;
-
-      // Measure height of this line taking soft wraps into account
-      final measurePainter = TextPainter(
-        text: TextSpan(text: lineText.isEmpty ? ' ' : lineText, style: editorTextStyle),
-        textDirection: TextDirection.ltr,
-      );
-      measurePainter.layout(maxWidth: editorWidth > 0 ? editorWidth : 500);
-      final lineHeight = measurePainter.height;
-
-      // Only draw if within visible viewport bounds (with small buffer)
-      if (currentY + lineHeight >= -20 && currentY <= size.height + 20) {
-        final numPainter = TextPainter(
-          text: TextSpan(
-            text: lineNum.toString(),
-            style: isCurrent ? activeStyle : normalStyle,
-          ),
-          textDirection: TextDirection.ltr,
-          textAlign: TextAlign.right,
-        );
-        numPainter.layout(maxWidth: size.width - 6);
-        numPainter.paint(
-          canvas,
-          Offset(size.width - 6 - numPainter.width, currentY),
-        );
-      }
-
-      currentY += lineHeight;
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _LineGutterPainter oldDelegate) {
-    return oldDelegate.text != text ||
-        oldDelegate.currentLine != currentLine ||
-        oldDelegate.scrollOffset != scrollOffset ||
-        oldDelegate.editorWidth != editorWidth ||
-        oldDelegate.editorTextStyle != editorTextStyle ||
-        true;
   }
 }

@@ -17,6 +17,7 @@ import 'package:quill_papyrus_ai/widgets/dialogs/template_generator_dialog.dart'
 import 'package:quill_papyrus_ai/widgets/dialogs/template_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/theme_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/file_tree/file_tree_item.dart';
+import 'package:quill_papyrus_ai/widgets/file_tree/workspace_options_menu.dart';
 import 'package:quill_papyrus_ai/services/sync_service.dart';
 import 'package:quill_papyrus_ai/providers/sync_provider.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/compiler_dialog.dart';
@@ -150,6 +151,60 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
         ],
       ),
     );
+  }
+
+  void _handleWorkspaceOptionAction(
+    BuildContext context,
+    WorkspaceOptionAction action, {
+    required String targetFolderUri,
+    required String selectedFolderLabel,
+  }) {
+    switch (action) {
+      case WorkspaceOptionAction.globalSearch:
+        GlobalSearchDialog.show(context);
+      case WorkspaceOptionAction.newTextBundle:
+        _promptCreateTextBundle(context, targetFolderUri);
+      case WorkspaceOptionAction.syncNow:
+        ref.read(syncProvider.notifier).triggerSync();
+      case WorkspaceOptionAction.refresh:
+        ref.read(workspaceProvider.notifier).refreshWorkspace();
+      case WorkspaceOptionAction.journal:
+        _createDailyJournal(context);
+      case WorkspaceOptionAction.journalTextBundle:
+        _createDailyJournalTextBundle(context, targetFolderUri);
+      case WorkspaceOptionAction.templates:
+        showTemplateManagerDialog(context, ref);
+      case WorkspaceOptionAction.aiTemplate:
+        showTemplateGeneratorDialog(context, ref);
+      case WorkspaceOptionAction.scanDocument:
+        ref.read(documentScannerServiceProvider).scanAndSave(context, targetFolderUri);
+      case WorkspaceOptionAction.ingestDropzone:
+        IngestDropzoneDialog.show(context);
+      case WorkspaceOptionAction.viewPdf:
+        PdfViewerDialog.pickAndOpenPdf(context);
+      case WorkspaceOptionAction.openArchive:
+        _pickAndOpenArchive(context);
+      case WorkspaceOptionAction.openAutoSync:
+        ref.read(workspaceProvider.notifier).loadWorkspace(SyncService.instance.effectiveSyncPath);
+      case WorkspaceOptionAction.openDocumentsFallback:
+        ref.read(workspaceProvider.notifier).loadWorkspace(SyncService.fallbackAndroidSyncPath);
+      case WorkspaceOptionAction.switchFolder:
+        _handleChangeFolder(context);
+      case WorkspaceOptionAction.syncSettings:
+        SyncSettingsDialog.show(context);
+      case WorkspaceOptionAction.permissions:
+        ref.read(safStorageServiceProvider).requestStoragePermission();
+      case WorkspaceOptionAction.compiler:
+        CompilerDialog.show(context);
+      case WorkspaceOptionAction.folderGoal:
+        PacingDialog.show(
+          context,
+          folderUri: targetFolderUri,
+          folderName: selectedFolderLabel,
+        );
+      case WorkspaceOptionAction.themes:
+        showThemeManagerDialog(context, ref);
+    }
   }
 
   Widget _buildBody(BuildContext context, WorkspaceState workspaceState) {
@@ -437,268 +492,17 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                           constraints: const BoxConstraints(minWidth: 25, minHeight: 25),
                           onPressed: () => showTemplateManagerDialog(context, ref),
                         ),
-                      // More Actions Menu (Folder switch, refresh)
-                      PopupMenuButton<String>(
-                        icon: Icon(Icons.more_horiz_rounded, color: GruvboxColors.fgMuted, size: 16),
-                        tooltip: 'Workspace Options',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
-                        color: GruvboxColors.bg1,
-                        onSelected: (value) {
-                          if (value == 'journal') {
-                            _createDailyJournal(context);
-                          } else if (value == 'journal_textbundle') {
-                            _createDailyJournalTextBundle(context, targetFolderUri);
-                          } else if (value == 'templates') {
-                            showTemplateManagerDialog(context, ref);
-                          } else if (value == 'themes') {
-                            showThemeManagerDialog(context, ref);
-                          } else if (value == 'ai_template') {
-                            showTemplateGeneratorDialog(context, ref);
-                          } else if (value == 'switch_folder') {
-                            _handleChangeFolder(context);
-                          } else if (value == 'refresh') {
-                            ref.read(workspaceProvider.notifier).refreshWorkspace();
-                          } else if (value == 'open_autosync') {
-                            ref.read(workspaceProvider.notifier).loadWorkspace(SyncService.instance.effectiveSyncPath);
-                          } else if (value == 'open_documents_fallback') {
-                            ref.read(workspaceProvider.notifier).loadWorkspace(SyncService.fallbackAndroidSyncPath);
-                          } else if (value == 'sync_settings') {
-                            SyncSettingsDialog.show(context);
-                          } else if (value == 'sync_now') {
-                            ref.read(syncProvider.notifier).triggerSync();
-                          } else if (value == 'compiler') {
-                            CompilerDialog.show(context);
-                          } else if (value == 'global_search') {
-                            GlobalSearchDialog.show(context);
-                          } else if (value == 'permissions') {
-                            ref.read(safStorageServiceProvider).requestStoragePermission();
-                          } else if (value == 'ingest_dropzone') {
-                            IngestDropzoneDialog.show(context);
-                          } else if (value == 'view_pdf') {
-                            PdfViewerDialog.pickAndOpenPdf(context);
-                          } else if (value == 'new_textbundle') {
-                            _promptCreateTextBundle(context, targetFolderUri);
-                          } else if (value == 'open_archive') {
-                            _pickAndOpenArchive(context);
-                          } else if (value == 'scan_document') {
-                            ref.read(documentScannerServiceProvider).scanAndSave(context, targetFolderUri);
-                          } else if (value == 'folder_goal') {
-                            PacingDialog.show(context, folderUri: targetFolderUri, folderName: selectedFolderLabel);
-                          }
-                        },
-                        itemBuilder: (ctx) => [
-                          PopupMenuItem(
-                            value: 'open_autosync',
-                            child: Row(
-                              children: [
-                                Icon(Icons.cloud_sync, color: GruvboxColors.aqua, size: 16),
-                                const SizedBox(width: 8),
-                                Text(
-                                  'Open Synced Vault Folder',
-                                  style: TextStyle(color: GruvboxColors.fg, fontSize: 13),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (Platform.isAndroid && Directory(SyncService.fallbackAndroidSyncPath).existsSync())
-                            PopupMenuItem(
-                              value: 'open_documents_fallback',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.folder, color: GruvboxColors.yellow, size: 16),
-                                  const SizedBox(width: 8),
-                                  Text('Open Local Documents Vault', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                                ],
-                              ),
-                            ),
-                          PopupMenuItem(
-                            value: 'sync_settings',
-                            child: Row(
-                              children: [
-                                Icon(Icons.settings_suggest, color: GruvboxColors.orange, size: 16),
-                                const SizedBox(width: 8),
-                                Text('Sync Settings & Folders...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'sync_now',
-                            child: Row(
-                              children: [
-                                Icon(Icons.sync, color: GruvboxColors.green, size: 16),
-                                const SizedBox(width: 8),
-                                Text('Sync Now', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'global_search',
-                            child: Row(
-                              children: [
-                                Icon(Icons.manage_search, color: GruvboxColors.yellow, size: 16),
-                                SizedBox(width: 8),
-                                Text('Search Workspace...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'compiler',
-                            child: Row(
-                              children: [
-                                Icon(Icons.print_outlined, color: GruvboxColors.purple, size: 16),
-                                SizedBox(width: 8),
-                                Text('Export Document...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          const PopupMenuDivider(),
-                          PopupMenuItem(
-                            value: 'journal',
-                            child: Row(
-                              children: [
-                                Icon(Icons.today, color: GruvboxColors.green, size: 16),
-                                SizedBox(width: 8),
-                                Text("New Today's Entry", style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'journal_textbundle',
-                            child: Row(
-                              children: [
-                                Icon(Icons.inventory_2_outlined, color: GruvboxColors.purple, size: 16),
-                                const SizedBox(width: 8),
-                                Text("New Today's Entry (.textbundle)", style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'scan_document',
-                            child: Row(
-                              children: [
-                                Icon(Icons.document_scanner_outlined, color: GruvboxColors.aqua, size: 16),
-                                const SizedBox(width: 8),
-                                Text(
-                                  Platform.isWindows ? 'Scan with Windows Camera...' : 'Scan Document to PDF...',
-                                  style: TextStyle(color: GruvboxColors.fg, fontSize: 13),
-                                ),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'folder_goal',
-                            child: Row(
-                              children: [
-                                Icon(Icons.track_changes_rounded, color: GruvboxColors.yellow, size: 16),
-                                const SizedBox(width: 8),
-                                Text('Set Goal for $selectedFolderLabel...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'ingest_dropzone',
-                            child: Row(
-                              children: [
-                                Icon(Icons.document_scanner_outlined, color: GruvboxColors.orange, size: 16),
-                                SizedBox(width: 8),
-                                Text('Ingest Journal / Dropzone...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'view_pdf',
-                            child: Row(
-                              children: [
-                                Icon(Icons.picture_as_pdf, color: GruvboxColors.red, size: 16),
-                                SizedBox(width: 8),
-                                Text('View PDF Document...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'new_textbundle',
-                            child: Row(
-                              children: [
-                                Icon(Icons.inventory_2_outlined, color: GruvboxColors.purple, size: 16),
-                                const SizedBox(width: 8),
-                                Text('New TextBundle Note...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'open_archive',
-                            child: Row(
-                              children: [
-                                Icon(Icons.folder_zip_outlined, color: GruvboxColors.orange, size: 16),
-                                const SizedBox(width: 8),
-                                Text('Open .zip / .textpack...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'templates',
-                            child: Row(
-                              children: [
-                                Icon(Icons.style_outlined, color: GruvboxColors.aqua, size: 16),
-                                SizedBox(width: 8),
-                                Text('Document Templates...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'themes',
-                            child: Row(
-                              children: [
-                                Icon(Icons.palette_outlined, color: GruvboxColors.yellow, size: 16),
-                                SizedBox(width: 8),
-                                Text('Color Themes...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'ai_template',
-                            child: Row(
-                              children: [
-                                Icon(Icons.auto_awesome, color: GruvboxColors.yellow, size: 16),
-                                SizedBox(width: 8),
-                                Text('AI Document Template...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          const PopupMenuDivider(),
-                          PopupMenuItem(
-                            value: 'switch_folder',
-                            child: Row(
-                              children: [
-                                Icon(Icons.drive_folder_upload, color: GruvboxColors.aqua, size: 16),
-                                SizedBox(width: 8),
-                                Text('Change Folder...', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'refresh',
-                            child: Row(
-                              children: [
-                                Icon(Icons.refresh, color: GruvboxColors.gray, size: 16),
-                                SizedBox(width: 8),
-                                Text('Refresh Workspace', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          if (Platform.isAndroid)
-                            PopupMenuItem(
-                              value: 'permissions',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.security, color: GruvboxColors.yellow, size: 16),
-                                  SizedBox(width: 8),
-                                  Text('All Files Access', style: TextStyle(color: GruvboxColors.fg, fontSize: 13)),
-                                ],
-                              ),
-                            ),
-                        ],
+                      // Hierarchical Workspace Options Menu
+                      WorkspaceOptionsMenuButton(
+                        selectedFolderLabel: selectedFolderLabel,
+                        hasAndroidFallbackVault: Platform.isAndroid &&
+                            Directory(SyncService.fallbackAndroidSyncPath).existsSync(),
+                        onSelected: (action) => _handleWorkspaceOptionAction(
+                          context,
+                          action,
+                          targetFolderUri: targetFolderUri,
+                          selectedFolderLabel: selectedFolderLabel,
+                        ),
                       ),
                     ],
                   );

@@ -6,6 +6,7 @@ import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/grammar_service.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
+import 'package:quill_papyrus_ai/widgets/editor/editor_line_gutter.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_asset_card.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_asset_parser.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_frontmatter_card.dart';
@@ -22,6 +23,9 @@ class LiveDocumentEditor extends StatefulWidget {
   final ScrollController scrollController;
   final double horizontalPad;
   final double verticalPad;
+  final bool showLineNumbers;
+  final double gutterWidth;
+  final int currentLine;
   final List<GrammarIssue> grammarIssues;
   final List<SearchMatch> searchMatches;
   final int currentSearchMatchIndex;
@@ -41,6 +45,9 @@ class LiveDocumentEditor extends StatefulWidget {
     required this.scrollController,
     required this.horizontalPad,
     required this.verticalPad,
+    this.showLineNumbers = false,
+    this.gutterWidth = EditorLineGutterLayout.defaultMinWidth,
+    this.currentLine = 1,
     required this.grammarIssues,
     required this.searchMatches,
     required this.currentSearchMatchIndex,
@@ -60,6 +67,10 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
   List<LiveDocBlock> _blocks = const [];
   final List<MarkdownTextEditingController> _textControllers = [];
   final List<FocusNode> _textFocusNodes = [];
+  final List<GlobalKey> _textSegmentKeys = [];
+  final Map<int, GlobalKey> _cardBlockKeys = {};
+  final GlobalKey _gutterKey = GlobalKey();
+  final ValueNotifier<int> _layoutRevision = ValueNotifier<int>(0);
   final Map<int, TextEditingController> _assetSourceControllers = {};
   final Set<int> _editingAssetIndices = {};
 
@@ -104,6 +115,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     for (final c in _assetSourceControllers.values) {
       c.dispose();
     }
+    _layoutRevision.dispose();
     super.dispose();
   }
 
@@ -130,6 +142,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       ctrl.addListener(() => _onTextSegmentChanged(idx));
       _textControllers.add(ctrl);
       _textFocusNodes.add(focus);
+      _textSegmentKeys.add(GlobalKey());
     }
 
     // Shrink surplus controllers/focus nodes
@@ -140,7 +153,12 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       }
       _textControllers.removeLast().dispose();
       _textFocusNodes.removeLast().dispose();
+      _textSegmentKeys.removeLast();
     }
+
+    _cardBlockKeys.removeWhere(
+      (idx, _) => idx < 0 || idx >= _blocks.length || _blocks[idx] is LiveTextBlock,
+    );
 
     // Sync each text controller's text preserving valid cursor selection
     for (int i = 0; i < textBlocks.length; i++) {
@@ -280,13 +298,15 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       updatedFull = _currentFullText.replaceRange(block.startOffset, block.endOffset, newSegText);
     }
 
+    final prevLineCount = '\n'.allMatches(_currentFullText).length;
     _currentFullText = updatedFull;
+    final nextLineCount = '\n'.allMatches(updatedFull).length;
     final globalCursor = block.startOffset +
         (ctrl.selection.isValid ? ctrl.selection.baseOffset.clamp(0, newSegText.length) : 0);
 
     // Re-parse blocks so newly typed asset embeds appear live immediately
     final hadSameBlockCount = LiveAssetParser.parse(updatedFull).length == _blocks.length;
-    if (hadSameBlockCount) {
+    if (hadSameBlockCount && prevLineCount == nextLineCount) {
       // Fast path: update block offsets cleanly without losing focus
       _rebuildBlocksAndSyncControllers(notifyActive: false);
     } else {
@@ -294,6 +314,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         _rebuildBlocksAndSyncControllers(notifyActive: false);
       });
     }
+    _layoutRevision.value++;
 
     widget.onDocumentChanged(updatedFull);
     _reportCursor(globalCursor);
@@ -398,6 +419,54 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
   }
 
+  List<LiveGutterBlockEntry> _buildGutterEntries() {
+    final entries = <LiveGutterBlockEntry>[];
+    int textSegCounter = 0;
+
+    for (int blockIdx = 0; blockIdx < _blocks.length; blockIdx++) {
+      final block = _blocks[blockIdx];
+      if (block is LiveFrontMatterBlock) {
+        final key = _cardBlockKeys.putIfAbsent(blockIdx, () => GlobalKey());
+        entries.add(
+          LiveGutterBlockEntry.card(
+            targetKey: key,
+            startLine: lineNumberAtOffset(_currentFullText, block.startOffset),
+            endLine: lineNumberAtOffset(_currentFullText, block.endOffset),
+            cardTopInset: 12.0,
+          ),
+        );
+      } else if (block is LiveTextBlock) {
+        final segIdx = textSegCounter++;
+        if (segIdx >= _textControllers.length || segIdx >= _textSegmentKeys.length) {
+          continue;
+        }
+        final ctrl = _textControllers[segIdx];
+        if (block.isVirtualTrailing && ctrl.text.isEmpty) {
+          continue;
+        }
+        entries.add(
+          LiveGutterBlockEntry.textSegment(
+            targetKey: _textSegmentKeys[segIdx],
+            startLine: lineNumberAtOffset(_currentFullText, block.startOffset),
+            text: ctrl.text,
+          ),
+        );
+      } else if (block is LiveAssetBlock && block.isStandaloneLine) {
+        final key = _cardBlockKeys.putIfAbsent(blockIdx, () => GlobalKey());
+        final lineNum = lineNumberAtOffset(_currentFullText, block.startOffset);
+        entries.add(
+          LiveGutterBlockEntry.card(
+            targetKey: key,
+            startLine: lineNum,
+            endLine: lineNum,
+            cardTopInset: 10.0,
+          ),
+        );
+      }
+    }
+    return entries;
+  }
+
   @override
   Widget build(BuildContext context) {
     Theme.of(context);
@@ -412,55 +481,64 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       final block = _blocks[blockIdx];
 
       if (block is LiveFrontMatterBlock) {
+        final cardKey = _cardBlockKeys.putIfAbsent(blockIdx, () => GlobalKey());
         children.add(
-          LiveFrontMatterCard(
-            key: const ValueKey('live_frontmatter_card'),
-            data: block.data,
-            rawBlock: block.rawBlock,
-            onStructuredChanged: _onFrontMatterStructuredChanged,
-            onRawBlockChanged: (raw) => _onFrontMatterRawChanged(blockIdx, raw),
+          KeyedSubtree(
+            key: cardKey,
+            child: LiveFrontMatterCard(
+              key: const ValueKey('live_frontmatter_card'),
+              data: block.data,
+              rawBlock: block.rawBlock,
+              onStructuredChanged: _onFrontMatterStructuredChanged,
+              onRawBlockChanged: (raw) => _onFrontMatterRawChanged(blockIdx, raw),
+            ),
           ),
         );
       } else if (block is LiveTextBlock) {
         final segIdx = textSegCounter++;
         final ctrl = _textControllers[segIdx];
         final focusNode = _textFocusNodes[segIdx];
+        final segKey = _textSegmentKeys[segIdx];
 
         children.add(
-          TextField(
-            key: ValueKey('live_text_seg_$segIdx'),
-            controller: ctrl,
-            focusNode: focusNode,
-            maxLines: null,
-            style: widget.textStyle,
-            cursorColor: GruvboxColors.accent,
-            cursorWidth: 1.75,
-            cursorRadius: const Radius.circular(1),
-            spellCheckConfiguration: enableNativeSpellCheck
-                ? const SpellCheckConfiguration()
-                : const SpellCheckConfiguration.disabled(),
-            decoration: InputDecoration(
-              border: InputBorder.none,
-              focusedBorder: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              isDense: true,
-              filled: false,
-              hintText: block.isVirtualTrailing ? 'Continue writing...' : null,
-              hintStyle: widget.textStyle.copyWith(
-                color: GruvboxColors.fgMuted.withValues(alpha: 0.35),
+          KeyedSubtree(
+            key: segKey,
+            child: TextField(
+              key: ValueKey('live_text_seg_$segIdx'),
+              controller: ctrl,
+              focusNode: focusNode,
+              maxLines: null,
+              style: widget.textStyle,
+              cursorColor: GruvboxColors.accent,
+              cursorWidth: 1.75,
+              cursorRadius: const Radius.circular(1),
+              spellCheckConfiguration: enableNativeSpellCheck
+                  ? const SpellCheckConfiguration()
+                  : const SpellCheckConfiguration.disabled(),
+              decoration: InputDecoration(
+                border: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                isDense: true,
+                filled: false,
+                hintText: block.isVirtualTrailing ? 'Continue writing...' : null,
+                hintStyle: widget.textStyle.copyWith(
+                  color: GruvboxColors.fgMuted.withValues(alpha: 0.35),
+                ),
+                contentPadding: const EdgeInsets.symmetric(vertical: 2.0),
               ),
-              contentPadding: const EdgeInsets.symmetric(vertical: 2.0),
+              contextMenuBuilder: widget.contextMenuBuilder,
             ),
-            contextMenuBuilder: widget.contextMenuBuilder,
           ),
         );
       } else if (block is LiveAssetBlock) {
         final isEditingSource = _editingAssetIndices.contains(blockIdx);
+        final assetChildren = <Widget>[];
 
         if (isEditingSource && block.isStandaloneLine) {
           final srcCtrl = _assetSourceControllers[blockIdx] ??=
               TextEditingController(text: block.rawLine);
-          children.add(
+          assetChildren.add(
             Container(
               margin: const EdgeInsets.only(top: 6.0, bottom: 2.0),
               padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
@@ -489,7 +567,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         }
 
         for (final asset in block.assets) {
-          children.add(
+          assetChildren.add(
             LiveAssetCard(
               asset: asset,
               currentDocUri: widget.currentDocUri,
@@ -501,8 +579,27 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             ),
           );
         }
+
+        if (block.isStandaloneLine && assetChildren.isNotEmpty) {
+          final cardKey = _cardBlockKeys.putIfAbsent(blockIdx, () => GlobalKey());
+          children.add(
+            KeyedSubtree(
+              key: cardKey,
+              child: assetChildren.length == 1
+                  ? assetChildren.first
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: assetChildren,
+                    ),
+            ),
+          );
+        } else {
+          children.addAll(assetChildren);
+        }
       }
     }
+
+    final textScaler = MediaQuery.textScalerOf(context);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -511,17 +608,75 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           onTap: _focusTrailingSegment,
           child: SingleChildScrollView(
             controller: widget.scrollController,
-            padding: EdgeInsets.symmetric(
-              horizontal: widget.horizontalPad,
-              vertical: widget.verticalPad,
-            ),
+            padding: EdgeInsets.symmetric(vertical: widget.verticalPad),
             child: ConstrainedBox(
               constraints: BoxConstraints(
                 minHeight: (constraints.maxHeight - widget.verticalPad * 2).clamp(0.0, double.infinity),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: children,
+              child: Stack(
+                children: [
+                  NotificationListener<SizeChangedLayoutNotification>(
+                    onNotification: (_) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) _layoutRevision.value++;
+                      });
+                      return false;
+                    },
+                    child: SizeChangedLayoutNotifier(
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          left: widget.showLineNumbers
+                              ? (widget.gutterWidth + widget.horizontalPad)
+                              : widget.horizontalPad,
+                          right: widget.horizontalPad,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: children,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (widget.showLineNumbers)
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      bottom: 0,
+                      width: widget.gutterWidth,
+                      child: IgnorePointer(
+                        child: AnimatedBuilder(
+                          animation: Listenable.merge([
+                            ..._textControllers,
+                            _layoutRevision,
+                          ]),
+                          builder: (context, _) {
+                            final entries = _buildGutterEntries();
+                            final entriesSignature = Object.hashAll(
+                              entries.map((e) => Object.hash(e.startLine, e.endLine, e.text)),
+                            );
+                            return CustomPaint(
+                              key: _gutterKey,
+                              painter: LiveDocumentGutterPainter(
+                                gutterKey: _gutterKey,
+                                entries: entries,
+                                currentLine: widget.currentLine,
+                                textScaler: textScaler,
+                                normalColor: GruvboxColors.fgMuted.withValues(alpha: 0.62),
+                                activeColor: GruvboxColors.accent,
+                                revision: Object.hash(
+                                  _layoutRevision.value,
+                                  entriesSignature,
+                                  _editingAssetIndices.length,
+                                  widget.editorFont,
+                                  constraints.maxWidth,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
