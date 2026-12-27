@@ -384,6 +384,103 @@ void main() {
       expect(fallbackCalled, isFalse);
       expect(transcript, equals('- [ ] Apples\n- [ ] Coffee'));
     });
+
+    test('suggestNoteTitle uses configured OpenAI-compatible endpoint when available', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      server.listen((HttpRequest req) async {
+        if (req.uri.path == '/v1/models') {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({'data': [{'id': 'google/gemma-4-e2b'}]}));
+          await req.response.close();
+        } else if (req.uri.path == '/v1/chat/completions') {
+          await utf8.decoder.bind(req).join();
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({
+            'choices': [
+              {
+                'message': {'content': '"Chainsaw & Grocery Run"'},
+              },
+            ],
+          }));
+          await req.response.close();
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+          await req.response.close();
+        }
+      });
+
+      final ai = AiService();
+      final title = await ai.suggestNoteTitle(
+        '- [ ] Alfa food\n- [ ] Soda\n- [ ] Bar and chain oil for the chainsaw',
+        config: AiModelConfig(
+          useLmStudio: true,
+          lmStudioBaseUrl: '127.0.0.1:${server.port}',
+        ),
+      );
+      expect(title, equals('Chainsaw & Grocery Run'));
+    });
+
+    test('needsListFormattingPass triggers only for unformatted spoken list dictations', () {
+      expect(
+        AiService.needsListFormattingPass(
+          "Okay, just giving this another try. We're going to make a checklist for soda, milk, bananas, bread. It's going to be a grocery list.",
+        ),
+        isTrue,
+      );
+      expect(
+        AiService.needsListFormattingPass('- [ ] Soda\n- [ ] Milk\n- [ ] Bananas'),
+        isFalse,
+      );
+      expect(
+        AiService.needsListFormattingPass('Just had an idea for chapter four about the lighthouse keeper.'),
+        isFalse,
+      );
+    });
+
+    test('formatSpokenListIfRequested converts raw checklist dictation into Markdown checkboxes', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      server.listen((HttpRequest req) async {
+        if (req.uri.path == '/v1/models') {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({'data': [{'id': 'google/gemma-4-e2b'}]}));
+          await req.response.close();
+        } else if (req.uri.path == '/v1/chat/completions') {
+          await utf8.decoder.bind(req).join();
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': '- [ ] Soda\n- [ ] Milk\n- [ ] Bananas\n- [ ] Bread',
+                },
+              },
+            ],
+          }));
+          await req.response.close();
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+          await req.response.close();
+        }
+      });
+
+      final ai = AiService();
+      final formatted = await ai.formatSpokenListIfRequested(
+        "Okay, just giving this another try. We're going to make a checklist for soda, milk, bananas, bread. It's going to be a grocery list.",
+        config: AiModelConfig(
+          useLmStudio: true,
+          lmStudioBaseUrl: '127.0.0.1:${server.port}',
+        ),
+      );
+      expect(formatted, equals('- [ ] Soda\n- [ ] Milk\n- [ ] Bananas\n- [ ] Bread'));
+    });
   });
 
   group('VoiceRecorderSheet & EditorTab Audio Contracts', () {
@@ -500,6 +597,23 @@ void main() {
           tempDir.deleteSync(recursive: true);
         }
       }
+    });
+
+    test('AiService.sanitizeSuggestedTitle and fallbackTitleFromContent produce clean filenames', () {
+      expect(
+        AiService.sanitizeSuggestedTitle('Title: "Hardware & Grocery List".md\nExtra explanation'),
+        equals('Hardware & Grocery List'),
+      );
+      expect(
+        AiService.sanitizeSuggestedTitle('## - [ ] Chainsaw Oil / Supplies?'),
+        equals('Chainsaw Oil Supplies'),
+      );
+      expect(
+        AiService.fallbackTitleFromContent(
+          '![[Assets/VoiceNotes/Voice_1.wav]]\n\n- [ ] Alfa food\n- [ ] Soda\n- [ ] Bar and chain oil',
+        ),
+        equals('Alfa food'),
+      );
     });
   });
 }

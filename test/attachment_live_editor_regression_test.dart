@@ -157,6 +157,11 @@ Observed the pasture ridge at dawn.''';
       await tester.pump(const Duration(milliseconds: 500));
       await tester.tap(find.text('Insert Image...'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      if (find.text('Choose Image from Device').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Choose Image from Device'));
+        await tester.pump();
+      }
       await flushRealIo();
 
       expect(fakePicker.callCount, 1);

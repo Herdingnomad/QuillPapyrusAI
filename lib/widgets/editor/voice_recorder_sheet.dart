@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
+import 'package:quill_papyrus_ai/services/ai_service.dart';
 import 'package:quill_papyrus_ai/services/audio_playback_service.dart';
 import 'package:quill_papyrus_ai/services/audio_recording_service.dart';
 import 'package:quill_papyrus_ai/services/quick_note_service.dart';
@@ -13,8 +14,17 @@ import 'package:quill_papyrus_ai/theme/app_materials.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
 
+/// Destination for saving a completed voice memo or its AI transcription.
+enum VoiceNoteDestination {
+  newQuickNote,
+  dailyNote,
+  currentNote,
+}
+
 class VoiceRecorderSheet extends ConsumerStatefulWidget {
-  const VoiceRecorderSheet({super.key});
+  final VoiceNoteDestination? initialDestination;
+
+  const VoiceRecorderSheet({super.key, this.initialDestination});
 
   /// Builds the canonical 16kHz PCM WAV output path inside `Assets/VoiceNotes`
   /// so recordings are playable everywhere AND natively compatible with on-device AI transcription.
@@ -25,13 +35,16 @@ class VoiceRecorderSheet extends ConsumerStatefulWidget {
     return p.join(voiceDir, 'Voice_$timestamp.wav');
   }
 
-  static Future<void> show(BuildContext context) {
+  static Future<void> show(
+    BuildContext context, {
+    VoiceNoteDestination? initialDestination,
+  }) {
     return showModalBottomSheet(
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => const VoiceRecorderSheet(),
+      builder: (_) => VoiceRecorderSheet(initialDestination: initialDestination),
     );
   }
 
@@ -44,10 +57,22 @@ class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
   bool _isErrorStatus = false;
   bool _savedSuccessfully = false;
   String? _statusMessage;
+  late VoiceNoteDestination _destination;
 
   @override
   void initState() {
     super.initState();
+    final activeTab = ref.read(editorProvider).activeTab;
+    final hasEditableTab = activeTab != null && !activeTab.isBinaryViewer;
+    if (widget.initialDestination != null) {
+      _destination = (widget.initialDestination == VoiceNoteDestination.currentNote && !hasEditableTab)
+          ? VoiceNoteDestination.newQuickNote
+          : widget.initialDestination!;
+    } else {
+      _destination = hasEditableTab
+          ? VoiceNoteDestination.currentNote
+          : VoiceNoteDestination.newQuickNote;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _initiateRecording());
   }
 
@@ -101,7 +126,11 @@ class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
       final mediaEmbed = '![[$relPath]]';
 
       final activeTab = ref.read(editorProvider).activeTab;
-      if (activeTab != null && !activeTab.isBinaryViewer) {
+      String savedNotice = 'Raw voice memo saved: $fileName';
+
+      if (_destination == VoiceNoteDestination.currentNote &&
+          activeTab != null &&
+          !activeTab.isBinaryViewer) {
         final currentContent = activeTab.content;
         final separator = currentContent.endsWith('\n\n')
             ? ''
@@ -111,12 +140,22 @@ class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
         final newContent = '$currentContent$separator$mediaEmbed\n';
         ref.read(editorProvider.notifier).updateActiveTabContent(newContent);
         await ref.read(editorProvider.notifier).saveCurrentTab();
-      } else {
+        savedNotice = 'Raw voice memo saved to ${activeTab.fileName}';
+      } else if (_destination == VoiceNoteDestination.dailyNote) {
         await ref.read(quickNoteServiceProvider).appendEntryToDailyNote(
           sectionTitle: 'Voice Memo',
           content: mediaEmbed,
           sourceTag: 'voice',
         );
+        savedNotice = 'Raw voice memo saved to Daily Note';
+      } else {
+        final createdPath = await ref.read(quickNoteServiceProvider).createQuickNote(
+          initialText: '$mediaEmbed\n',
+          tags: const ['quicknote', 'voice'],
+        );
+        if (createdPath != null) {
+          savedNotice = 'Raw voice memo saved to ${p.basename(createdPath)}';
+        }
       }
 
       _savedSuccessfully = true;
@@ -129,7 +168,7 @@ class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
         SnackBar(
           backgroundColor: GruvboxColors.bg1,
           content: Text(
-            'Raw voice memo saved to note: $fileName',
+            savedNotice,
             style: TextStyle(color: GruvboxColors.green),
           ),
         ),
@@ -164,7 +203,19 @@ class _VoiceRecorderSheetState extends ConsumerState<VoiceRecorderSheet> {
       final mediaEmbed = '![[$relPath]]';
 
       // Run AI audio transcription
-      final transcription = await ref.read(aiProvider.notifier).transcribeAudioFile(file);
+      final rawTranscription = await ref.read(aiProvider.notifier).transcribeAudioFile(file);
+
+      // If the speaker explicitly asked for a checklist/list and a compact model returned
+      // literal dictation prose, run a fast text-only formatting pass.
+      String transcription = rawTranscription;
+      if (AiService.needsListFormattingPass(rawTranscription)) {
+        if (mounted) {
+          setState(() {
+            _statusMessage = 'Formatting checklist with AI...';
+          });
+        }
+        transcription = await ref.read(aiProvider.notifier).formatSpokenListIfRequested(rawTranscription);
+      }
 
       final combinedContent = '''$mediaEmbed
 
@@ -172,7 +223,11 @@ $transcription
 ''';
 
       final activeTab = ref.read(editorProvider).activeTab;
-      if (activeTab != null && !activeTab.isBinaryViewer) {
+      String savedNotice = 'Voice memo transcribed & added to note: $fileName';
+
+      if (_destination == VoiceNoteDestination.currentNote &&
+          activeTab != null &&
+          !activeTab.isBinaryViewer) {
         final currentContent = activeTab.content;
         final separator = currentContent.endsWith('\n\n')
             ? ''
@@ -182,12 +237,30 @@ $transcription
         final newContent = '$currentContent$separator$combinedContent';
         ref.read(editorProvider.notifier).updateActiveTabContent(newContent);
         await ref.read(editorProvider.notifier).saveCurrentTab();
-      } else {
+        savedNotice = 'Voice memo transcribed & added to ${activeTab.fileName}';
+      } else if (_destination == VoiceNoteDestination.dailyNote) {
         await ref.read(quickNoteServiceProvider).appendEntryToDailyNote(
           sectionTitle: 'Voice Memo',
           content: combinedContent.trimRight(),
           sourceTag: 'voice',
         );
+        savedNotice = 'Voice memo transcribed & added to Daily Note';
+      } else {
+        if (mounted) {
+          setState(() {
+            _statusMessage = 'Naming quick note with AI...';
+          });
+        }
+        // Use rawTranscription so spoken topic hints (e.g. "grocery list") remain available for naming
+        final suggestedTitle = await ref.read(aiProvider.notifier).suggestNoteTitle(rawTranscription);
+        final createdPath = await ref.read(quickNoteServiceProvider).createQuickNote(
+          initialText: combinedContent,
+          customTitle: suggestedTitle.isNotEmpty ? suggestedTitle : null,
+          tags: const ['quicknote', 'voice'],
+        );
+        if (createdPath != null) {
+          savedNotice = 'Created quick note: ${p.basename(createdPath)}';
+        }
       }
 
       _savedSuccessfully = true;
@@ -200,7 +273,7 @@ $transcription
         SnackBar(
           backgroundColor: GruvboxColors.bg1,
           content: Text(
-            'Voice memo transcribed & added to note: $fileName',
+            savedNotice,
             style: TextStyle(color: GruvboxColors.green),
           ),
         ),
@@ -455,6 +528,115 @@ $transcription
                   ],
                 ),
               ] else if (filePath != null) ...[
+                // Destination Selector: New Quick Note (AI-named) | Daily Note | Current Note
+                Builder(
+                  builder: (context) {
+                    final activeTab = ref.watch(editorProvider).activeTab;
+                    final hasEditableTab = activeTab != null && !activeTab.isBinaryViewer;
+                    final effectiveDestination =
+                        (_destination == VoiceNoteDestination.currentNote && !hasEditableTab)
+                            ? VoiceNoteDestination.newQuickNote
+                            : _destination;
+
+                    Widget buildDestChip({
+                      required VoiceNoteDestination value,
+                      required IconData icon,
+                      required String label,
+                    }) {
+                      final selected = effectiveDestination == value;
+                      return Expanded(
+                        child: TactilePressable(
+                          onTap: _isSavingOrTranscribing
+                              ? null
+                              : () {
+                                  HapticFeedback.selectionClick();
+                                  setState(() => _destination = value);
+                                },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? GruvboxColors.aqua.withValues(alpha: 0.16)
+                                  : GruvboxColors.bg2,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: selected
+                                    ? GruvboxColors.aqua.withValues(alpha: 0.75)
+                                    : GruvboxColors.bg3,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  icon,
+                                  size: 14,
+                                  color: selected ? GruvboxColors.aqua : GruvboxColors.fg4,
+                                ),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: selected ? GruvboxColors.fg0 : GruvboxColors.fg3,
+                                      fontSize: 11.5,
+                                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            buildDestChip(
+                              value: VoiceNoteDestination.newQuickNote,
+                              icon: Icons.note_add_outlined,
+                              label: 'New Quick Note',
+                            ),
+                            const SizedBox(width: 8),
+                            buildDestChip(
+                              value: VoiceNoteDestination.dailyNote,
+                              icon: Icons.today_outlined,
+                              label: 'Daily Note',
+                            ),
+                            if (hasEditableTab) ...[
+                              const SizedBox(width: 8),
+                              buildDestChip(
+                                value: VoiceNoteDestination.currentNote,
+                                icon: Icons.description_outlined,
+                                label: p.basenameWithoutExtension(activeTab.fileName),
+                              ),
+                            ],
+                          ],
+                        ),
+                        if (effectiveDestination == VoiceNoteDestination.newQuickNote)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              'Transcribe AI will automatically name the new note from your recording.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: GruvboxColors.fg4,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 14),
+                      ],
+                    );
+                  },
+                ),
+
                 // Choice Row: Save as Raw vs. Transcribe with AI
                 Row(
                   children: [

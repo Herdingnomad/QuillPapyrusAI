@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
+import 'package:quill_papyrus_ai/services/ai_service.dart';
 import 'package:quill_papyrus_ai/services/audio_playback_service.dart';
 import 'package:quill_papyrus_ai/services/quick_note_service.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
@@ -50,12 +51,15 @@ class _AudioPlayerCardState extends ConsumerState<AudioPlayerCard> {
       final fileName = p.basename(widget.audioPath);
 
       // Call AI Service to transcribe audio
-      final transcription = await ref.read(aiProvider.notifier).transcribeAudioFile(file);
+      final rawTranscription = await ref.read(aiProvider.notifier).transcribeAudioFile(file);
+      final transcription = AiService.needsListFormattingPass(rawTranscription)
+          ? await ref.read(aiProvider.notifier).formatSpokenListIfRequested(rawTranscription)
+          : rawTranscription;
 
       if (!mounted) return;
 
       // Insert transcribed text right below the audio tag in the active markdown document,
-      // or append to today's Daily Note if the audio file was opened directly as a tab.
+      // or create an AI-named quick note if the audio file was opened directly as a tab.
       final activeTab = ref.read(editorProvider).activeTab;
       if (activeTab != null && !activeTab.isBinaryViewer) {
         final currentContent = activeTab.content;
@@ -79,11 +83,13 @@ class _AudioPlayerCardState extends ConsumerState<AudioPlayerCard> {
         final relEmbed = '![[Assets/VoiceNotes/$fileName]]';
         final combinedContent = '''$relEmbed
 
-$transcription''';
-        await ref.read(quickNoteServiceProvider).appendEntryToDailyNote(
-          sectionTitle: 'Voice Memo',
-          content: combinedContent,
-          sourceTag: 'voice',
+$transcription
+''';
+        final suggestedTitle = await ref.read(aiProvider.notifier).suggestNoteTitle(rawTranscription);
+        await ref.read(quickNoteServiceProvider).createQuickNote(
+          initialText: combinedContent,
+          customTitle: suggestedTitle.isNotEmpty ? suggestedTitle : null,
+          tags: const ['quicknote', 'voice'],
         );
       }
 

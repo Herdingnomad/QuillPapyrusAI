@@ -884,6 +884,192 @@ class AiService {
     return '';
   }
 
+  /// Generates a concise, descriptive 2–5 word title for a note or voice transcription
+  /// using the active local AI model or configured OpenAI-compatible endpoint.
+  /// Falls back to a deterministic keyword title extracted from [content] if no model
+  /// is loaded or if inference returns an empty/unusable title.
+  Future<String> suggestNoteTitle(
+    String content, {
+    AiModelConfig? config,
+  }) async {
+    final cleanedInput = content
+        .replaceAll(RegExp(r'!\[\[.*?\]\]'), ' ')
+        .replaceAll(RegExp(r'!\[.*?\]\(.*?\)'), ' ')
+        .trim();
+    if (cleanedInput.isEmpty) return '';
+
+    final clipped = cleanedInput.length > 1500
+        ? '${cleanedInput.substring(0, 1500)}...'
+        : cleanedInput;
+    const systemPrompt =
+        'Generate a concise, descriptive 2 to 5 word title in Title Case for the following note. '
+        'Output ONLY the title text with no quotes, markdown, numbering, punctuation at the end, or file extension.';
+
+    String candidate = '';
+
+    if (Platform.isAndroid && !(config?.useLmStudio ?? false) && _nativeEngineId != null) {
+      String? convId;
+      try {
+        convId = await _liteRtBridge.createConversation(
+          engineId: _nativeEngineId!,
+          systemInstruction: systemPrompt,
+          temperature: 0.2,
+          topP: 0.9,
+          topK: 40,
+        );
+        final raw = await _liteRtBridge.sendMessage(
+          conversationId: convId,
+          contents: [
+            {'type': 'text', 'text': clipped},
+          ],
+        );
+        candidate = sanitizeSuggestedTitle(raw);
+      } catch (e) {
+        debugPrint('AI note title suggestion failed on Android: $e');
+      } finally {
+        if (convId != null) {
+          try {
+            await _liteRtBridge.disposeConversation(convId);
+          } catch (_) {}
+        }
+      }
+    } else if (_isDesktopLocalServer || (config != null && config.useLmStudio)) {
+      String? endpointBase;
+      String apiKey = '';
+      String modelId = 'local-model';
+      final lmUrl = AiModelConfig.normalizeLmStudioUrl(
+        config?.lmStudioBaseUrl ?? AiModelConfig.defaultLmStudioUrl,
+      );
+      final lmKey = config?.lmStudioApiKey ?? '';
+
+      if (config != null && config.useLmStudio) {
+        if (await _checkEndpointResponding(Uri.parse('$lmUrl/v1/models'), apiKey: lmKey)) {
+          endpointBase = lmUrl;
+          apiKey = lmKey;
+          if (config.lmStudioModelId.trim().isNotEmpty) {
+            modelId = config.lmStudioModelId.trim();
+          } else if (_lmStudioActiveModelId != null && _lmStudioActiveModelId!.isNotEmpty) {
+            modelId = _lmStudioActiveModelId!;
+          }
+        }
+      } else if (_isDesktopLocalServer &&
+          _windowsServerProcess != null &&
+          await _checkPortResponding(_windowsServerPort, '/health')) {
+        endpointBase = 'http://127.0.0.1:$_windowsServerPort';
+      } else if (_isDesktopLocalServer &&
+          await _checkEndpointResponding(Uri.parse('$lmUrl/v1/models'), apiKey: lmKey)) {
+        endpointBase = lmUrl;
+        apiKey = lmKey;
+      }
+
+      if (endpointBase != null) {
+        final client = HttpClient();
+        client.connectionTimeout = const Duration(seconds: 5);
+        try {
+          final request = await client.postUrl(
+            Uri.parse('$endpointBase/v1/chat/completions'),
+          );
+          request.headers.contentType = ContentType.json;
+          if (apiKey.trim().isNotEmpty) {
+            request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
+          }
+          request.write(jsonEncode({
+            'model': modelId,
+            'stream': false,
+            'temperature': 0.2,
+            'top_p': 0.9,
+            'max_tokens': 32,
+            'messages': [
+              {'role': 'system', 'content': systemPrompt},
+              {'role': 'user', 'content': clipped},
+            ],
+          }));
+          final response = await request.close().timeout(const Duration(seconds: 20));
+          if (response.statusCode == 200) {
+            final body = await response.transform(utf8.decoder).join();
+            final decoded = jsonDecode(body);
+            final choices = decoded is Map ? decoded['choices'] : null;
+            if (choices is List && choices.isNotEmpty) {
+              final message = choices.first['message'];
+              final text = message is Map ? message['content']?.toString() : null;
+              if (text != null && text.trim().isNotEmpty) {
+                candidate = sanitizeSuggestedTitle(text);
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint('AI note title suggestion failed over HTTP: $e');
+        } finally {
+          client.close(force: true);
+        }
+      }
+    }
+
+    if (candidate.isNotEmpty) {
+      return candidate;
+    }
+    return fallbackTitleFromContent(cleanedInput);
+  }
+
+  /// Cleans an AI-generated title string into a short, human-readable title
+  /// safe for both frontmatter display and filesystem filenames.
+  static String sanitizeSuggestedTitle(String raw) {
+    final cleaned = DiffService.cleanSpecialTokens(raw)
+        .replaceAll('\r\n', '\n')
+        .trim();
+    if (cleaned.isEmpty) return '';
+
+    String line = cleaned
+        .split('\n')
+        .map((l) => l.trim())
+        .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+    if (line.isEmpty) return '';
+
+    // Strip common prefixes like "Title:", "Filename:", markdown headings, bullets, and checkboxes
+    line = line.replaceFirst(RegExp(r'^(title|file\s*name|note\s*title|subject)\s*:\s*', caseSensitive: false), '');
+    line = line.replaceFirst(RegExp(r'^#+\s*'), '');
+    line = line.replaceFirst(RegExp(r'^[-*+]\s*(\[[ xX]\]\s*)?'), '');
+    line = line.replaceFirst(RegExp(r'^\d+[.)]\s*'), '');
+    line = line.replaceAll(RegExp(r'''^["'`*_\s]+|["'`*_\s]+$'''), '');
+    line = line.replaceFirst(RegExp(r'\.(md|markdown|txt)$', caseSensitive: false), '');
+
+    // Strip filesystem-forbidden characters and control chars
+    line = line.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), ' ');
+    line = line.replaceAll(RegExp(r'\s+'), ' ').trim();
+    line = line.replaceAll(RegExp(r'[\s.,;:!?-]+$'), '').trim();
+
+    if (line.length > 55) {
+      final cut = line.substring(0, 55);
+      final lastSpace = cut.lastIndexOf(' ');
+      line = (lastSpace >= 20 ? cut.substring(0, lastSpace) : cut).trim();
+    }
+    return line;
+  }
+
+  /// Deterministic offline fallback that extracts a concise title from the first
+  /// meaningful line of note/transcription content when no AI model is available.
+  static String fallbackTitleFromContent(String content) {
+    final lines = content
+        .replaceAll(RegExp(r'!\[\[.*?\]\]'), ' ')
+        .replaceAll(RegExp(r'!\[.*?\]\(.*?\)'), ' ')
+        .split(RegExp(r'\r?\n'));
+
+    for (final rawLine in lines) {
+      var line = rawLine.trim();
+      if (line.isEmpty || line == '---') continue;
+      line = line.replaceFirst(RegExp(r'^#+\s*'), '');
+      line = line.replaceFirst(RegExp(r'^[-*+]\s*(\[[ xX]\]\s*)?'), '');
+      line = line.replaceFirst(RegExp(r'^\d+[.)]\s*'), '');
+      line = sanitizeSuggestedTitle(line);
+      if (line.isEmpty) continue;
+
+      final words = line.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).take(5).toList();
+      if (words.isEmpty) continue;
+      return sanitizeSuggestedTitle(words.join(' '));
+    }
+    return '';
+  }
+
   /// Unloads the model from RAM immediately to free memory, prevent battery drain, and eliminate heat
   Future<void> unloadModel() async {
     if (Platform.isAndroid && _nativeEngineId != null) {
@@ -1076,7 +1262,164 @@ class AiService {
 
   /// Default prompt used for direct voice-to-markdown transcription.
   static const String defaultAudioTranscriptionPrompt =
-      'Transcribe this audio recording accurately into clean, concise Markdown. Preserve the speaker\'s exact meaning and remove only obvious filler words. Do not add headers, commentary, or action items unless the speaker explicitly asks for them.';
+      'Transcribe this audio recording accurately into clean, concise Markdown. '
+      'Preserve the speaker\'s exact meaning and remove only obvious filler words. '
+      'If the speaker asks for a checklist, to-do list, grocery/shopping list, or items to check off, '
+      'format ONLY the items as a Markdown task checklist ("- [ ] Item", one item per line) and omit spoken meta-phrases like "make a checklist for" or "it\'s going to be a grocery list". '
+      'If the speaker asks for a regular or bullet list, format ONLY the items as "- Item" bullets. '
+      'For normal prose or thoughts, do not add headers, commentary, or action items unless the speaker explicitly asks for them.';
+
+  /// Literal speech-to-text prompt used when transcribing spoken chat commands
+  /// so the AI assistant receives the user's full request verbatim.
+  static const String literalSpeechTranscriptionPrompt =
+      'Transcribe the spoken words accurately in plain text. Preserve the speaker\'s full request verbatim and do not add commentary.';
+
+  static final RegExp _spokenListIntentPattern = RegExp(
+    r'\b(check\s*list|to[\s-]?do(\s+list)?|shopping\s+list|grocery\s+list|groceries|packing\s+list|wish\s*list|bullet\s*(point\s*)?list|numbered\s+list|make\s+a\s+list|create\s+a\s+list|new\s+list|start\s+a\s+list|list\s+(of|for)\b|items?\s+to\s+(buy|get|grab|pick\s+up|remember|do))\b',
+    caseSensitive: false,
+  );
+
+  static final RegExp _hasMarkdownListLinePattern = RegExp(
+    r'^\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)\S',
+    multiLine: true,
+  );
+
+  /// Returns true when a raw voice transcript explicitly asks for a checklist or list
+  /// but the audio model transcribed it as literal prose without Markdown list syntax.
+  static bool needsListFormattingPass(String transcript) {
+    final trimmed = transcript.trim();
+    if (trimmed.isEmpty) return false;
+    if (_hasMarkdownListLinePattern.hasMatch(trimmed)) return false;
+    return _spokenListIntentPattern.hasMatch(trimmed);
+  }
+
+  /// Runs a fast text-only formatting pass on a voice transcript when the speaker
+  /// explicitly asked for a checklist/list (e.g., "make a checklist for soda, milk, bread")
+  /// but a compact multimodal model returned raw dictation prose.
+  /// Returns the original [transcript] untouched if formatting is not needed or unavailable.
+  Future<String> formatSpokenListIfRequested(
+    String transcript, {
+    AiModelConfig? config,
+  }) async {
+    if (!needsListFormattingPass(transcript)) return transcript;
+
+    const systemPrompt =
+        'Convert the speaker\'s dictated list into clean Markdown. '
+        'If the speaker mentions a checklist, to-do list, grocery list, shopping list, or packing list, '
+        'format every item as a Markdown checkbox ("- [ ] Item", one item per line, capitalized cleanly). '
+        'If they ask for a numbered list, use "1. Item". If they ask for a regular/bullet list, use "- Item". '
+        'Omit conversational framing such as "okay just giving this a try", "we\'re going to make a checklist for", or "it\'s going to be a grocery list". '
+        'Output ONLY the Markdown list items with no headings, preamble, or extra commentary.';
+
+    String candidate = '';
+
+    if (Platform.isAndroid && !(config?.useLmStudio ?? false) && _nativeEngineId != null) {
+      String? convId;
+      try {
+        convId = await _liteRtBridge.createConversation(
+          engineId: _nativeEngineId!,
+          systemInstruction: systemPrompt,
+          temperature: 0.1,
+          topP: 0.9,
+          topK: 40,
+        );
+        final raw = await _liteRtBridge.sendMessage(
+          conversationId: convId,
+          contents: [
+            {'type': 'text', 'text': transcript.trim()},
+          ],
+        );
+        candidate = DiffService.repairMissingSpaces(
+          DiffService.cleanSpecialTokens(raw).trim(),
+        ).trim();
+      } catch (e) {
+        debugPrint('Spoken list formatting pass failed on Android: $e');
+      } finally {
+        if (convId != null) {
+          try {
+            await _liteRtBridge.disposeConversation(convId);
+          } catch (_) {}
+        }
+      }
+    } else if (_isDesktopLocalServer || (config != null && config.useLmStudio)) {
+      String? endpointBase;
+      String apiKey = '';
+      String modelId = 'local-model';
+      final lmUrl = AiModelConfig.normalizeLmStudioUrl(
+        config?.lmStudioBaseUrl ?? AiModelConfig.defaultLmStudioUrl,
+      );
+      final lmKey = config?.lmStudioApiKey ?? '';
+
+      if (config != null && config.useLmStudio) {
+        if (await _checkEndpointResponding(Uri.parse('$lmUrl/v1/models'), apiKey: lmKey)) {
+          endpointBase = lmUrl;
+          apiKey = lmKey;
+          if (config.lmStudioModelId.trim().isNotEmpty) {
+            modelId = config.lmStudioModelId.trim();
+          } else if (_lmStudioActiveModelId != null && _lmStudioActiveModelId!.isNotEmpty) {
+            modelId = _lmStudioActiveModelId!;
+          }
+        }
+      } else if (_isDesktopLocalServer &&
+          _windowsServerProcess != null &&
+          await _checkPortResponding(_windowsServerPort, '/health')) {
+        endpointBase = 'http://127.0.0.1:$_windowsServerPort';
+      } else if (_isDesktopLocalServer &&
+          await _checkEndpointResponding(Uri.parse('$lmUrl/v1/models'), apiKey: lmKey)) {
+        endpointBase = lmUrl;
+        apiKey = lmKey;
+      }
+
+      if (endpointBase != null) {
+        final client = HttpClient();
+        client.connectionTimeout = const Duration(seconds: 5);
+        try {
+          final request = await client.postUrl(
+            Uri.parse('$endpointBase/v1/chat/completions'),
+          );
+          request.headers.contentType = ContentType.json;
+          if (apiKey.trim().isNotEmpty) {
+            request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
+          }
+          request.write(jsonEncode({
+            'model': modelId,
+            'stream': false,
+            'temperature': 0.1,
+            'top_p': 0.9,
+            'max_tokens': 256,
+            'messages': [
+              {'role': 'system', 'content': systemPrompt},
+              {'role': 'user', 'content': transcript.trim()},
+            ],
+          }));
+          final response = await request.close().timeout(const Duration(seconds: 20));
+          if (response.statusCode == 200) {
+            final body = await response.transform(utf8.decoder).join();
+            final decoded = jsonDecode(body);
+            final choices = decoded is Map ? decoded['choices'] : null;
+            if (choices is List && choices.isNotEmpty) {
+              final message = choices.first['message'];
+              final text = message is Map ? message['content']?.toString() : null;
+              if (text != null && text.trim().isNotEmpty) {
+                candidate = DiffService.repairMissingSpaces(
+                  DiffService.cleanSpecialTokens(text).trim(),
+                ).trim();
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint('Spoken list formatting pass failed over HTTP: $e');
+        } finally {
+          client.close(force: true);
+        }
+      }
+    }
+
+    if (candidate.isNotEmpty && _hasMarkdownListLinePattern.hasMatch(candidate)) {
+      return candidate;
+    }
+    return transcript;
+  }
 
   /// Returns true when a model or server response indicates that the audio
   /// attachment was stripped, ignored, or rejected (e.g. LM Studio ignoring
@@ -2242,6 +2585,7 @@ class AiService {
   Future<String> transcribeAudio(
     File audioFile, {
     AiModelConfig config = const AiModelConfig(),
+    bool literalSpeechOnly = false,
   }) async {
     if (!await audioFile.exists()) {
       throw FileSystemException('Voice memo file not found', audioFile.path);
@@ -2276,9 +2620,13 @@ class AiService {
       );
     }
 
+    final promptText = literalSpeechOnly
+        ? literalSpeechTranscriptionPrompt
+        : defaultAudioTranscriptionPrompt;
+
     final buffer = StringBuffer();
     await for (final token in generateStream(
-      prompt: defaultAudioTranscriptionPrompt,
+      prompt: promptText,
       config: config,
       ragEnabled: false,
       audioPath: audioFile.path,
@@ -2294,7 +2642,11 @@ class AiService {
     if (cleaned.isEmpty || missingAudio) {
       if (config.useLmStudio) {
         final localConfig = config.copyWith(useLmStudio: false);
-        final fallbackTranscript = await _tryLocalAudioFallback(audioFile, localConfig);
+        final fallbackTranscript = await _tryLocalAudioFallback(
+          audioFile,
+          localConfig,
+          promptText: promptText,
+        );
         if (fallbackTranscript != null &&
             fallbackTranscript.isNotEmpty &&
             !isMissingAudioResponse(fallbackTranscript)) {
@@ -2319,8 +2671,9 @@ class AiService {
 
   Future<String?> _tryLocalAudioFallback(
     File audioFile,
-    AiModelConfig localConfig,
-  ) async {
+    AiModelConfig localConfig, {
+    String promptText = defaultAudioTranscriptionPrompt,
+  }) async {
     if (_localAudioFallback != null) {
       final result = await _localAudioFallback(audioFile, localConfig);
       return result?.trim();
@@ -2345,7 +2698,7 @@ class AiService {
 
     final fallbackBuffer = StringBuffer();
     await for (final token in generateStream(
-      prompt: defaultAudioTranscriptionPrompt,
+      prompt: promptText,
       config: localConfig.copyWith(customModelPath: modelPath),
       ragEnabled: false,
       audioPath: audioFile.path,

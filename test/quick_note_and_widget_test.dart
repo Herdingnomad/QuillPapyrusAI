@@ -138,7 +138,7 @@ void main() {
       expect(content.contains('Meeting notes with DeepMind pair programmer'), isTrue);
     });
 
-    test('Creates Daily note and opens it in editor', () async {
+    test('Creates Daily note without blank checkbox and opens it in editor', () async {
       final service = container.read(quickNoteServiceProvider);
       final createdPath = await service.openOrCreateDailyNote();
 
@@ -149,10 +149,36 @@ void main() {
       final content = file.readAsStringSync();
       expect(content.contains('tags: [daily, journal]'), isTrue);
       expect(content.contains('Daily Scratchpad'), isTrue);
+      expect(content.contains('- [ ]'), isFalse);
 
       // Calling again opens existing file without re-creating
       final secondPath = await service.openOrCreateDailyNote();
       expect(secondPath, createdPath);
+    });
+
+    test('Creates AI-named Quick Note with sanitized filename and collision handling', () async {
+      final service = container.read(quickNoteServiceProvider);
+      final firstPath = await service.createQuickNote(
+        initialText: '![[Assets/VoiceNotes/Voice_1.wav]]\n\n- [ ] Alfa food\n- [ ] Soda\n',
+        customTitle: 'Hardware & Grocery: List?.md',
+        tags: const ['quicknote', 'voice'],
+      );
+
+      expect(firstPath, isNotNull);
+      expect(firstPath!.endsWith('Hardware & Grocery List.md'), isTrue);
+      final firstContent = File(firstPath).readAsStringSync();
+      expect(firstContent, contains('title: "Hardware & Grocery List"'));
+      expect(firstContent, contains('tags: [quicknote, voice]'));
+      expect(firstContent, contains('Alfa food'));
+
+      // Creating a second note with the same title appends a numeric suffix instead of overwriting
+      final secondPath = await service.createQuickNote(
+        initialText: 'Second shopping run',
+        customTitle: 'Hardware & Grocery List',
+      );
+      expect(secondPath, isNotNull);
+      expect(secondPath!.endsWith('Hardware & Grocery List 2.md'), isTrue);
+      expect(container.read(editorProvider).activeTab?.fileName, 'Hardware & Grocery List 2.md');
     });
 
     test('Handles deep link actions correctly', () async {

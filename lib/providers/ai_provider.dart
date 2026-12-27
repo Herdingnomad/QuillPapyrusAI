@@ -751,6 +751,7 @@ class AiNotifier extends StateNotifier<AiState> {
         final transcript = await _aiService.transcribeAudio(
           File(audioPath),
           config: state.config,
+          literalSpeechOnly: !isPureTranscriptionInstruction(cleanText),
         );
         final cleanTranscript = transcript.trim();
         if (cleanTranscript.isNotEmpty) {
@@ -892,6 +893,31 @@ class AiNotifier extends StateNotifier<AiState> {
         state = state.copyWith(isModelLoaded: _aiService.isModelLoaded);
       }
       rethrow;
+    }
+  }
+
+  /// Suggests a concise, filesystem-safe note title from transcribed text or note content
+  Future<String> suggestNoteTitle(String content) async {
+    try {
+      return await _aiService.suggestNoteTitle(
+        content,
+        config: state.config,
+      );
+    } catch (_) {
+      return AiService.fallbackTitleFromContent(content);
+    }
+  }
+
+  /// Formats a raw voice transcript into Markdown checklists/bullets if the speaker
+  /// explicitly asked for a list and the audio pass returned literal prose.
+  Future<String> formatSpokenListIfRequested(String transcript) async {
+    try {
+      return await _aiService.formatSpokenListIfRequested(
+        transcript,
+        config: state.config,
+      );
+    } catch (_) {
+      return transcript;
     }
   }
 }

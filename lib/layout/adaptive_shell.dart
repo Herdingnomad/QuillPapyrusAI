@@ -79,9 +79,12 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> with WidgetsBindi
       final host = uri.host.toLowerCase();
       final path = uri.path.toLowerCase();
       if (host == 'voice-note' || path == '/voice-note') {
-        await ref.read(quickNoteServiceProvider).openOrCreateDailyNote();
+        await ref.read(quickNoteServiceProvider).ensureVaultDirectories();
         if (mounted) {
-          VoiceRecorderSheet.show(context);
+          VoiceRecorderSheet.show(
+            context,
+            initialDestination: VoiceNoteDestination.newQuickNote,
+          );
         }
         return;
       } else if (host == 'ai-chat' || path == '/ai-chat') {

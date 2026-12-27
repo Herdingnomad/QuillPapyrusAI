@@ -26,8 +26,49 @@ class QuickNoteService {
     return root;
   }
 
-  /// Creates an auto-timestamped quick note in the `QuickNotes/` folder
-  Future<String?> createQuickNote({String? initialText}) async {
+  static final Set<String> _reservedWindowsNames = {
+    'CON', 'PRN', 'AUX', 'NUL',
+    'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+    'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+  };
+
+  /// Sanitizes a user- or AI-provided note title into a cross-platform safe filename stem (no `.md`).
+  static String sanitizeFileName(String title) {
+    var safe = title
+        .replaceAll(RegExp(r'\.(md|markdown|txt)$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    // Windows forbids filenames ending with trailing dots or spaces
+    safe = safe.replaceAll(RegExp(r'[\s.]+$'), '').trim();
+    if (safe.length > 60) {
+      final cut = safe.substring(0, 60);
+      final lastSpace = cut.lastIndexOf(' ');
+      safe = (lastSpace >= 20 ? cut.substring(0, lastSpace) : cut).trim();
+    }
+    if (safe.isEmpty) return '';
+    if (_reservedWindowsNames.contains(safe.toUpperCase())) {
+      safe = '${safe}_Note';
+    }
+    return safe;
+  }
+
+  static String _formatYamlScalar(String value) {
+    if (RegExp(r'''[:#\[\]{},&*!?|>'"%@`]|^\s|\s$''').hasMatch(value)) {
+      final escaped = value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+      return '"$escaped"';
+    }
+    return value;
+  }
+
+  /// Creates a quick note in the `QuickNotes/` folder.
+  /// When [customTitle] is supplied (e.g., AI-generated from a voice transcription),
+  /// the filename and YAML title are derived from it with automatic collision handling.
+  Future<String?> createQuickNote({
+    String? initialText,
+    String? customTitle,
+    List<String> tags = const ['quicknote', 'inbox'],
+  }) async {
     try {
       final root = await _ensureWorkspaceRoot();
       final quickNotesDir = Directory(p.join(root, 'QuickNotes'));
@@ -39,13 +80,33 @@ class QuickNoteService {
       final dateStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
       final timeStr = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
       final fileTimestamp = '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
-      
-      final fileName = 'Note_$fileTimestamp.md';
-      final filePath = p.join(quickNotesDir.path, fileName);
+
+      final sanitizedTitle = customTitle != null ? sanitizeFileName(customTitle) : '';
+      String baseName;
+      String displayTitle;
+      if (sanitizedTitle.isNotEmpty) {
+        baseName = sanitizedTitle;
+        displayTitle = sanitizedTitle;
+      } else {
+        baseName = 'Note_$fileTimestamp';
+        displayTitle = 'Quick Note - $dateStr $timeStr';
+      }
+
+      String fileName = '$baseName.md';
+      String filePath = p.join(quickNotesDir.path, fileName);
+      int suffix = 2;
+      while (await File(filePath).exists()) {
+        fileName = '$baseName $suffix.md';
+        filePath = p.join(quickNotesDir.path, fileName);
+        suffix++;
+      }
+
+      final cleanTags = tags.isEmpty ? const ['quicknote', 'inbox'] : tags;
+      final tagsList = cleanTags.join(', ');
 
       final frontmatter = '''---
-title: Quick Note - $dateStr $timeStr
-tags: [quicknote, inbox]
+title: ${_formatYamlScalar(displayTitle)}
+tags: [$tagsList]
 date: $dateStr $timeStr
 ---
 
@@ -57,7 +118,7 @@ ${initialText ?? ''}''';
 
       // Update Android Widget preview
       await _widgetService.updateWidgetData(
-        title: 'Quick Note ($timeStr)',
+        title: sanitizedTitle.isNotEmpty ? sanitizedTitle : 'Quick Note ($timeStr)',
         snippet: initialText?.trim().isNotEmpty == true
             ? WidgetService.extractCleanSnippet(initialText!)
             : 'Draft created at $timeStr',
@@ -143,7 +204,7 @@ tags: [daily, journal]
 # Daily Scratchpad — $readableDate
 
 ## $initialTime - Native Entry
-- [ ] 
+
 '''
             : '''---
 date: $isoDate
@@ -268,7 +329,7 @@ $content
       } else if (host == 'daily-note' || path == '/daily-note') {
         await openOrCreateDailyNote();
       } else if (host == 'voice-note' || path == '/voice-note') {
-        await openOrCreateDailyNote();
+        await openOrCreateDailyNote(includeDefaultNativeSection: false);
       }
       // 'open' simply brings the app to the foreground without creating a new note
     }
