@@ -41,7 +41,10 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
   MarkdownTextEditingController? _activeSegmentController;
   late UndoHistoryController _undoController;
   final ScrollController _scrollController = ScrollController();
-  final FocusNode _sourceFocusNode = FocusNode();
+  late final FocusNode _sourceFocusNode = FocusNode(
+    onKeyEvent: (node, event) =>
+        MarkdownFormattingHelper.handleAndroidHardwareEnter(_controller, event),
+  );
   final GlobalKey _textFieldKey = GlobalKey();
   final GlobalKey _gutterKey = GlobalKey();
   String? _cachedLineStartsText;
@@ -844,6 +847,8 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                           focusNode: _sourceFocusNode,
                                           undoController: _undoController,
                                           scrollController: _scrollController,
+                                          keyboardType: TextInputType.multiline,
+                                          textInputAction: TextInputAction.newline,
                                           maxLines: null,
                                           expands: true,
                                           textAlignVertical: TextAlignVertical.top,

@@ -12,6 +12,7 @@ import 'package:quill_papyrus_ai/widgets/editor/live_asset_card.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_asset_parser.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_frontmatter_card.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_markdown_controller.dart';
+import 'package:quill_papyrus_ai/widgets/editor/markdown_formatting_helper.dart';
 
 /// Interleaved Live View document editor that renders editable Markdown text
 /// segments seamlessly alongside live inline photos, playable voice recordings,
@@ -133,7 +134,10 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         isLivePreview: true,
         editorFont: widget.editorFont,
       );
-      final focus = FocusNode();
+      final focus = FocusNode(
+        onKeyEvent: (node, event) =>
+            MarkdownFormattingHelper.handleAndroidHardwareEnter(ctrl, event),
+      );
       focus.addListener(() {
         if (focus.hasFocus && mounted) {
           _activeTextSegIndex = idx;
@@ -573,6 +577,8 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                   key: ValueKey('live_text_seg_$segIdx'),
                   controller: ctrl,
                   focusNode: focusNode,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
                   maxLines: null,
                   textAlignVertical: TextAlignVertical.top,
                   onTapAlwaysCalled: true,

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -14,6 +15,7 @@ import 'package:quill_papyrus_ai/widgets/editor/live_asset_card.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_asset_parser.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_document_editor.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_frontmatter_card.dart';
+import 'package:quill_papyrus_ai/widgets/editor/markdown_formatting_helper.dart';
 import 'package:quill_papyrus_ai/widgets/preview/audio_player_card.dart';
 import 'package:quill_papyrus_ai/widgets/preview/markdown_preview.dart';
 
@@ -709,6 +711,101 @@ Section body here.
       await tester.pump();
       await tester.pump();
       expect(tester.testTextInput.isVisible, isTrue);
+    });
+  });
+
+  group('Samsung DeX / Android hardware keyboard Enter handling', () {
+    test('inserts newline on Android KeyDownEvent and consumes matching KeyUpEvent', () {
+      final ctrl = TextEditingController(text: 'Hello world');
+      addTearDown(ctrl.dispose);
+      ctrl.selection = const TextSelection.collapsed(offset: 5);
+
+      const downEvent = KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.enter,
+        logicalKey: LogicalKeyboardKey.enter,
+        timeStamp: Duration.zero,
+      );
+      final downResult = MarkdownFormattingHelper.handleAndroidHardwareEnter(
+        ctrl,
+        downEvent,
+        isAndroidOverride: true,
+      );
+      expect(downResult, KeyEventResult.handled);
+      expect(ctrl.text, 'Hello\n world');
+      expect(ctrl.selection, const TextSelection.collapsed(offset: 6));
+
+      const upEvent = KeyUpEvent(
+        physicalKey: PhysicalKeyboardKey.enter,
+        logicalKey: LogicalKeyboardKey.enter,
+        timeStamp: Duration(milliseconds: 50),
+      );
+      final upResult = MarkdownFormattingHelper.handleAndroidHardwareEnter(
+        ctrl,
+        upEvent,
+        isAndroidOverride: true,
+      );
+      expect(upResult, KeyEventResult.handled);
+      expect(ctrl.text, 'Hello\n world');
+    });
+
+    test('replaces selected text with newline and supports numpadEnter', () {
+      final ctrl = TextEditingController(text: 'Hello brave world');
+      addTearDown(ctrl.dispose);
+      ctrl.selection = const TextSelection(baseOffset: 5, extentOffset: 11);
+
+      const numpadDown = KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.numpadEnter,
+        logicalKey: LogicalKeyboardKey.numpadEnter,
+        timeStamp: Duration.zero,
+      );
+      final result = MarkdownFormattingHelper.handleAndroidHardwareEnter(
+        ctrl,
+        numpadDown,
+        isAndroidOverride: true,
+      );
+      expect(result, KeyEventResult.handled);
+      expect(ctrl.text, 'Hello\n world');
+      expect(ctrl.selection, const TextSelection.collapsed(offset: 6));
+    });
+
+    test('ignores Enter during active IME composition or on non-Android platforms', () {
+      final ctrl = TextEditingController();
+      addTearDown(ctrl.dispose);
+      ctrl.value = const TextEditingValue(
+        text: 'nihon',
+        selection: TextSelection.collapsed(offset: 5),
+        composing: TextRange(start: 0, end: 5),
+      );
+
+      const downEvent = KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.enter,
+        logicalKey: LogicalKeyboardKey.enter,
+        timeStamp: Duration.zero,
+      );
+
+      expect(
+        MarkdownFormattingHelper.handleAndroidHardwareEnter(
+          ctrl,
+          downEvent,
+          isAndroidOverride: true,
+        ),
+        KeyEventResult.ignored,
+      );
+      expect(ctrl.text, 'nihon');
+
+      ctrl.value = const TextEditingValue(
+        text: 'Desktop',
+        selection: TextSelection.collapsed(offset: 7),
+      );
+      expect(
+        MarkdownFormattingHelper.handleAndroidHardwareEnter(
+          ctrl,
+          downEvent,
+          isAndroidOverride: false,
+        ),
+        KeyEventResult.ignored,
+      );
+      expect(ctrl.text, 'Desktop');
     });
   });
 }
