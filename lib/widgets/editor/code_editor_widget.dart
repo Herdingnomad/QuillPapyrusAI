@@ -41,6 +41,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
   MarkdownTextEditingController? _activeSegmentController;
   late UndoHistoryController _undoController;
   final ScrollController _scrollController = ScrollController();
+  final FocusNode _sourceFocusNode = FocusNode();
   final GlobalKey _textFieldKey = GlobalKey();
   final GlobalKey _gutterKey = GlobalKey();
   String? _cachedLineStartsText;
@@ -79,8 +80,45 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
     _controller.removeListener(_onTextChanged);
     _controller.dispose();
     _undoController.dispose();
+    _sourceFocusNode.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _requestKeyboardForSource() {
+    void trigger() {
+      if (!mounted) return;
+      final ctx = _textFieldKey.currentContext;
+      EditableTextState? editableState;
+      if (ctx != null) {
+        void visitor(Element element) {
+          if (editableState != null) return;
+          if (element is StatefulElement && element.state is EditableTextState) {
+            editableState = element.state as EditableTextState;
+            return;
+          }
+          element.visitChildren(visitor);
+        }
+
+        ctx.visitChildElements(visitor);
+      }
+      if (editableState != null) {
+        editableState!.requestKeyboard();
+      } else {
+        SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+      }
+    }
+
+    trigger();
+    WidgetsBinding.instance.addPostFrameCallback((_) => trigger());
+  }
+
+  void _focusSourceEnd() {
+    if (!_sourceFocusNode.hasFocus) {
+      _sourceFocusNode.requestFocus();
+    }
+    _controller.selection = TextSelection.collapsed(offset: _controller.text.length);
+    _requestKeyboardForSource();
   }
 
   void _scrollToOffset(int offset) {
@@ -573,29 +611,44 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                     _scrollToOffset(start);
                   },
                 ),
-                // Typesetter's Ribbon (hidden in Zen Mode, and hidden on phones when soft keyboard + accessory bar are active)
-                if (!isZenMode &&
-                    !(MediaQuery.of(context).size.width < 650 &&
-                        MediaQuery.of(context).viewInsets.bottom > 0))
-                  MarkdownToolbar(
-                    controller: toolbarController,
-                    undoController: _undoController,
-                    onSave: () {
-                      ref.read(editorProvider.notifier).saveActiveFile();
-                      final activeTab = ref.read(editorProvider).activeTab;
-                      if (activeTab != null && context.mounted) {
-                        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            backgroundColor: GruvboxColors.bg1,
-                            duration: const Duration(seconds: 1),
-                            content: Text(
-                              'Saved ${activeTab.fileName}',
-                              style: TextStyle(color: GruvboxColors.green),
-                            ),
-                          ),
-                        );
-                      }
+                // Typesetter's Ribbon (isolated Builder so viewInsets animation ticks
+                // never rebuild CodeEditorWidget or LiveDocumentEditor)
+                if (!isZenMode)
+                  Builder(
+                    builder: (toolbarCtx) {
+                      final hideForPhoneKeyboard =
+                          MediaQuery.sizeOf(toolbarCtx).width < 650 &&
+                              MediaQuery.viewInsetsOf(toolbarCtx).bottom > 0;
+                      return ClipRect(
+                        child: AnimatedSize(
+                          duration: const Duration(milliseconds: 140),
+                          curve: Curves.easeOutCubic,
+                          alignment: Alignment.topCenter,
+                          child: hideForPhoneKeyboard
+                              ? const SizedBox(width: double.infinity, height: 0)
+                              : MarkdownToolbar(
+                                  controller: toolbarController,
+                                  undoController: _undoController,
+                                  onSave: () {
+                                    ref.read(editorProvider.notifier).saveActiveFile();
+                                    final activeTab = ref.read(editorProvider).activeTab;
+                                    if (activeTab != null && context.mounted) {
+                                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          backgroundColor: GruvboxColors.bg1,
+                                          duration: const Duration(seconds: 1),
+                                          content: Text(
+                                            'Saved ${activeTab.fileName}',
+                                            style: TextStyle(color: GruvboxColors.green),
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  },
+                                ),
+                        ),
+                      );
                     },
                   ),
 
@@ -629,54 +682,59 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                 (horizontalPad * 2))
                             .clamp(100.0, 5000.0);
 
-                        return Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // Seamless Margin Gutter (Source, Split, and Standard Live modes; hidden in Zen Mode)
-                            if (showOuterGutter)
-                              Padding(
-                                padding: EdgeInsets.symmetric(vertical: verticalPad),
-                                child: SizedBox(
-                                  width: gutterWidth,
-                                  height: viewportHeight,
-                                  child: AnimatedBuilder(
-                                    animation: Listenable.merge([_scrollController, _controller]),
-                                    builder: (context, _) {
-                                      final lineStarts = _getLineStartOffsets(_controller.text);
-                                      return ClipRect(
-                                        child: CustomPaint(
-                                          key: _gutterKey,
-                                          size: Size(gutterWidth, viewportHeight),
-                                          painter: EditorLineGutterPainter(
-                                            textFieldKey: _textFieldKey,
-                                            gutterKey: _gutterKey,
-                                            text: _controller.text,
-                                            lineStartOffsets: lineStarts,
-                                            currentLine: _currentLine,
-                                            scrollOffset: _scrollController.hasClients
-                                                ? _scrollController.offset
-                                                : 0.0,
-                                            editorWidth: editorWidth,
-                                            viewportHeight: viewportHeight,
-                                            editorTextStyle: textStyle,
-                                            textScaler: textScaler,
-                                            normalColor:
-                                                GruvboxColors.fgMuted.withValues(alpha: 0.62),
-                                            activeColor: GruvboxColors.accent,
-                                            overlaySignature: Object.hash(
-                                              isLivePreview,
-                                              _controller.value.composing,
-                                              _controller.searchMatches.length,
-                                              _controller.currentSearchMatchIndex,
-                                              _controller.activeHighlightRange,
+                        return TextFieldTapRegion(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              // Seamless Margin Gutter (Source, Split, and Standard Live modes; hidden in Zen Mode)
+                              if (showOuterGutter)
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: _focusSourceEnd,
+                                  child: Padding(
+                                    padding: EdgeInsets.symmetric(vertical: verticalPad),
+                                    child: SizedBox(
+                                      width: gutterWidth,
+                                      height: viewportHeight,
+                                      child: AnimatedBuilder(
+                                        animation: Listenable.merge([_scrollController, _controller]),
+                                        builder: (context, _) {
+                                          final lineStarts = _getLineStartOffsets(_controller.text);
+                                          return ClipRect(
+                                            child: CustomPaint(
+                                              key: _gutterKey,
+                                              size: Size(gutterWidth, viewportHeight),
+                                              painter: EditorLineGutterPainter(
+                                                textFieldKey: _textFieldKey,
+                                                gutterKey: _gutterKey,
+                                                text: _controller.text,
+                                                lineStartOffsets: lineStarts,
+                                                currentLine: _currentLine,
+                                                scrollOffset: _scrollController.hasClients
+                                                    ? _scrollController.offset
+                                                    : 0.0,
+                                                editorWidth: editorWidth,
+                                                viewportHeight: viewportHeight,
+                                                editorTextStyle: textStyle,
+                                                textScaler: textScaler,
+                                                normalColor:
+                                                    GruvboxColors.fgMuted.withValues(alpha: 0.62),
+                                                activeColor: GruvboxColors.accent,
+                                                overlaySignature: Object.hash(
+                                                  isLivePreview,
+                                                  _controller.value.composing,
+                                                  _controller.searchMatches.length,
+                                                  _controller.currentSearchMatchIndex,
+                                                  _controller.activeHighlightRange,
+                                                ),
+                                              ),
                                             ),
-                                          ),
-                                        ),
-                                      );
-                                    },
+                                          );
+                                        },
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
 
                             // Text field or Interleaved Live Asset Document Editor
                             Expanded(
@@ -772,28 +830,42 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                         );
                                       },
                                     )
-                                  : Padding(
-                                      padding: EdgeInsets.symmetric(
-                                        horizontal: horizontalPad,
-                                        vertical: verticalPad,
-                                      ),
-                                      child: TextField(
-                                        key: _textFieldKey,
-                                        controller: _controller,
-                                        undoController: _undoController,
-                                        scrollController: _scrollController,
-                                        maxLines: null,
-                                        expands: true,
-                                        style: textStyle,
-                                        cursorColor: GruvboxColors.accent,
-                                        cursorWidth: 1.75,
-                                        cursorRadius: const Radius.circular(1),
-                                        spellCheckConfiguration: (!kIsWeb &&
-                                                !Platform.environment.containsKey('FLUTTER_TEST') &&
-                                                (Platform.isAndroid || Platform.isIOS))
-                                            ? const SpellCheckConfiguration()
-                                            : const SpellCheckConfiguration.disabled(),
-                                        decoration: null,
+                                  : GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: _focusSourceEnd,
+                                      child: Padding(
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: horizontalPad,
+                                          vertical: verticalPad,
+                                        ),
+                                        child: TextField(
+                                          key: _textFieldKey,
+                                          controller: _controller,
+                                          focusNode: _sourceFocusNode,
+                                          undoController: _undoController,
+                                          scrollController: _scrollController,
+                                          maxLines: null,
+                                          expands: true,
+                                          textAlignVertical: TextAlignVertical.top,
+                                          onTapAlwaysCalled: true,
+                                          onTap: _requestKeyboardForSource,
+                                          style: textStyle,
+                                          cursorColor: GruvboxColors.accent,
+                                          cursorWidth: 1.75,
+                                          cursorRadius: const Radius.circular(1),
+                                          spellCheckConfiguration: (!kIsWeb &&
+                                                  !Platform.environment.containsKey('FLUTTER_TEST') &&
+                                                  (Platform.isAndroid || Platform.isIOS))
+                                              ? const SpellCheckConfiguration()
+                                              : const SpellCheckConfiguration.disabled(),
+                                          decoration: const InputDecoration(
+                                            border: InputBorder.none,
+                                            focusedBorder: InputBorder.none,
+                                            enabledBorder: InputBorder.none,
+                                            isDense: true,
+                                            filled: false,
+                                            contentPadding: EdgeInsets.zero,
+                                          ),
                                         contextMenuBuilder: (context, editableTextState) {
                                           final List<ContextMenuButtonItem> buttonItems =
                                               editableTextState.contextMenuButtonItems;
@@ -842,34 +914,39 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                         },
                                       ),
                                     ),
+                                  ),
                             ),
                         ],
-                      );
+                      ),
+                    );
                     },
                   ),
                 ),
               ),
 
                 // Docked Mobile Keyboard Accessory Bar on mobile / narrow screens
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final isMobileDevice = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
-                    final screenWidth = MediaQuery.of(context).size.width;
-                    final isNarrowScreen = screenWidth < 650;
-                    final isKeyboardVisible = MediaQuery.of(context).viewInsets.bottom > 0;
+                // (isolated Builder so viewInsets animation ticks only update the dismiss icon,
+                // never rebuilding the editor canvas above it)
+                if (!isZenMode)
+                  Builder(
+                    builder: (barCtx) {
+                      final isMobileDevice = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+                      final screenWidth = MediaQuery.sizeOf(barCtx).width;
+                      final isNarrowScreen = screenWidth < 650;
+                      final isKeyboardVisible = MediaQuery.viewInsetsOf(barCtx).bottom > 0;
 
-                    if (!isZenMode && (isMobileDevice || isNarrowScreen || isKeyboardVisible)) {
-                      return MobileKeyboardAccessoryBar(
-                        controller: toolbarController,
-                        undoController: _undoController,
-                        onDismissKeyboard: isKeyboardVisible
-                            ? () => FocusScope.of(context).unfocus()
-                            : null,
-                      );
-                    }
-                    return const SizedBox.shrink();
-                  },
-                ),
+                      if (isMobileDevice || isNarrowScreen || isKeyboardVisible) {
+                        return MobileKeyboardAccessoryBar(
+                          controller: toolbarController,
+                          undoController: _undoController,
+                          onDismissKeyboard: isKeyboardVisible
+                              ? () => FocusScope.of(barCtx).unfocus()
+                              : null,
+                        );
+                      }
+                      return const SizedBox.shrink();
+                    },
+                  ),
               ],
             ),
           );

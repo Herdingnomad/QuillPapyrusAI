@@ -5,6 +5,7 @@ import 'package:quill_papyrus_ai/providers/ai_provider.dart';
 import 'package:quill_papyrus_ai/providers/diff_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
+import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
@@ -28,21 +29,25 @@ class MobileKeyboardAccessoryBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    Theme.of(context);
+    ref.watch(themeProvider);
     final activeFont = ref.watch(layoutProvider.select((s) => s.editorFont));
 
-    return FrostedChrome(
-      blur: 16.0,
-      backgroundColor: GruvboxColors.bgGlass,
-      border: Border(
-        top: BorderSide(
-          color: GruvboxColors.hairlineBorder,
-          width: 0.75,
+    // Use a RepaintBoundary + crisp solid surface instead of a live BackdropFilter blur
+    // so the accessory bar translates smoothly at 60–120fps alongside the rising keyboard.
+    return RepaintBoundary(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: GruvboxColors.bg1,
+          border: Border(
+            top: BorderSide(
+              color: GruvboxColors.hairlineBorder,
+              width: 0.75,
+            ),
+          ),
         ),
-      ),
-      child: SizedBox(
-        height: 42,
-        child: ListView(
+        child: SizedBox(
+          height: 42,
+          child: ListView(
           scrollDirection: Axis.horizontal,
           physics: const BouncingScrollPhysics(),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -215,6 +220,7 @@ class MobileKeyboardAccessoryBar extends ConsumerWidget {
             ],
           ],
         ),
+      ),
       ),
     );
   }

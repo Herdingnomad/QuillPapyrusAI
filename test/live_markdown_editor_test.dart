@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/app.dart';
+import 'package:quill_papyrus_ai/models/editor_tab.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
@@ -581,6 +582,133 @@ title: Full Template
 Section body here.
 ```''';
       expect(DiffService.extractFrontMatterBlock(fullTemplateReply), isNull);
+    });
+
+    testWidgets('tapping empty lower canvas in LiveDocumentEditor focuses end of text and shows keyboard', (tester) async {
+      final scrollController = ScrollController();
+      addTearDown(scrollController.dispose);
+      MarkdownTextEditingController? activeCtrl;
+      int? lastCursorLine;
+      int? lastCursorCol;
+
+      const shortDoc = '---\ntitle: Grocery List\n---\n\n- [ ] Soda\n- [ ] Milk';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 800,
+              child: LiveDocumentEditor(
+                text: shortDoc,
+                currentDocUri: '/tmp/grocery.md',
+                textStyle: const TextStyle(fontSize: 15, height: 1.5),
+                editorFont: EditorFontFamily.values.first,
+                scrollController: scrollController,
+                horizontalPad: 16,
+                verticalPad: 16,
+                showLineNumbers: true,
+                currentLine: 1,
+                grammarIssues: const [],
+                searchMatches: const [],
+                currentSearchMatchIndex: -1,
+                activeHighlightRange: null,
+                activeHighlightColor: null,
+                onDocumentChanged: (_) {},
+                onCursorChanged: (line, col) {
+                  lastCursorLine = line;
+                  lastCursorCol = col;
+                },
+                onActiveControllerChanged: (ctrl) {
+                  activeCtrl = ctrl;
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap far below the last line of text (in the empty lower canvas area)
+      await tester.tapAt(const Offset(200, 700));
+      await tester.pump();
+      await tester.pump();
+
+      expect(activeCtrl, isNotNull);
+      final textField = tester.widget<TextField>(find.byKey(const ValueKey('live_text_seg_0')));
+      expect(textField.focusNode?.hasFocus, isTrue);
+      expect(activeCtrl!.selection.isCollapsed, isTrue);
+      expect(activeCtrl!.selection.baseOffset, equals(activeCtrl!.text.length));
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(lastCursorLine, isNotNull);
+      expect(lastCursorCol, isNotNull);
+
+      // Simulate user dismissing the Android keyboard while the FocusNode stays focused,
+      // then tapping the empty lower space again (after double-tap window) to bring the keyboard back up.
+      tester.testTextInput.hide();
+      expect(tester.testTextInput.isVisible, isFalse);
+      await tester.pump(const Duration(seconds: 1));
+
+      await tester.tapAt(const Offset(200, 700));
+      await tester.pump();
+      await tester.pump();
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(activeCtrl!.selection.baseOffset, equals(activeCtrl!.text.length));
+    });
+
+    testWidgets('tapping empty lower canvas in plain CodeEditorWidget focuses end of text and shows keyboard', (tester) async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final editorNotifier = container.read(editorProvider.notifier);
+      editorNotifier.state = editorNotifier.state.copyWith(
+        tabs: const [
+          EditorTab(
+            uri: '/tmp/plain.md',
+            fileName: 'plain.md',
+            content: 'Line one\nLine two',
+            savedContent: 'Line one\nLine two',
+          ),
+        ],
+        activeTabIndex: 0,
+      );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 400,
+                height: 800,
+                child: CodeEditorWidget(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Tap far below line 2 in the empty lower half of the plain editor
+      await tester.tapAt(const Offset(200, 680));
+      await tester.pump();
+      await tester.pump();
+
+      final textField = tester.widget<TextField>(find.byType(TextField).first);
+      expect(textField.focusNode?.hasFocus, isTrue);
+      expect(textField.controller!.selection.isCollapsed, isTrue);
+      expect(textField.controller!.selection.baseOffset, equals('Line one\nLine two'.length));
+      expect(tester.testTextInput.isVisible, isTrue);
+
+      // Dismiss keyboard and tap lower space again after double-tap timeout
+      tester.testTextInput.hide();
+      expect(tester.testTextInput.isVisible, isFalse);
+      await tester.pump(const Duration(seconds: 1));
+
+      await tester.tapAt(const Offset(200, 680));
+      await tester.pump();
+      await tester.pump();
+      expect(tester.testTextInput.isVisible, isTrue);
     });
   });
 }

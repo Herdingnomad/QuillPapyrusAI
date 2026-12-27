@@ -1,6 +1,7 @@
 package com.jessiejensen.quill_papyrus_ai
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -33,6 +34,7 @@ class MainActivity : FlutterActivity() {
     private val WIDGET_CHANNEL = "com.jessiejensen.quill_papyrus_ai/widget"
     private val DEVICE_CHANNEL = "com.jessiejensen.quill_papyrus_ai/device_mode"
     private val SCANNER_CHANNEL = "com.jessiejensen.quill_papyrus_ai/document_scanner"
+    private val SHARE_CHANNEL = "com.jessiejensen.quill_papyrus_ai/share"
 
     private var widgetChannel: MethodChannel? = null
     private var deviceChannel: MethodChannel? = null
@@ -346,6 +348,57 @@ class MainActivity : FlutterActivity() {
                 }
                 "isScannerAvailable" -> {
                     result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "shareFile" -> {
+                    val filePath = call.argument<String>("filePath")
+                    val mimeType = call.argument<String>("mimeType") ?: "*/*"
+                    val subject = call.argument<String>("subject")
+                    if (filePath.isNullOrEmpty()) {
+                        result.error("INVALID_ARGS", "filePath is required", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val sourceFile = File(filePath)
+                        if (!sourceFile.exists() || !sourceFile.isFile) {
+                            result.error("FILE_NOT_FOUND", "File does not exist: $filePath", null)
+                            return@setMethodCallHandler
+                        }
+                        val shareDir = File(cacheDir, "shared_files").apply { mkdirs() }
+                        val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+                        shareDir.listFiles()?.forEach { existing ->
+                            if (existing.lastModified() < cutoff) {
+                                try { existing.delete() } catch (_: Exception) {}
+                            }
+                        }
+                        val stagedFile = File(shareDir, sourceFile.name)
+                        sourceFile.copyTo(stagedFile, overwrite = true)
+
+                        val contentUri = FileProvider.getUriForFile(
+                            this,
+                            "$packageName.fileprovider",
+                            stagedFile,
+                        )
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = mimeType
+                            putExtra(Intent.EXTRA_STREAM, contentUri)
+                            putExtra(Intent.EXTRA_SUBJECT, subject ?: sourceFile.name)
+                            clipData = ClipData.newRawUri(sourceFile.name, contentUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooser = Intent.createChooser(sendIntent, "Share ${sourceFile.name}").apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(chooser)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("SHARE_FAILED", e.localizedMessage ?: e.message ?: e.toString(), null)
+                    }
                 }
                 else -> result.notImplemented()
             }

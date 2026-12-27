@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:quill_papyrus_ai/models/search_models.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/grammar_service.dart';
@@ -411,12 +412,63 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     widget.onCursorChanged(line, col);
   }
 
+  void _requestKeyboardForSegment(int segIdx) {
+    void trigger() {
+      if (!mounted || segIdx < 0 || segIdx >= _textSegmentKeys.length) return;
+      final segCtx = _textSegmentKeys[segIdx].currentContext;
+      EditableTextState? editableState;
+      if (segCtx != null) {
+        void visitor(Element element) {
+          if (editableState != null) return;
+          if (element is StatefulElement && element.state is EditableTextState) {
+            editableState = element.state as EditableTextState;
+            return;
+          }
+          element.visitChildren(visitor);
+        }
+
+        segCtx.visitChildElements(visitor);
+      }
+      if (editableState != null) {
+        editableState!.requestKeyboard();
+      } else {
+        SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+      }
+    }
+
+    trigger();
+    WidgetsBinding.instance.addPostFrameCallback((_) => trigger());
+  }
+
   void _focusTrailingSegment() {
-    if (_textFocusNodes.isEmpty) return;
+    if (_textFocusNodes.isEmpty || _textControllers.isEmpty) return;
     final lastIdx = _textFocusNodes.length - 1;
-    _textFocusNodes[lastIdx].requestFocus();
+    final focusNode = _textFocusNodes[lastIdx];
     final ctrl = _textControllers[lastIdx];
-    ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
+    final endOffset = ctrl.text.length;
+
+    if (!focusNode.hasFocus) {
+      focusNode.requestFocus();
+    }
+    ctrl.selection = TextSelection.collapsed(offset: endOffset);
+    _activeTextSegIndex = lastIdx;
+    widget.onActiveControllerChanged(ctrl);
+
+    // Report cursor at the end of the trailing text block
+    int segCounter = 0;
+    for (final block in _blocks) {
+      if (block is LiveTextBlock) {
+        if (segCounter == lastIdx) {
+          _reportCursor(block.startOffset + endOffset);
+          break;
+        }
+        segCounter++;
+      }
+    }
+
+    // Explicitly request the onscreen keyboard even if the FocusNode already held focus
+    // (e.g. after dismissing the Android IME with the back or hide-keyboard button).
+    _requestKeyboardForSegment(lastIdx);
   }
 
   List<LiveGutterBlockEntry> _buildGutterEntries() {
@@ -473,210 +525,232 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     final bool enableNativeSpellCheck = !kIsWeb &&
         !Platform.environment.containsKey('FLUTTER_TEST') &&
         (Platform.isAndroid || Platform.isIOS);
-
-    int textSegCounter = 0;
-    final List<Widget> children = [];
-
-    for (int blockIdx = 0; blockIdx < _blocks.length; blockIdx++) {
-      final block = _blocks[blockIdx];
-
-      if (block is LiveFrontMatterBlock) {
-        final cardKey = _cardBlockKeys.putIfAbsent(blockIdx, () => GlobalKey());
-        children.add(
-          KeyedSubtree(
-            key: cardKey,
-            child: LiveFrontMatterCard(
-              key: const ValueKey('live_frontmatter_card'),
-              data: block.data,
-              rawBlock: block.rawBlock,
-              onStructuredChanged: _onFrontMatterStructuredChanged,
-              onRawBlockChanged: (raw) => _onFrontMatterRawChanged(blockIdx, raw),
-            ),
-          ),
-        );
-      } else if (block is LiveTextBlock) {
-        final segIdx = textSegCounter++;
-        final ctrl = _textControllers[segIdx];
-        final focusNode = _textFocusNodes[segIdx];
-        final segKey = _textSegmentKeys[segIdx];
-
-        children.add(
-          KeyedSubtree(
-            key: segKey,
-            child: TextField(
-              key: ValueKey('live_text_seg_$segIdx'),
-              controller: ctrl,
-              focusNode: focusNode,
-              maxLines: null,
-              style: widget.textStyle,
-              cursorColor: GruvboxColors.accent,
-              cursorWidth: 1.75,
-              cursorRadius: const Radius.circular(1),
-              spellCheckConfiguration: enableNativeSpellCheck
-                  ? const SpellCheckConfiguration()
-                  : const SpellCheckConfiguration.disabled(),
-              decoration: InputDecoration(
-                border: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                isDense: true,
-                filled: false,
-                hintText: block.isVirtualTrailing ? 'Continue writing...' : null,
-                hintStyle: widget.textStyle.copyWith(
-                  color: GruvboxColors.fgMuted.withValues(alpha: 0.35),
-                ),
-                contentPadding: const EdgeInsets.symmetric(vertical: 2.0),
-              ),
-              contextMenuBuilder: widget.contextMenuBuilder,
-            ),
-          ),
-        );
-      } else if (block is LiveAssetBlock) {
-        final isEditingSource = _editingAssetIndices.contains(blockIdx);
-        final assetChildren = <Widget>[];
-
-        if (isEditingSource && block.isStandaloneLine) {
-          final srcCtrl = _assetSourceControllers[blockIdx] ??=
-              TextEditingController(text: block.rawLine);
-          assetChildren.add(
-            Container(
-              margin: const EdgeInsets.only(top: 6.0, bottom: 2.0),
-              padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
-              decoration: BoxDecoration(
-                color: GruvboxColors.bgHard.withValues(alpha: 0.72),
-                borderRadius: BorderRadius.circular(6.0),
-                border: Border.all(color: GruvboxColors.accent.withValues(alpha: 0.45)),
-              ),
-              child: TextField(
-                controller: srcCtrl,
-                autofocus: true,
-                style: AppTypography.codeMono(GruvboxColors.fg, fontSize: 12.5),
-                cursorColor: GruvboxColors.accent,
-                decoration: InputDecoration(
-                  border: InputBorder.none,
-                  isDense: true,
-                  contentPadding: EdgeInsets.zero,
-                  hintText: '![caption](path/to/asset)',
-                  hintStyle: AppTypography.codeMono(GruvboxColors.fgMuted, fontSize: 12.5),
-                ),
-                onChanged: (val) => _onAssetSourceEdited(blockIdx, val),
-                onSubmitted: (_) => _toggleAssetSourceEdit(blockIdx),
-              ),
-            ),
-          );
-        }
-
-        for (final asset in block.assets) {
-          assetChildren.add(
-            LiveAssetCard(
-              asset: asset,
-              currentDocUri: widget.currentDocUri,
-              isEditingSource: isEditingSource,
-              onToggleEditSource:
-                  block.isStandaloneLine ? () => _toggleAssetSourceEdit(blockIdx) : null,
-              onRemoveAsset:
-                  block.isStandaloneLine ? () => _removeStandaloneAssetBlock(blockIdx) : null,
-            ),
-          );
-        }
-
-        if (block.isStandaloneLine && assetChildren.isNotEmpty) {
-          final cardKey = _cardBlockKeys.putIfAbsent(blockIdx, () => GlobalKey());
-          children.add(
-            KeyedSubtree(
-              key: cardKey,
-              child: assetChildren.length == 1
-                  ? assetChildren.first
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: assetChildren,
-                    ),
-            ),
-          );
-        } else {
-          children.addAll(assetChildren);
-        }
-      }
-    }
-
+    final int totalTextSegments = _blocks.whereType<LiveTextBlock>().length;
     final textScaler = MediaQuery.textScalerOf(context);
+    // Derive trailing tap-cushion height from screen height (which stays constant during
+    // keyboard open/close animations) instead of LayoutBuilder maxHeight so the trailing
+    // TextField and gutter never relayout on every keyboard animation frame.
+    final double screenHeight = MediaQuery.sizeOf(context).height;
+    final double trailingBottomPad =
+        screenHeight.isFinite ? (screenHeight * 0.55).clamp(200.0, 520.0) : 240.0;
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        return GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: _focusTrailingSegment,
+        final double viewportMinHeight =
+            (constraints.maxHeight - widget.verticalPad * 2).clamp(0.0, double.infinity);
+
+        int textSegCounter = 0;
+        final List<Widget> children = [];
+
+        for (int blockIdx = 0; blockIdx < _blocks.length; blockIdx++) {
+          final block = _blocks[blockIdx];
+
+          if (block is LiveFrontMatterBlock) {
+            final cardKey = _cardBlockKeys.putIfAbsent(blockIdx, () => GlobalKey());
+            children.add(
+              KeyedSubtree(
+                key: cardKey,
+                child: LiveFrontMatterCard(
+                  key: const ValueKey('live_frontmatter_card'),
+                  data: block.data,
+                  rawBlock: block.rawBlock,
+                  onStructuredChanged: _onFrontMatterStructuredChanged,
+                  onRawBlockChanged: (raw) => _onFrontMatterRawChanged(blockIdx, raw),
+                ),
+              ),
+            );
+          } else if (block is LiveTextBlock) {
+            final segIdx = textSegCounter++;
+            final isLastTextSegment = segIdx == totalTextSegments - 1;
+            final ctrl = _textControllers[segIdx];
+            final focusNode = _textFocusNodes[segIdx];
+            final segKey = _textSegmentKeys[segIdx];
+
+            children.add(
+              KeyedSubtree(
+                key: segKey,
+                child: TextField(
+                  key: ValueKey('live_text_seg_$segIdx'),
+                  controller: ctrl,
+                  focusNode: focusNode,
+                  maxLines: null,
+                  textAlignVertical: TextAlignVertical.top,
+                  onTapAlwaysCalled: true,
+                  onTap: () => _requestKeyboardForSegment(segIdx),
+                  style: widget.textStyle,
+                  cursorColor: GruvboxColors.accent,
+                  cursorWidth: 1.75,
+                  cursorRadius: const Radius.circular(1),
+                  spellCheckConfiguration: enableNativeSpellCheck
+                      ? const SpellCheckConfiguration()
+                      : const SpellCheckConfiguration.disabled(),
+                  decoration: InputDecoration(
+                    border: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    isDense: true,
+                    filled: false,
+                    hintText: block.isVirtualTrailing ? 'Continue writing...' : null,
+                    hintStyle: widget.textStyle.copyWith(
+                      color: GruvboxColors.fgMuted.withValues(alpha: 0.35),
+                    ),
+                    contentPadding: EdgeInsets.only(
+                      top: 2.0,
+                      bottom: isLastTextSegment ? trailingBottomPad : 2.0,
+                    ),
+                  ),
+                  contextMenuBuilder: widget.contextMenuBuilder,
+                ),
+              ),
+            );
+          } else if (block is LiveAssetBlock) {
+            final isEditingSource = _editingAssetIndices.contains(blockIdx);
+            final assetChildren = <Widget>[];
+
+            if (isEditingSource && block.isStandaloneLine) {
+              final srcCtrl = _assetSourceControllers[blockIdx] ??=
+                  TextEditingController(text: block.rawLine);
+              assetChildren.add(
+                Container(
+                  margin: const EdgeInsets.only(top: 6.0, bottom: 2.0),
+                  padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
+                  decoration: BoxDecoration(
+                    color: GruvboxColors.bgHard.withValues(alpha: 0.72),
+                    borderRadius: BorderRadius.circular(6.0),
+                    border: Border.all(color: GruvboxColors.accent.withValues(alpha: 0.45)),
+                  ),
+                  child: TextField(
+                    controller: srcCtrl,
+                    autofocus: true,
+                    style: AppTypography.codeMono(GruvboxColors.fg, fontSize: 12.5),
+                    cursorColor: GruvboxColors.accent,
+                    decoration: InputDecoration(
+                      border: InputBorder.none,
+                      isDense: true,
+                      contentPadding: EdgeInsets.zero,
+                      hintText: '![caption](path/to/asset)',
+                      hintStyle: AppTypography.codeMono(GruvboxColors.fgMuted, fontSize: 12.5),
+                    ),
+                    onChanged: (val) => _onAssetSourceEdited(blockIdx, val),
+                    onSubmitted: (_) => _toggleAssetSourceEdit(blockIdx),
+                  ),
+                ),
+              );
+            }
+
+            for (final asset in block.assets) {
+              assetChildren.add(
+                LiveAssetCard(
+                  asset: asset,
+                  currentDocUri: widget.currentDocUri,
+                  isEditingSource: isEditingSource,
+                  onToggleEditSource:
+                      block.isStandaloneLine ? () => _toggleAssetSourceEdit(blockIdx) : null,
+                  onRemoveAsset:
+                      block.isStandaloneLine ? () => _removeStandaloneAssetBlock(blockIdx) : null,
+                ),
+              );
+            }
+
+            if (block.isStandaloneLine && assetChildren.isNotEmpty) {
+              final cardKey = _cardBlockKeys.putIfAbsent(blockIdx, () => GlobalKey());
+              children.add(
+                KeyedSubtree(
+                  key: cardKey,
+                  child: assetChildren.length == 1
+                      ? assetChildren.first
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: assetChildren,
+                        ),
+                ),
+              );
+            } else {
+              children.addAll(assetChildren);
+            }
+          }
+        }
+
+        // Wrap the entire scroll surface in TextFieldTapRegion so tapping empty margins,
+        // gutter, or lower space never fires TextField.onTapOutside (which unfocuses &
+        // hides the Android IME right before onTap runs).
+        return TextFieldTapRegion(
           child: SingleChildScrollView(
             controller: widget.scrollController,
             padding: EdgeInsets.symmetric(vertical: widget.verticalPad),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: (constraints.maxHeight - widget.verticalPad * 2).clamp(0.0, double.infinity),
-              ),
-              child: Stack(
-                children: [
-                  NotificationListener<SizeChangedLayoutNotification>(
-                    onNotification: (_) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) _layoutRevision.value++;
-                      });
-                      return false;
-                    },
-                    child: SizeChangedLayoutNotifier(
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          left: widget.showLineNumbers
-                              ? (widget.gutterWidth + widget.horizontalPad)
-                              : widget.horizontalPad,
-                          right: widget.horizontalPad,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: children,
+            child: GestureDetector(
+              key: const ValueKey('live_editor_canvas_tap_area'),
+              behavior: HitTestBehavior.opaque,
+              onTap: _focusTrailingSegment,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: viewportMinHeight,
+                ),
+                child: Stack(
+                  children: [
+                    NotificationListener<SizeChangedLayoutNotification>(
+                      onNotification: (_) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) _layoutRevision.value++;
+                        });
+                        return false;
+                      },
+                      child: SizeChangedLayoutNotifier(
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            left: widget.showLineNumbers
+                                ? (widget.gutterWidth + widget.horizontalPad)
+                                : widget.horizontalPad,
+                            right: widget.horizontalPad,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: children,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  if (widget.showLineNumbers)
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: widget.gutterWidth,
-                      child: IgnorePointer(
-                        child: AnimatedBuilder(
-                          animation: Listenable.merge([
-                            ..._textControllers,
-                            _layoutRevision,
-                          ]),
-                          builder: (context, _) {
-                            final entries = _buildGutterEntries();
-                            final entriesSignature = Object.hashAll(
-                              entries.map((e) => Object.hash(e.startLine, e.endLine, e.text)),
-                            );
-                            return CustomPaint(
-                              key: _gutterKey,
-                              painter: LiveDocumentGutterPainter(
-                                gutterKey: _gutterKey,
-                                entries: entries,
-                                currentLine: widget.currentLine,
-                                textScaler: textScaler,
-                                normalColor: GruvboxColors.fgMuted.withValues(alpha: 0.62),
-                                activeColor: GruvboxColors.accent,
-                                revision: Object.hash(
-                                  _layoutRevision.value,
-                                  entriesSignature,
-                                  _editingAssetIndices.length,
-                                  widget.editorFont,
-                                  constraints.maxWidth,
+                    if (widget.showLineNumbers)
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: widget.gutterWidth,
+                        child: IgnorePointer(
+                          child: AnimatedBuilder(
+                            animation: Listenable.merge([
+                              ..._textControllers,
+                              _layoutRevision,
+                            ]),
+                            builder: (context, _) {
+                              final entries = _buildGutterEntries();
+                              final entriesSignature = Object.hashAll(
+                                entries.map((e) => Object.hash(e.startLine, e.endLine, e.text)),
+                              );
+                              return CustomPaint(
+                                key: _gutterKey,
+                                painter: LiveDocumentGutterPainter(
+                                  gutterKey: _gutterKey,
+                                  entries: entries,
+                                  currentLine: widget.currentLine,
+                                  textScaler: textScaler,
+                                  normalColor: GruvboxColors.fgMuted.withValues(alpha: 0.62),
+                                  activeColor: GruvboxColors.accent,
+                                  revision: Object.hash(
+                                    _layoutRevision.value,
+                                    entriesSignature,
+                                    _editingAssetIndices.length,
+                                    widget.editorFont,
+                                    constraints.maxWidth,
+                                  ),
                                 ),
-                              ),
-                            );
-                          },
+                              );
+                            },
+                          ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

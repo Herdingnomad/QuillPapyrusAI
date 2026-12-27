@@ -173,7 +173,11 @@ Observed the pasture ridge at dawn.''';
 
       Future<void> waitForDiskToContain(String expectedSubstring) async {
         for (int i = 0; i < 40; i++) {
-          if (noteFile.readAsStringSync().contains(expectedSubstring)) return;
+          try {
+            if (noteFile.readAsStringSync().contains(expectedSubstring)) return;
+          } catch (_) {
+            // File may be mid-write on Windows; retry on next poll
+          }
           await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
           await tester.pump(const Duration(milliseconds: 50));
         }

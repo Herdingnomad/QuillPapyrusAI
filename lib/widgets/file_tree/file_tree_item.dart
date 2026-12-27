@@ -9,6 +9,7 @@ import 'package:quill_papyrus_ai/providers/pacing_provider.dart';
 import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/document_scanner_service.dart';
+import 'package:quill_papyrus_ai/services/share_service.dart';
 import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
@@ -458,6 +459,48 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
       if (docActions.isNotEmpty) {
         sections.add(_FileItemActionSection(header: 'DOCUMENT', actions: docActions));
       }
+
+      if (widget.node.isTextBundle) {
+        sections.add(
+          _FileItemActionSection(
+            header: 'SHARE',
+            actions: [
+              _FileItemAction(
+                id: 'share_textpack',
+                label: 'Share as .textpack',
+                icon: Icons.ios_share_rounded,
+                iconColor: GruvboxColors.purple,
+              ),
+              _FileItemAction(
+                id: 'share_textbundle_zip',
+                label: 'Share as .zip',
+                icon: Icons.folder_zip_outlined,
+                iconColor: GruvboxColors.orange,
+              ),
+              _FileItemAction(
+                id: 'share_textbundle_md',
+                label: 'Share Markdown (.md)',
+                icon: Icons.article_outlined,
+                iconColor: GruvboxColors.aqua,
+              ),
+            ],
+          ),
+        );
+      } else {
+        sections.add(
+          _FileItemActionSection(
+            header: 'SHARE',
+            actions: [
+              _FileItemAction(
+                id: 'share_file',
+                label: 'Share File...',
+                icon: Icons.share_outlined,
+                iconColor: GruvboxColors.aqua,
+              ),
+            ],
+          ),
+        );
+      }
     }
 
     sections.add(
@@ -528,6 +571,14 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
       ref.read(editorProvider.notifier).openFile(widget.node.uri, widget.node.name);
     } else if (value == 'print_file') {
       CompilerDialog.show(context, initialFileUri: widget.node.uri, singleFileMode: true);
+    } else if (value == 'share_file') {
+      _shareNode(context, ref);
+    } else if (value == 'share_textpack') {
+      _shareNode(context, ref, textBundleFormat: TextBundleShareFormat.textpack);
+    } else if (value == 'share_textbundle_zip') {
+      _shareNode(context, ref, textBundleFormat: TextBundleShareFormat.zip);
+    } else if (value == 'share_textbundle_md') {
+      _shareNode(context, ref, textBundleFormat: TextBundleShareFormat.markdown);
     } else if (value == 'move_to') {
       _showMoveToDialog(context, ref);
     } else if (value == 'rename') {
@@ -715,14 +766,18 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
             value: item.id,
             height: 36,
             child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(item.icon, size: 16, color: item.iconColor),
                 const SizedBox(width: 8),
-                Text(
-                  item.label,
-                  style: TextStyle(
-                    color: item.isDestructive ? GruvboxColors.red : GruvboxColors.fg,
-                    fontSize: 13,
+                Flexible(
+                  child: Text(
+                    item.label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: item.isDestructive ? GruvboxColors.red : GruvboxColors.fg,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
               ],
@@ -1102,6 +1157,52 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
           ),
         );
       }
+    }
+  }
+
+  Future<void> _shareNode(
+    BuildContext context,
+    WidgetRef ref, {
+    TextBundleShareFormat? textBundleFormat,
+  }) async {
+    // Flush any unsaved edits for this file/bundle before sharing so the
+    // recipient always receives the latest version on disk.
+    final isTextBundle = widget.node.isTextBundle;
+    final hasDirty = ref.read(editorProvider).tabs.any(
+          (t) =>
+              t.isDirty &&
+              (t.uri == widget.node.uri ||
+                  (isTextBundle &&
+                      TextBundleService.bundleRootForFile(t.uri) == widget.node.uri)),
+        );
+    if (hasDirty) {
+      await ref.read(editorProvider.notifier).saveAllFiles();
+    }
+
+    final ShareResult result;
+    if (isTextBundle) {
+      result = await ShareService.shareTextBundle(
+        bundleDirPath: widget.node.uri,
+        format: textBundleFormat ?? TextBundleShareFormat.textpack,
+      );
+    } else {
+      result = await ShareService.shareFile(filePath: widget.node.uri);
+    }
+
+    if (!context.mounted) return;
+    if (!result.success || !Platform.isAndroid) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: GruvboxColors.bg1,
+          duration: const Duration(seconds: 2),
+          content: Text(
+            result.message,
+            style: TextStyle(
+              color: result.success ? GruvboxColors.green : GruvboxColors.red,
+            ),
+          ),
+        ),
+      );
     }
   }
 }

@@ -111,7 +111,12 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
     final editorState = ref.watch(editorProvider);
     final isZen = layoutState.isZenMode;
     final activeTab = editorState.activeTab;
-    final isKeyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
+
+    const panes = <Widget>[
+      _KeepAlivePane(child: FileTreePanel()),
+      _KeepAlivePane(child: EditorPane()),
+      _KeepAlivePane(child: SidecarPane()),
+    ];
 
     return Scaffold(
       backgroundColor: GruvboxColors.bg,
@@ -260,32 +265,37 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
             ),
       body: SafeArea(
         top: isZen,
-        child: PageView(
-          controller: _pageController,
-          // Disable horizontal swipe while typing (keyboard open) or in Zen Mode
-          physics: (isZen || isKeyboardOpen)
-              ? const NeverScrollableScrollPhysics()
-              : const PageScrollPhysics(parent: ClampingScrollPhysics()),
-          onPageChanged: (index) {
-            if (_isAnimatingToPage) return;
-            if (_currentIndex != index) {
-              FocusManager.instance.primaryFocus?.unfocus();
-              HapticFeedback.selectionClick();
-              setState(() {
-                _currentIndex = index;
-              });
-            }
+        child: Builder(
+          builder: (pageCtx) {
+            final isKeyboardOpen = MediaQuery.viewInsetsOf(pageCtx).bottom > 0;
+            return PageView(
+              controller: _pageController,
+              // Disable horizontal swipe while typing (keyboard open) or in Zen Mode
+              physics: (isZen || isKeyboardOpen)
+                  ? const NeverScrollableScrollPhysics()
+                  : const PageScrollPhysics(parent: ClampingScrollPhysics()),
+              onPageChanged: (index) {
+                if (_isAnimatingToPage) return;
+                if (_currentIndex != index) {
+                  FocusManager.instance.primaryFocus?.unfocus();
+                  HapticFeedback.selectionClick();
+                  setState(() {
+                    _currentIndex = index;
+                  });
+                }
+              },
+              children: panes,
+            );
           },
-          children: [
-            _KeepAlivePane(child: FileTreePanel()),
-            _KeepAlivePane(child: EditorPane()),
-            _KeepAlivePane(child: SidecarPane()),
-          ],
         ),
       ),
-      bottomNavigationBar: (isZen || isKeyboardOpen)
+      // Keep bottomNavigationBar mounted behind the rising keyboard (only hide in Zen Mode)
+      // so Flutter's Scaffold smoothly transitions contentBottom via
+      // max(viewInsets.bottom, bottomNavHeight) without a frame-1 downward snap.
+      bottomNavigationBar: isZen
           ? null
-          : Container(
+          : RepaintBoundary(
+              child: Container(
               margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(20),
@@ -347,6 +357,7 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
                 ),
               ),
             ),
+          ),
     );
   }
 }
