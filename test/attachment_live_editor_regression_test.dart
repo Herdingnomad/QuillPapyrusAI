@@ -171,9 +171,18 @@ Observed the pasture ridge at dawn.''';
         reason: 'Attachment should have been copied into Assets/Images',
       );
 
+      Future<void> waitForDiskToContain(String expectedSubstring) async {
+        for (int i = 0; i < 40; i++) {
+          if (noteFile.readAsStringSync().contains(expectedSubstring)) return;
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
       // Let debounced autosave (1500ms) fire and persist to disk
       await tester.pump(EditorNotifier.writeBackDebounceDuration + const Duration(milliseconds: 300));
       await flushRealIo();
+      await waitForDiskToContain('sketch.png');
 
       final contentAfterFirst = container.read(editorProvider).activeTab!.content;
       expect(contentAfterFirst, contains('title: Field Journal'));
@@ -196,6 +205,7 @@ Observed the pasture ridge at dawn.''';
 
       await tester.pump(EditorNotifier.writeBackDebounceDuration + const Duration(milliseconds: 300));
       await flushRealIo();
+      await waitForDiskToContain('reference.pdf');
 
       final contentAfterSecond = container.read(editorProvider).activeTab!.content;
       expect(contentAfterSecond, contains('title: Field Journal'));
