@@ -134,14 +134,14 @@ graph TD
 
 Because the application is local-first with zero cloud accounts or built-in model downloads, you supply your own model weights (or connect to your own LAN/Tailscale OpenAI-compatible server). Prompt templates, tool calling, and context window presets (4K–16K) are optimized for Google's **Gemma 4** models:
 
-| Model | Android Format | Windows Format | Minimum RAM | Best Suited For |
+| Model | Android (`LiteRT-LM`) | Windows / Linux (`GGUF`) | Minimum RAM | Best Suited For |
 | :--- | :--- | :--- | :--- | :--- |
-| **Gemma 4 E2B** | `.litertlm` / `.task` | `.gguf` (`Q4_K_M`, ~1.5 GB) | 4 GB | Fast drafting, Board summaries, proofreading, and low-thermal mobile writing |
-| **Gemma 4 E4B** | `.litertlm` / `.task` | `.gguf` (`Q4_K_M`, ~2.7 GB) | 6 GB - 8 GB+ | Deep RAG reasoning, multi-turn workspace tools, and long-form outlining |
+| **Gemma 4 E2B** | [`.litertlm` (~2.58 GB)](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm) | [`.gguf` (`Q4_K_M`)](https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF) | 4 GB | Fast drafting, Board summaries, proofreading, and low-thermal mobile writing |
+| **Gemma 4 E4B** | [`.litertlm` (~3.65 GB)](https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm) | [`.gguf` (`Q4_K_M`)](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF) | 6 GB – 8 GB+ | Deep RAG reasoning, multi-turn workspace tools, and long-form outlining |
 
 > 💡 **Performance Guidance:**
-> * **Android Devices:** Use `.litertlm` bundles for hardware-accelerated GPU/CPU inference and native multimodal/chat template support (`.gguf` files are used on desktop).
-> * **Windows Desktop:** Use `.gguf` weights with a local `llama-server.exe` binary (auto-discovered from LM Studio backends or `PATH`) or run LM Studio's local server on port `1234`.
+> * **Android Devices:** Use the official [LiteRT-LM `.litertlm` bundles](https://huggingface.co/litert-community) for hardware-accelerated GPU/CPU inference, native Gemma 4 chat templates, and multimodal vision/audio support.
+> * **Windows & Linux Desktop:** Use `.gguf` weights with a local `llama-server` binary (auto-discovered from LM Studio backends or `PATH`) or connect to an OpenAI-compatible server (LM Studio, Ollama, or `llama-server` over localhost, LAN, or Tailscale). Place a matching `mmproj-*.gguf` file in the same folder as your `.gguf` model to enable vision/audio input with local `llama-server`.
 > * **Offline Chat Fallback:** If no model file is loaded, chat provides a deterministic offline rule-based assistant. Board AI auto-summarization requires a loaded local model and never overwrites summaries with heuristic placeholders.
 
 ---
@@ -149,16 +149,14 @@ Because the application is local-first with zero cloud accounts or built-in mode
 ## 📲 Setup & Model Sideloading
 
 1. **Install the Application:**
-   Download the latest release APK from [Releases](https://github.com/Herdingnomad/QuillPapyrusAI/releases) or build from source.
+   Download the latest release APK or desktop build from [Releases](https://github.com/Herdingnomad/QuillPapyrusAI/releases) or build from source.
 2. **Download a Compatible Model File:**
-   * **Android:** Download a Gemma 4 E2B or E4B `.litertlm` (or `.task`) bundle from Hugging Face / Kaggle and transfer it to your device.
-   * **Windows:** Download a Gemma 4 E2B or E4B `.gguf` model (or load one in LM Studio).
+   * **Android (`.litertlm`):** Download [Gemma 4 E2B (`litert-community/gemma-4-E2B-it-litert-lm`)](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm) or [Gemma 4 E4B (`litert-community/gemma-4-E4B-it-litert-lm`)](https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm) from Hugging Face and transfer the `.litertlm` file to your device.
+   * **Windows / Linux (`.gguf`):** Download [Gemma 4 E2B GGUF](https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF) or [Gemma 4 E4B GGUF](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF) (or load a model in LM Studio / Ollama).
 3. **Place or Select the Model:**
-   On Android, save `.litertlm` files to:
-   ```text
-   /storage/emulated/0/Documents/QuillPapyrus/models/
-   ```
-   *(Alternatively, tap **Model Selection** in the AI drawer to pick a `.litertlm` / `.task` file on Android or `.gguf` file on Windows).*
+   * **Android (Recommended folder):** Save `.litertlm` files to `Documents/QuillPapyrus/models/` (full path: `/storage/emulated/0/Documents/QuillPapyrus/models/`). The app also auto-scans `Download/` and `Documents/` on internal storage.
+   * **Windows / Linux (Recommended folder):** Save `.gguf` files to `~/Documents/QuillPapyrus/models/` (on Windows: `%USERPROFILE%\Documents\QuillPapyrus\models\`). The app also auto-scans `~/.lmstudio/models/`, `~/.ollama/models/`, and `~/Downloads/`.
+   * *(Alternatively, tap **Model Selection** in the AI drawer to pick any `.litertlm` / `.task` file on Android or `.gguf` file on desktop manually.)*
 4. **Open a Workspace Vault:**
    Select any local folder containing Markdown (`.md`) files. The application indexes headings for RAG and opens your workspace.
 
