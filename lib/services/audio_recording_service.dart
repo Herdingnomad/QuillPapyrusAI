@@ -58,9 +58,11 @@ class AudioRecordingNotifier extends StateNotifier<AudioRecordingState> {
     String destinationFilePath, {
     bool forSpeechToText = false,
   }) async {
+    if (state.isRecording || state.isPaused) return false;
     try {
       final recorder = _ensureRecorder();
       final hasPermission = await recorder.hasPermission();
+      if (!mounted) return false;
       if (!hasPermission) {
         state = state.copyWith(errorMessage: 'Microphone permission denied.');
         return false;
@@ -95,6 +97,10 @@ class AudioRecordingNotifier extends StateNotifier<AudioRecordingState> {
               ),
         path: destinationFilePath,
       );
+      if (!mounted) {
+        unawaited(recorder.cancel());
+        return false;
+      }
 
       _startTimer();
       _startAmplitudeTracking();
@@ -109,10 +115,12 @@ class AudioRecordingNotifier extends StateNotifier<AudioRecordingState> {
 
       return true;
     } catch (e) {
-      state = state.copyWith(
-        status: AudioRecordingStatus.idle,
-        errorMessage: 'Failed to start recording: $e',
-      );
+      if (mounted) {
+        state = state.copyWith(
+          status: AudioRecordingStatus.idle,
+          errorMessage: 'Failed to start recording: $e',
+        );
+      }
       return false;
     }
   }
@@ -144,7 +152,9 @@ class AudioRecordingNotifier extends StateNotifier<AudioRecordingState> {
     try {
       if (state.isRecording) {
         await _recorder?.pause();
-        state = state.copyWith(status: AudioRecordingStatus.paused);
+        if (mounted) {
+          state = state.copyWith(status: AudioRecordingStatus.paused);
+        }
       }
     } catch (_) {}
   }
@@ -153,16 +163,20 @@ class AudioRecordingNotifier extends StateNotifier<AudioRecordingState> {
     try {
       if (state.isPaused) {
         await _recorder?.resume();
-        state = state.copyWith(status: AudioRecordingStatus.recording);
+        if (mounted) {
+          state = state.copyWith(status: AudioRecordingStatus.recording);
+        }
       }
     } catch (_) {}
   }
 
   Future<String?> stopRecording() async {
+    if (!state.isRecording && !state.isPaused) return null;
     try {
       _timer?.cancel();
       _ampSub?.cancel();
       final path = await _recorder?.stop();
+      if (!mounted) return null;
       final resolvedPath = (path != null && path.isNotEmpty)
           ? path
           : state.recordedFilePath;
@@ -178,27 +192,33 @@ class AudioRecordingNotifier extends StateNotifier<AudioRecordingState> {
 
       final file = File(resolvedPath);
       if (!await file.exists() || await file.length() <= 0) {
-        state = state.copyWith(
-          status: AudioRecordingStatus.idle,
-          clearPath: true,
-          errorMessage:
-              'Recording file was missing or empty on disk. Check microphone and storage permissions.',
-        );
+        if (mounted) {
+          state = state.copyWith(
+            status: AudioRecordingStatus.idle,
+            clearPath: true,
+            errorMessage:
+                'Recording file was missing or empty on disk. Check microphone and storage permissions.',
+          );
+        }
         return null;
       }
 
-      state = state.copyWith(
-        status: AudioRecordingStatus.stopped,
-        recordedFilePath: resolvedPath,
-        clearError: true,
-      );
+      if (mounted) {
+        state = state.copyWith(
+          status: AudioRecordingStatus.stopped,
+          recordedFilePath: resolvedPath,
+          clearError: true,
+        );
+      }
       return resolvedPath;
     } catch (e) {
-      state = state.copyWith(
-        status: AudioRecordingStatus.idle,
-        clearPath: true,
-        errorMessage: 'Failed to stop recording: $e',
-      );
+      if (mounted) {
+        state = state.copyWith(
+          status: AudioRecordingStatus.idle,
+          clearPath: true,
+          errorMessage: 'Failed to stop recording: $e',
+        );
+      }
       return null;
     }
   }
@@ -219,15 +239,22 @@ class AudioRecordingNotifier extends StateNotifier<AudioRecordingState> {
         }
       }
 
-      state = const AudioRecordingState();
+      if (mounted) {
+        state = const AudioRecordingState();
+      }
     } catch (_) {
-      state = const AudioRecordingState();
+      if (mounted) {
+        state = const AudioRecordingState();
+      }
     }
   }
 
   void reset() {
     _timer?.cancel();
     _ampSub?.cancel();
+    if (state.isRecording || state.isPaused) {
+      unawaited(_recorder?.cancel().catchError((_) {}));
+    }
     state = const AudioRecordingState();
   }
 

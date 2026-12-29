@@ -19,13 +19,34 @@ class SyncService {
   String? _customSyncPath;
   StreamSubscription<FileSystemEvent>? _watcherSub;
   Timer? _debounceTimer;
-  String? _lastInternalWritePath;
-  DateTime? _lastInternalWriteTime;
+  final Map<String, DateTime> _recentInternalWrites = {};
+  bool _isSyncing = false;
 
   /// Records an internal save from Quill & Papyrus to prevent file watcher loops
   void notifyInternalWrite(String path) {
-    _lastInternalWritePath = path;
-    _lastInternalWriteTime = DateTime.now();
+    final now = DateTime.now();
+    _recentInternalWrites.removeWhere((_, ts) => now.difference(ts) > const Duration(seconds: 3));
+    try {
+      _recentInternalWrites[p.canonicalize(path)] = now;
+    } catch (_) {
+      _recentInternalWrites[path] = now;
+    }
+  }
+
+  static String _resolvedDefaultWindowsSyncPath() {
+    final oneDrive = Platform.environment['OneDrive'] ?? Platform.environment['OneDriveConsumer'];
+    if (oneDrive != null && oneDrive.isNotEmpty) {
+      final autosync = p.join(oneDrive, 'Autosync', 'Journal-Log');
+      if (Directory(autosync).existsSync()) return autosync;
+      final docs = p.join(oneDrive, 'Documents', 'Journal-Log');
+      if (Directory(docs).existsSync()) return docs;
+      return autosync;
+    }
+    final userProfile = Platform.environment['USERPROFILE'];
+    if (userProfile != null && userProfile.isNotEmpty) {
+      return p.join(userProfile, 'OneDrive', 'Autosync', 'Journal-Log');
+    }
+    return defaultWindowsSyncPath;
   }
 
   String get effectiveSyncPath {
@@ -33,7 +54,7 @@ class SyncService {
       return _customSyncPath!;
     }
     if (Platform.isWindows) {
-      return defaultWindowsSyncPath;
+      return _resolvedDefaultWindowsSyncPath();
     } else if (Platform.isLinux) {
       final home = Platform.environment['HOME'] ?? '';
       if (home.isNotEmpty) {
@@ -60,9 +81,22 @@ class SyncService {
       if (Directory(primaryAndroidSyncPath).existsSync()) paths.add(primaryAndroidSyncPath);
       if (Directory(fallbackAndroidSyncPath).existsSync()) paths.add(fallbackAndroidSyncPath);
     } else if (Platform.isWindows) {
-      if (Directory(defaultWindowsSyncPath).existsSync()) paths.add(defaultWindowsSyncPath);
-      final alt = r'C:\Users\jessi\OneDrive\Documents\Journal-Log';
-      if (Directory(alt).existsSync()) paths.add(alt);
+      final oneDrive = Platform.environment['OneDrive'] ?? Platform.environment['OneDriveConsumer'];
+      final userProfile = Platform.environment['USERPROFILE'];
+      final candidates = <String>{
+        if (oneDrive != null && oneDrive.isNotEmpty) ...[
+          p.join(oneDrive, 'Autosync', 'Journal-Log'),
+          p.join(oneDrive, 'Documents', 'Journal-Log'),
+        ],
+        if (userProfile != null && userProfile.isNotEmpty) ...[
+          p.join(userProfile, 'OneDrive', 'Autosync', 'Journal-Log'),
+          p.join(userProfile, 'OneDrive', 'Documents', 'Journal-Log'),
+        ],
+        defaultWindowsSyncPath,
+      };
+      for (final c in candidates) {
+        if (Directory(c).existsSync()) paths.add(c);
+      }
     } else if (Platform.isLinux) {
       final home = Platform.environment['HOME'] ?? '';
       if (home.isNotEmpty) {
@@ -96,28 +130,35 @@ class SyncService {
     return sha256.convert(utf8.encode(content)).toString();
   }
 
-  /// Writes file atomically using temporary swap to prevent OneDrive sync corruption
-  Future<void> writeAtomic(String filePath, String content) async {
+  /// Calculates SHA-256 hash of raw bytes (safe for both text and binary assets)
+  String computeBytesHash(List<int> bytes) {
+    return sha256.convert(bytes).toString();
+  }
+
+  /// Writes bytes atomically without deleting the target file beforehand
+  Future<void> writeBytesAtomic(String filePath, List<int> bytes) async {
+    notifyInternalWrite(filePath);
     final file = File(filePath);
     final parent = file.parent;
     if (!await parent.exists()) {
       await parent.create(recursive: true);
     }
 
-    final tempFile = File('$filePath.quill_tmp_${DateTime.now().millisecondsSinceEpoch}');
+    final tempFile = File('$filePath.quill_tmp_${DateTime.now().microsecondsSinceEpoch}');
     try {
-      await tempFile.writeAsString(content, flush: true);
-      // Atomic rename / replace
-      if (await file.exists()) {
+      await tempFile.writeAsBytes(bytes, flush: true);
+      try {
+        await tempFile.rename(filePath);
+      } catch (_) {
+        // Fallback for filesystems (like Windows) where rename over an existing file fails
+        await tempFile.copy(filePath);
         try {
-          await file.delete();
+          await tempFile.delete();
         } catch (_) {}
       }
-      await tempFile.rename(filePath);
-    } catch (e) {
-      // Fallback to direct write if rename fails
+    } catch (_) {
       try {
-        await file.writeAsString(content, flush: true);
+        await file.writeAsBytes(bytes, flush: true);
       } finally {
         if (await tempFile.exists()) {
           try {
@@ -128,12 +169,37 @@ class SyncService {
     }
   }
 
+  /// Writes text file atomically using temporary swap to prevent OneDrive sync corruption
+  Future<void> writeAtomic(String filePath, String content) async {
+    await writeBytesAtomic(filePath, utf8.encode(content));
+  }
+
   /// Performs full bidirectional reconciliation between workspace and sync folder
   Future<SyncResult> performSync({
     required String localWorkspacePath,
     void Function(String message)? onProgress,
   }) async {
     final now = DateTime.now();
+    if (_isSyncing) {
+      return SyncResult(success: true, filesChecked: 0, filesSynced: 0, timestamp: now);
+    }
+    _isSyncing = true;
+    try {
+      return await _performSyncInternal(
+        localWorkspacePath: localWorkspacePath,
+        now: now,
+        onProgress: onProgress,
+      );
+    } finally {
+      _isSyncing = false;
+    }
+  }
+
+  Future<SyncResult> _performSyncInternal({
+    required String localWorkspacePath,
+    required DateTime now,
+    void Function(String message)? onProgress,
+  }) async {
     final syncDir = Directory(effectiveSyncPath);
     final localDir = Directory(localWorkspacePath);
 
@@ -169,7 +235,7 @@ class SyncService {
     int syncedCount = 0;
 
     try {
-      // 1. Gather all local markdown and text files
+      // 1. Gather all local workspace files (text & binary assets)
       final localFiles = await _gatherFiles(localDir);
       // 2. Gather all sync folder files
       final remoteFiles = await _gatherFiles(syncDir);
@@ -183,13 +249,12 @@ class SyncService {
         final entry = manifest[relPath];
 
         if (localFile != null && remoteFile != null) {
-          final localContent = await localFile.readAsString();
-          final remoteContent = await remoteFile.readAsString();
-          final localHash = computeHash(localContent);
-          final remoteHash = computeHash(remoteContent);
+          final localBytes = await localFile.readAsBytes();
+          final remoteBytes = await remoteFile.readAsBytes();
+          final localHash = computeBytesHash(localBytes);
+          final remoteHash = computeBytesHash(remoteBytes);
 
           if (localHash == remoteHash) {
-            // Both are identical, update manifest
             await _updateManifest(relPath, localHash, localFile);
             continue;
           }
@@ -200,13 +265,11 @@ class SyncService {
             final remoteChanged = remoteHash != baseHash;
 
             if (localChanged && !remoteChanged) {
-              // Local updated -> push to remote
-              await writeAtomic(remoteFile.path, localContent);
+              await writeBytesAtomic(remoteFile.path, localBytes);
               await _updateManifest(relPath, localHash, localFile);
               syncedCount++;
             } else if (!localChanged && remoteChanged) {
-              // Remote updated -> pull to local
-              await writeAtomic(localFile.path, remoteContent);
+              await writeBytesAtomic(localFile.path, remoteBytes);
               await _updateManifest(relPath, remoteHash, remoteFile);
               syncedCount++;
             } else if (localChanged && remoteChanged) {
@@ -215,8 +278,9 @@ class SyncService {
               final conflictFileName = '${p.withoutExtension(relPath)}.conflict.$timestampStr${p.extension(relPath)}';
               final conflictFilePath = p.join(localDir.path, conflictFileName);
 
-              // Write remote version as conflict copy locally
-              await writeAtomic(conflictFilePath, remoteContent);
+              await writeBytesAtomic(conflictFilePath, remoteBytes);
+              // Update manifest to localHash so subsequent syncs don't infinitely respawn conflict files
+              await _updateManifest(relPath, localHash, localFile);
               conflicts.add(SyncConflict(
                 relativePath: relPath,
                 localUri: localFile.path,
@@ -225,32 +289,49 @@ class SyncService {
               ));
             }
           } else {
-            // No prior manifest record, compare modified dates
             final localStat = await localFile.stat();
             final remoteStat = await remoteFile.stat();
             if (localStat.modified.isAfter(remoteStat.modified)) {
-              await writeAtomic(remoteFile.path, localContent);
+              await writeBytesAtomic(remoteFile.path, localBytes);
               await _updateManifest(relPath, localHash, localFile);
             } else {
-              await writeAtomic(localFile.path, remoteContent);
+              await writeBytesAtomic(localFile.path, remoteBytes);
               await _updateManifest(relPath, remoteHash, remoteFile);
             }
             syncedCount++;
           }
         } else if (localFile != null && remoteFile == null) {
-          // Exists only locally -> copy to sync target
-          final targetPath = p.join(syncDir.path, relPath);
-          final content = await localFile.readAsString();
-          await writeAtomic(targetPath, content);
-          await _updateManifest(relPath, computeHash(content), localFile);
-          syncedCount++;
+          final bytes = await localFile.readAsBytes();
+          final localHash = computeBytesHash(bytes);
+          if (entry != null && localHash == entry.sha256Hash) {
+            // Previously synced file was deleted on remote and unchanged locally -> propagate deletion
+            notifyInternalWrite(localFile.path);
+            await localFile.delete();
+            await DatabaseService.instance.removeSyncManifestEntry(relPath);
+            syncedCount++;
+          } else {
+            // Brand-new local file or modified locally after remote delete -> push to remote
+            final targetPath = p.join(syncDir.path, relPath);
+            await writeBytesAtomic(targetPath, bytes);
+            await _updateManifest(relPath, localHash, localFile);
+            syncedCount++;
+          }
         } else if (localFile == null && remoteFile != null) {
-          // Exists only in sync target -> copy to local workspace
-          final targetPath = p.join(localDir.path, relPath);
-          final content = await remoteFile.readAsString();
-          await writeAtomic(targetPath, content);
-          await _updateManifest(relPath, computeHash(content), remoteFile);
-          syncedCount++;
+          final bytes = await remoteFile.readAsBytes();
+          final remoteHash = computeBytesHash(bytes);
+          if (entry != null && remoteHash == entry.sha256Hash) {
+            // Previously synced file was deleted locally and unchanged on remote -> propagate deletion
+            notifyInternalWrite(remoteFile.path);
+            await remoteFile.delete();
+            await DatabaseService.instance.removeSyncManifestEntry(relPath);
+            syncedCount++;
+          } else {
+            // Brand-new remote file or modified remotely after local delete -> pull to local
+            final targetPath = p.join(localDir.path, relPath);
+            await writeBytesAtomic(targetPath, bytes);
+            await _updateManifest(relPath, remoteHash, remoteFile);
+            syncedCount++;
+          }
         }
       }
 
@@ -280,8 +361,8 @@ class SyncService {
 
     for (final entry in files.entries) {
       try {
-        final content = await entry.value.readAsString();
-        final hash = computeHash(content);
+        final bytes = await entry.value.readAsBytes();
+        final hash = computeBytesHash(bytes);
         await _updateManifest(entry.key, hash, entry.value);
       } catch (_) {}
     }
@@ -294,7 +375,7 @@ class SyncService {
     );
   }
 
-  /// Safely copies any newer or missing markdown files from source to destination directory
+  /// Safely copies any newer or missing files (text or binary assets) from source to destination directory
   Future<int> reconcileFolders({required String sourcePath, required String targetPath}) async {
     final srcDir = Directory(sourcePath);
     final dstDir = Directory(targetPath);
@@ -309,23 +390,25 @@ class SyncService {
       final srcFile = entry.value;
       final dstFile = dstFiles[rel];
 
-      if (dstFile == null) {
-        final targetFilePath = p.join(dstDir.path, rel);
-        final content = await srcFile.readAsString();
-        await writeAtomic(targetFilePath, content);
-        mergedCount++;
-      } else {
-        final srcStat = await srcFile.stat();
-        final dstStat = await dstFile.stat();
-        if (srcStat.modified.isAfter(dstStat.modified)) {
-          final srcContent = await srcFile.readAsString();
-          final dstContent = await dstFile.readAsString();
-          if (computeHash(srcContent) != computeHash(dstContent)) {
-            await writeAtomic(dstFile.path, srcContent);
-            mergedCount++;
+      try {
+        if (dstFile == null) {
+          final targetFilePath = p.join(dstDir.path, rel);
+          final bytes = await srcFile.readAsBytes();
+          await writeBytesAtomic(targetFilePath, bytes);
+          mergedCount++;
+        } else {
+          final srcStat = await srcFile.stat();
+          final dstStat = await dstFile.stat();
+          if (srcStat.modified.isAfter(dstStat.modified)) {
+            final srcBytes = await srcFile.readAsBytes();
+            final dstBytes = await dstFile.readAsBytes();
+            if (computeBytesHash(srcBytes) != computeBytesHash(dstBytes)) {
+              await writeBytesAtomic(dstFile.path, srcBytes);
+              mergedCount++;
+            }
           }
         }
-      }
+      } catch (_) {}
     }
     return mergedCount;
   }
@@ -347,17 +430,23 @@ class SyncService {
 
     await for (final entity in root.list(recursive: true, followLinks: false)) {
       if (entity is File) {
-        final name = p.basename(entity.path);
-        // Exclude hidden files, temp files, and model files
-        if (name.startsWith('.') ||
+        final relPath = p.relative(entity.path, from: root.path).replaceAll(r'\', '/');
+        final segments = relPath.split('/');
+        final name = segments.last;
+        final nameLower = name.toLowerCase();
+        // Exclude hidden directories/files (except .skills), models/, temp files, and model binaries
+        final hasHiddenOrModelAncestor = segments.any((seg) {
+          final lower = seg.toLowerCase();
+          return (seg.startsWith('.') && lower != '.skills') || lower == 'models';
+        });
+        if (hasHiddenOrModelAncestor ||
             name.contains('.quill_tmp_') ||
-            name.endsWith('.gguf') ||
-            name.endsWith('.litertlm') ||
-            name.endsWith('.task') ||
-            name.endsWith('.bin')) {
+            nameLower.endsWith('.gguf') ||
+            nameLower.endsWith('.litertlm') ||
+            nameLower.endsWith('.task') ||
+            nameLower.endsWith('.bin')) {
           continue;
         }
-        final relPath = p.relative(entity.path, from: root.path).replaceAll(r'\', '/');
         result[relPath] = entity;
       }
     }
@@ -376,14 +465,14 @@ class SyncService {
         if (baseName.startsWith('.') || baseName.contains('.quill_tmp_')) return;
 
         // Ignore events triggered by our own internal editor saves to prevent left panel jumping
-        if (_lastInternalWritePath != null && _lastInternalWriteTime != null) {
-          if (DateTime.now().difference(_lastInternalWriteTime!) < const Duration(milliseconds: 1500)) {
-            try {
-              if (p.canonicalize(event.path) == p.canonicalize(_lastInternalWritePath!)) {
-                return;
-              }
-            } catch (_) {}
-          }
+        final now = DateTime.now();
+        _recentInternalWrites.removeWhere((_, ts) => now.difference(ts) > const Duration(milliseconds: 1500));
+        String canonicalEventPath = event.path;
+        try {
+          canonicalEventPath = p.canonicalize(event.path);
+        } catch (_) {}
+        if (_recentInternalWrites.containsKey(canonicalEventPath)) {
+          return;
         }
 
         _debounceTimer?.cancel();

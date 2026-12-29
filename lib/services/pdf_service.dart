@@ -108,6 +108,19 @@ class PdfService {
       final tempDir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}quill_pdf_vision');
       if (!await tempDir.exists()) {
         await tempDir.create(recursive: true);
+      } else {
+        // Prune stale rasterized temp images older than 2 hours to prevent unbounded disk growth
+        try {
+          final cutoff = DateTime.now().subtract(const Duration(hours: 2));
+          await for (final entity in tempDir.list(followLinks: false)) {
+            if (entity is File) {
+              final stat = await entity.stat();
+              if (stat.modified.isBefore(cutoff)) {
+                await entity.delete();
+              }
+            }
+          }
+        } catch (_) {}
       }
       final stamp = DateTime.now().millisecondsSinceEpoch;
       final savedPaths = <String>[];
@@ -208,12 +221,12 @@ class PdfService {
     if (compact.length < 40) return false;
     int cleanChars = 0;
     for (final unit in compact.codeUnits) {
-      if ((unit >= 0x20 && unit <= 0x7E) || unit >= 0x0100) {
+      if ((unit >= 0x20 && unit <= 0x7E) || unit >= 0xA0) {
         cleanChars++;
       }
     }
     if (cleanChars / compact.length < 0.80) return false;
-    final words = RegExp(r'[A-Za-z0-9]{2,}').allMatches(text).length;
+    final words = RegExp(r'[\p{L}\p{N}]{2,}', unicode: true).allMatches(text).length;
     return words >= 5;
   }
 
@@ -426,23 +439,35 @@ class PdfService {
   }
 
   String _unescapePdfString(String str) {
-    // Handle octal escapes like \040
-    var result = str.replaceAllMapped(RegExp(r'\\([0-7]{1,3})'), (m) {
-      final code = int.tryParse(m.group(1)!, radix: 8);
-      if (code != null && code >= 0x09 && code <= 0xFF) {
-        return String.fromCharCode(code);
+    // Single-pass escape decoder so \\n becomes literal \n instead of \<newline>
+    return str.replaceAllMapped(RegExp(r'\\(\r\n|\n|[0-7]{1,3}|.)'), (m) {
+      final token = m.group(1)!;
+      if (token == '\r\n' || token == '\n') return '';
+      switch (token) {
+        case 'n':
+          return '\n';
+        case 'r':
+          return '\r';
+        case 't':
+          return '\t';
+        case 'b':
+          return '\b';
+        case 'f':
+          return '\f';
+        case '(':
+          return '(';
+        case ')':
+          return ')';
+        case r'\':
+          return r'\';
+        default:
+          final code = int.tryParse(token, radix: 8);
+          if (code != null && code >= 0x09 && code <= 0xFF) {
+            return String.fromCharCode(code);
+          }
+          return token;
       }
-      return '';
     });
-    return result
-        .replaceAll('\\\r\n', '')
-        .replaceAll('\\\n', '')
-        .replaceAll(r'\n', '\n')
-        .replaceAll(r'\r', '\r')
-        .replaceAll(r'\t', '\t')
-        .replaceAll(r'\(', '(')
-        .replaceAll(r'\)', ')')
-        .replaceAll(r'\\', r'\');
   }
 
   String _cleanExtractedText(String text) {
@@ -559,6 +584,7 @@ class PdfService {
 
     doc.addPage(
       pw.MultiPage(
+        maxPages: 1000,
         pageFormat: pageFormat,
         margin: const pw.EdgeInsets.all(72), // 1-inch standard print margin
         header: (pw.Context context) {
@@ -660,9 +686,13 @@ class PdfService {
 
     for (final bytes in imageBytesList) {
       final img = img_lib.decodeImage(bytes);
-      final double width = (img != null && img.width > 0) ? img.width.toDouble() : PdfPageFormat.a4.width;
-      final double height = (img != null && img.height > 0) ? img.height.toDouble() : PdfPageFormat.a4.height;
-      final pageFormat = PdfPageFormat(width, height);
+      PdfPageFormat pageFormat = PdfPageFormat.letter;
+      if (img != null && img.width > 0 && img.height > 0) {
+        // Fit to Letter-width (612pt) preserving aspect ratio rather than using raw pixels as points
+        const double maxWidthPt = 612.0;
+        final double scale = img.width > maxWidthPt ? (maxWidthPt / img.width) : 1.0;
+        pageFormat = PdfPageFormat(img.width * scale, img.height * scale);
+      }
 
       final pdfImage = pw.MemoryImage(bytes);
       doc.addPage(

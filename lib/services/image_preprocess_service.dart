@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 
@@ -27,37 +28,35 @@ class ImagePreprocessService {
     int? cropIndex,
   }) async {
     try {
+      if (box2d.length < 4) return null;
       final file = File(sourceImagePath);
       if (!await file.exists()) return null;
 
+      final yminNorm = box2d[0].clamp(0, 1000);
+      final xminNorm = box2d[1].clamp(0, 1000);
+      final ymaxNorm = box2d[2].clamp(0, 1000);
+      final xmaxNorm = box2d[3].clamp(0, 1000);
+      if (xmaxNorm <= xminNorm || ymaxNorm <= yminNorm) return null;
+
       final bytes = await file.readAsBytes();
-      final image = img.decodeImage(bytes);
-      if (image == null) return null;
+      final result = await Isolate.run<({List<int> pngBytes, int width, int height})?>(() {
+        final decoded = img.decodeImage(bytes);
+        if (decoded == null) return null;
+        final image = img.bakeOrientation(decoded);
 
-      if (box2d.length < 4) return null;
+        final imgW = image.width;
+        final imgH = image.height;
+        final x = ((xminNorm / 1000.0) * imgW).round().clamp(0, imgW - 1);
+        final y = ((yminNorm / 1000.0) * imgH).round().clamp(0, imgH - 1);
+        final right = ((xmaxNorm / 1000.0) * imgW).round().clamp(x + 1, imgW);
+        final bottom = ((ymaxNorm / 1000.0) * imgH).round().clamp(y + 1, imgH);
+        final w = right - x;
+        final h = bottom - y;
 
-      final yminNorm = box2d[0];
-      final xminNorm = box2d[1];
-      final ymaxNorm = box2d[2];
-      final xmaxNorm = box2d[3];
-
-      // Convert 0-1000 normalized grid to actual pixel coordinates
-      final imgW = image.width;
-      final imgH = image.height;
-
-      var x = ((xminNorm / 1000.0) * imgW).round().clamp(0, imgW - 1);
-      var y = ((yminNorm / 1000.0) * imgH).round().clamp(0, imgH - 1);
-      var w = (((xmaxNorm - xminNorm) / 1000.0) * imgW).round().clamp(1, imgW - x);
-      var h = (((ymaxNorm - yminNorm) / 1000.0) * imgH).round().clamp(1, imgH - y);
-
-      // Crop artwork
-      final cropped = img.copyCrop(
-        image,
-        x: x,
-        y: y,
-        width: w,
-        height: h,
-      );
+        final cropped = img.copyCrop(image, x: x, y: y, width: w, height: h);
+        return (pngBytes: img.encodePng(cropped), width: w, height: h);
+      });
+      if (result == null) return null;
 
       final outDir = Directory(outputDirectory);
       if (!await outDir.exists()) {
@@ -69,21 +68,21 @@ class ImagePreprocessService {
       final outFileName = '$sourceBase$indexSuffix.png';
       final outPath = p.join(outputDirectory, outFileName);
 
-      final pngBytes = img.encodePng(cropped);
-      await File(outPath).writeAsBytes(pngBytes);
+      await File(outPath).writeAsBytes(result.pngBytes);
 
       return CroppedArtworkResult(
         croppedFilePath: outPath,
         label: label ?? 'Sketch',
-        width: w,
-        height: h,
+        width: result.width,
+        height: result.height,
       );
     } catch (_) {
       return null;
     }
   }
 
-  /// Enhances paper journal photos by boosting contrast and reducing background paper grain
+  /// Enhances paper journal photos by boosting contrast and reducing background paper grain.
+  /// Preserves EXIF orientation and encodes to JPEG/PNG matching [outputImagePath]'s extension.
   static Future<String?> enhancePaperContrast({
     required String inputImagePath,
     required String outputImagePath,
@@ -93,23 +92,30 @@ class ImagePreprocessService {
       if (!await file.exists()) return null;
 
       final bytes = await file.readAsBytes();
-      final image = img.decodeImage(bytes);
-      if (image == null) return null;
+      final outExt = p.extension(outputImagePath).toLowerCase();
+      final useJpeg = outExt == '.jpg' || outExt == '.jpeg';
 
-      // Enhance contrast so ink/pencil strokes pop over paper grain
-      final enhanced = img.adjustColor(
-        image,
-        contrast: 1.35,
-        brightness: 1.05,
-      );
+      final encodedBytes = await Isolate.run<List<int>?>(() {
+        final decoded = img.decodeImage(bytes);
+        if (decoded == null) return null;
+        final oriented = img.bakeOrientation(decoded);
+
+        final enhanced = img.adjustColor(
+          oriented,
+          contrast: 1.35,
+          brightness: 1.05,
+        );
+
+        return useJpeg ? img.encodeJpg(enhanced, quality: 92) : img.encodePng(enhanced);
+      });
+      if (encodedBytes == null) return null;
 
       final outDir = Directory(p.dirname(outputImagePath));
       if (!await outDir.exists()) {
         await outDir.create(recursive: true);
       }
 
-      final pngBytes = img.encodePng(enhanced);
-      await File(outputImagePath).writeAsBytes(pngBytes);
+      await File(outputImagePath).writeAsBytes(encodedBytes);
 
       return outputImagePath;
     } catch (_) {

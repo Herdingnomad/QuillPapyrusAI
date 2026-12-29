@@ -88,8 +88,17 @@ class LiteRtLmBridge(
             "disposeConversation" -> handleDisposeConversation(call, result)
             "sendMessage" -> handleSendMessage(call, result)
             "startMessageStream" -> handleStartMessageStream(call, result)
+            "cancelMessageStream" -> handleCancelMessageStream(call, result)
             else -> result.notImplemented()
         }
+    }
+
+    private fun handleCancelMessageStream(call: MethodCall, result: MethodChannel.Result) {
+        val convId = call.argument<String>("conversationId")
+        if (convId != null) {
+            activeStreamJobs.remove(convId)?.cancel()
+        }
+        result.success(null)
     }
 
     private fun handleCreateEngine(call: MethodCall, result: MethodChannel.Result) {
@@ -299,6 +308,15 @@ class LiteRtLmBridge(
                     withContext(Dispatchers.Main) {
                         result.success(null)
                     }
+                }
+                withContext(Dispatchers.Main) {
+                    eventSink?.success(
+                        mapOf(
+                            "conversationId" to convId,
+                            "text" to "",
+                            "done" to true,
+                        )
+                    )
                 }
                 throw e
             } catch (e: Exception) {

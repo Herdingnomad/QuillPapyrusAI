@@ -17,7 +17,8 @@ class WikilinkMatch {
 }
 
 class WikilinkService {
-  static final RegExp _wikilinkExp = RegExp(r'\[\[(.*?)(?:\|(.*?))?\]\]');
+  // Negative lookbehind prevents matching inside ![[media]] embeds
+  static final RegExp _wikilinkExp = RegExp(r'(?<!\!)\[\[(.*?)(?:\|(.*?))?\]\]');
   static final RegExp _mediaWikilinkExp = RegExp(r'!\[\[(.*?)(?:\|(.*?))?\]\]');
 
   static List<WikilinkMatch> findWikilinks(String content) {
@@ -55,29 +56,46 @@ class WikilinkService {
         lower.endsWith('.jpeg') ||
         lower.endsWith('.webp') ||
         lower.endsWith('.gif') ||
+        lower.endsWith('.svg') ||
         lower.endsWith('.m4a') ||
         lower.endsWith('.aac') ||
         lower.endsWith('.wav') ||
         lower.endsWith('.mp3') ||
-        lower.endsWith('.ogg');
+        lower.endsWith('.ogg') ||
+        lower.endsWith('.flac');
   }
 
   static String? resolveWikilink(String target, FileNode workspaceRoot) {
-    final cleanTarget = target.trim();
-    String searchName = cleanTarget.toLowerCase();
+    // Strip optional #heading anchor
+    final withoutAnchor = target.split('#').first.trim();
+    if (withoutAnchor.isEmpty) return null;
 
-    // Only append .md if no extension is present
-    if (!searchName.contains('.')) {
-      searchName += '.md';
-    }
+    final normalizedTarget = withoutAnchor.replaceAll(r'\', '/').toLowerCase();
+    final hasSlash = normalizedTarget.contains('/');
+
+    final candidates = <String>{
+      normalizedTarget,
+      if (!normalizedTarget.endsWith('.md')) '$normalizedTarget.md',
+      if (!normalizedTarget.endsWith('.markdown')) '$normalizedTarget.markdown',
+      if (!normalizedTarget.endsWith('.textbundle')) '$normalizedTarget.textbundle',
+    };
 
     FileNode? findMatch(FileNode node) {
-      if (!node.isDirectory && node.name.toLowerCase() == searchName) {
-        return node;
+      final isDoc = !node.isDirectory || node.isTextBundle;
+      if (isDoc) {
+        final nodeName = node.name.toLowerCase();
+        final nodePath = node.path.replaceAll(r'\', '/').toLowerCase();
+        if (hasSlash) {
+          if (candidates.contains(nodePath)) return node;
+        } else {
+          if (candidates.contains(nodeName)) return node;
+        }
       }
-      for (final child in node.children) {
-        final match = findMatch(child);
-        if (match != null) return match;
+      if (node.isDirectory && !node.isTextBundle) {
+        for (final child in node.children) {
+          final match = findMatch(child);
+          if (match != null) return match;
+        }
       }
       return null;
     }
@@ -93,7 +111,8 @@ class WikilinkService {
       final resolvedUri = resolveWikilink(target, workspaceRoot);
 
       if (resolvedUri != null) {
-        return '[$display]($resolvedUri)';
+        final safeUri = resolvedUri.replaceAll(r'\', '/').replaceAll(' ', '%20');
+        return '[$display]($safeUri)';
       } else {
         return '<span class="unresolved-wikilink">$display</span>';
       }

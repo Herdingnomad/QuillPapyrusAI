@@ -63,7 +63,75 @@ class NativeLiteRtBridge {
     return id;
   }
 
+  static StreamSubscription<dynamic>? _sharedSub;
+  static final Map<String, StreamController<String>> _activeStreams = {};
+
+  static void _ensureSharedListener() {
+    if (_sharedSub != null) return;
+    _sharedSub = _eventChannel.receiveBroadcastStream().listen(
+      (event) {
+        if (event is Map) {
+          final eventConvId = event['conversationId']?.toString();
+          if (eventConvId == null) return;
+          final controller = _activeStreams[eventConvId];
+          if (controller == null) return;
+          final isDone = event['done'] == true;
+          final errorMsg = event['error']?.toString();
+          final text = event['text']?.toString() ?? '';
+          if (errorMsg != null && errorMsg.isNotEmpty) {
+            _activeStreams.remove(eventConvId);
+            if (!controller.isClosed) {
+              controller.addError(StateError(errorMsg));
+              controller.close();
+            }
+            _maybeCleanupSharedListener();
+            return;
+          }
+          if (text.isNotEmpty && !controller.isClosed) {
+            controller.add(text);
+          }
+          if (isDone) {
+            _activeStreams.remove(eventConvId);
+            if (!controller.isClosed) controller.close();
+            _maybeCleanupSharedListener();
+          }
+        }
+      },
+      onError: (Object err, StackTrace st) {
+        final controllers = _activeStreams.values.toList();
+        _activeStreams.clear();
+        for (final controller in controllers) {
+          if (!controller.isClosed) {
+            controller.addError(err, st);
+            controller.close();
+          }
+        }
+        _maybeCleanupSharedListener();
+      },
+      onDone: () {
+        final controllers = _activeStreams.values.toList();
+        _activeStreams.clear();
+        for (final controller in controllers) {
+          if (!controller.isClosed) controller.close();
+        }
+        _sharedSub = null;
+      },
+    );
+  }
+
+  static void _maybeCleanupSharedListener() {
+    if (_activeStreams.isEmpty) {
+      _sharedSub?.cancel();
+      _sharedSub = null;
+    }
+  }
+
   Future<void> disposeConversation(String conversationId) async {
+    final active = _activeStreams.remove(conversationId);
+    if (active != null && !active.isClosed) {
+      await active.close();
+    }
+    _maybeCleanupSharedListener();
     await _methodChannel.invokeMethod(
       'disposeConversation',
       {'conversationId': conversationId},
@@ -88,51 +156,34 @@ class NativeLiteRtBridge {
     required List<Map<String, dynamic>> contents,
     bool enableThinking = false,
   }) {
-    final controller = StreamController<String>();
-    StreamSubscription<dynamic>? sub;
+    final prev = _activeStreams.remove(conversationId);
+    if (prev != null && !prev.isClosed) {
+      prev.close();
+    }
 
-    sub = _eventChannel.receiveBroadcastStream().listen(
-      (event) {
-        if (event is Map) {
-          final eventConvId = event['conversationId']?.toString();
-          if (eventConvId != null && eventConvId != conversationId) return;
-          final isDone = event['done'] == true;
-          final text = event['text']?.toString() ?? '';
-          if (text.isNotEmpty && !controller.isClosed) {
-            controller.add(text);
-          }
-          if (isDone) {
-            sub?.cancel();
-            if (!controller.isClosed) controller.close();
-          }
-        }
-      },
-      onError: (Object err, StackTrace st) {
-        if (!controller.isClosed) {
-          controller.addError(err, st);
-          controller.close();
-        }
-        sub?.cancel();
-      },
-      onDone: () {
-        if (!controller.isClosed) controller.close();
-      },
-    );
+    final controller = StreamController<String>();
+    _activeStreams[conversationId] = controller;
+    _ensureSharedListener();
 
     _methodChannel.invokeMethod('startMessageStream', {
       'conversationId': conversationId,
       'contents': contents,
       'enableThinking': enableThinking,
     }).catchError((Object err, StackTrace st) {
+      _activeStreams.remove(conversationId);
       if (!controller.isClosed) {
         controller.addError(err, st);
         controller.close();
       }
-      sub?.cancel();
+      _maybeCleanupSharedListener();
     });
 
     controller.onCancel = () {
-      sub?.cancel();
+      _activeStreams.remove(conversationId);
+      _maybeCleanupSharedListener();
+      _methodChannel
+          .invokeMethod('cancelMessageStream', {'conversationId': conversationId})
+          .catchError((_) {});
     };
 
     return controller.stream;

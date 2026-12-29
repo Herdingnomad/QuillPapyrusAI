@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
@@ -15,11 +16,31 @@ class DatabaseService {
   static final DatabaseService instance = DatabaseService._();
 
   Database? _database;
+  Future<Database>? _initFuture;
+  Zone? _initZone;
+  Future<void> _writingActivityQueue = Future<void>.value();
 
-  Future<Database> get database async {
-    if (_database != null) return _database!;
-    _database = await _initDatabase();
-    return _database!;
+  Future<Database> get database {
+    if (_database != null) return Future<Database>.value(_database!);
+    if (_initFuture != null && identical(_initZone, Zone.current)) {
+      return _initFuture!;
+    }
+    _initZone = Zone.current;
+    return _initFuture = _openDatabaseSafely();
+  }
+
+  Future<Database> _openDatabaseSafely() async {
+    try {
+      final db = await _initDatabase();
+      _database = db;
+      return db;
+    } catch (_) {
+      if (identical(_initZone, Zone.current)) {
+        _initFuture = null;
+        _initZone = null;
+      }
+      rethrow;
+    }
   }
 
   Future<Database> _initDatabase() async {
@@ -29,7 +50,10 @@ class DatabaseService {
 
       final db = await openDatabase(
         path,
-        version: 2,
+        version: 3,
+        onConfigure: (db) async {
+          await db.execute('PRAGMA foreign_keys = ON');
+        },
         onCreate: _onCreate,
         onUpgrade: _onUpgrade,
       );
@@ -39,7 +63,10 @@ class DatabaseService {
       // In-memory fallback if disk DB fails
       final db = await openDatabase(
         inMemoryDatabasePath,
-        version: 2,
+        version: 3,
+        onConfigure: (db) async {
+          await db.execute('PRAGMA foreign_keys = ON');
+        },
         onCreate: _onCreate,
         onUpgrade: _onUpgrade,
       );
@@ -53,6 +80,11 @@ class DatabaseService {
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 3) {
+      try {
+        await db.execute('DROP TABLE IF EXISTS workspace_index');
+      } catch (_) {}
+    }
     await _ensureAllTablesExist(db);
   }
 
@@ -79,6 +111,14 @@ class DatabaseService {
         )
       ''');
 
+      // Ensure workspace_index includes the topics column (recreate derived FTS cache if outdated)
+      try {
+        final cols = await db.rawQuery('PRAGMA table_info(workspace_index)');
+        if (cols.isNotEmpty && !cols.any((c) => c['name'] == 'topics')) {
+          await db.execute('DROP TABLE IF EXISTS workspace_index');
+        }
+      } catch (_) {}
+
       try {
         await db.execute('''
           CREATE VIRTUAL TABLE IF NOT EXISTS workspace_index USING fts5(
@@ -87,7 +127,8 @@ class DatabaseService {
             parent_folder,
             heading_context,
             content,
-            tags
+            tags,
+            topics
           )
         ''');
       } catch (_) {
@@ -98,7 +139,8 @@ class DatabaseService {
             parent_folder TEXT,
             heading_context TEXT,
             content TEXT,
-            tags TEXT
+            tags TEXT,
+            topics TEXT
           )
         ''');
       }
@@ -373,6 +415,7 @@ class DatabaseService {
     required String headingContext,
     required String content,
     required String tags,
+    String topics = '',
   }) async {
     try {
       final db = await database;
@@ -385,10 +428,29 @@ class DatabaseService {
           'heading_context': headingContext,
           'content': content,
           'tags': tags,
+          'topics': topics,
         },
       );
     } catch (_) {}
   }
+
+  Future<void> replaceFileInWorkspaceIndex(
+    String fileUri,
+    List<Map<String, Object?>> rows,
+  ) async {
+    try {
+      final db = await database;
+      await db.transaction((txn) async {
+        await txn.delete('workspace_index', where: 'file_uri = ?', whereArgs: [fileUri]);
+        for (final row in rows) {
+          await txn.insert('workspace_index', row);
+        }
+      });
+    } catch (_) {}
+  }
+
+  static String _escapeLike(String input) =>
+      input.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_');
 
   Future<List<Map<String, dynamic>>> searchWorkspace(String query, {String? parentFolder}) async {
     try {
@@ -396,16 +458,20 @@ class DatabaseService {
       final clean = query.trim();
       if (clean.isEmpty) return [];
 
-      String sql = "SELECT * FROM workspace_index WHERE content LIKE ? OR heading_context LIKE ? OR file_name LIKE ?";
-      List<dynamic> args = ['%$clean%', '%$clean%', '%$clean%'];
+      final escaped = _escapeLike(clean);
+      String sql =
+          "SELECT * FROM workspace_index WHERE (content LIKE ? ESCAPE '\\' OR heading_context LIKE ? ESCAPE '\\' OR file_name LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR topics LIKE ? ESCAPE '\\')";
+      List<dynamic> args = ['%$escaped%', '%$escaped%', '%$escaped%', '%$escaped%', '%$escaped%'];
 
       if (parentFolder != null &&
           parentFolder.isNotEmpty &&
           parentFolder.toLowerCase() != 'all' &&
           parentFolder.toLowerCase() != 'root') {
-        sql += " AND (parent_folder = ? OR parent_folder LIKE ?)";
-        args.add(parentFolder);
-        args.add('$parentFolder/%');
+        final normFolder = parentFolder.replaceAll(r'\', '/');
+        final escapedFolder = _escapeLike(normFolder);
+        sql += " AND (REPLACE(parent_folder, '\\', '/') = ? OR REPLACE(parent_folder, '\\', '/') LIKE ? ESCAPE '\\')";
+        args.add(normFolder);
+        args.add('$escapedFolder/%');
       }
 
       return await db.rawQuery(sql, args);
@@ -658,36 +724,39 @@ class DatabaseService {
     required int wordsAdded,
     required int wordsDeleted,
     int durationSeconds = 0,
-  }) async {
-    final now = DateTime.now();
-    final today = _formatDate(now);
-    try {
-      final db = await database;
-      final existing = await getTodaySession();
-      if (existing != null) {
-        final updated = WritingSession(
-          id: existing.id,
-          date: today,
-          wordsWritten: existing.wordsWritten + wordsAdded,
-          wordsDeleted: existing.wordsDeleted + wordsDeleted,
-          netWords: existing.netWords + (wordsAdded - wordsDeleted),
-          durationSeconds: existing.durationSeconds + durationSeconds,
-          lastActive: now,
-        );
-        await db.update('writing_sessions', updated.toMap(), where: 'id = ?', whereArgs: [existing.id]);
-      } else {
-        final session = WritingSession(
-          id: 'session_${now.millisecondsSinceEpoch}',
-          date: today,
-          wordsWritten: wordsAdded,
-          wordsDeleted: wordsDeleted,
-          netWords: wordsAdded - wordsDeleted,
-          durationSeconds: durationSeconds,
-          lastActive: now,
-        );
-        await db.insert('writing_sessions', session.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
-      }
-    } catch (_) {}
+  }) {
+    _writingActivityQueue = _writingActivityQueue.then((_) async {
+      final now = DateTime.now();
+      final today = _formatDate(now);
+      try {
+        final db = await database;
+        final existing = await getTodaySession();
+        if (existing != null) {
+          final updated = WritingSession(
+            id: existing.id,
+            date: today,
+            wordsWritten: existing.wordsWritten + wordsAdded,
+            wordsDeleted: existing.wordsDeleted + wordsDeleted,
+            netWords: existing.netWords + (wordsAdded - wordsDeleted),
+            durationSeconds: existing.durationSeconds + durationSeconds,
+            lastActive: now,
+          );
+          await db.update('writing_sessions', updated.toMap(), where: 'id = ?', whereArgs: [existing.id]);
+        } else {
+          final session = WritingSession(
+            id: 'session_${now.millisecondsSinceEpoch}',
+            date: today,
+            wordsWritten: wordsAdded,
+            wordsDeleted: wordsDeleted,
+            netWords: wordsAdded - wordsDeleted,
+            durationSeconds: durationSeconds,
+            lastActive: now,
+          );
+          await db.insert('writing_sessions', session.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+      } catch (_) {}
+    }).catchError((_) {});
+    return _writingActivityQueue;
   }
 
   Future<List<WritingSession>> getRecentSessions({int days = 14}) async {

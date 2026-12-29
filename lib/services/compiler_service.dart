@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'package:markdown/markdown.dart' as md;
 import 'package:quill_papyrus_ai/models/compiler_config.dart';
 import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/models/manuscript_metadata.dart';
+import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/pdf_service.dart';
 import 'package:quill_papyrus_ai/services/saf_storage_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 
 class CompiledDocument {
   final String content;
@@ -52,19 +55,20 @@ class CompilerService {
     }
   }
 
+  static const HtmlEscape _htmlEscape = HtmlEscape();
+
+  static String _escHtml(String input) => _htmlEscape.convert(input);
+
+  static String _escCss(String input) =>
+      input.replaceAll(r'\', r'\\').replaceAll('"', r'\"').replaceAll('\n', ' ').replaceAll('\r', '');
+
   /// Strips internal non-printing comments, CriticMarkup, and front-matter
   String sanitizeMarkdown(String input, CompilerConfig config) {
     var text = input;
 
-    // Strip frontmatter
+    // Strip line-anchored YAML frontmatter
     if (config.stripFrontmatter) {
-      final trimmed = text.trimLeft();
-      if (trimmed.startsWith('---')) {
-        final closeIdx = trimmed.indexOf('---', 3);
-        if (closeIdx != -1) {
-          text = trimmed.substring(closeIdx + 3).trimLeft();
-        }
-      }
+      text = FrontMatterService.stripFrontMatter(text);
     }
 
     // Strip HTML comments <!-- ... -->
@@ -77,13 +81,23 @@ class CompilerService {
       text = text.replaceAllMapped(RegExp(r'\{==([\s\S]*?)==\}'), (m) => m[1] ?? ''); // unwrap highlights
     }
 
-    // Strip revision markers and task tags
+    // Strip revision markers and task tags (avoid stripping dialogue like "What???")
     if (config.stripTodoMarkers) {
       text = text.replaceAll(RegExp(r'^\s*-\s*\[\s*\]\s*TODO.*$', multiLine: true), '');
-      text = text.replaceAll(RegExp(r'\b(TODO|FIXME|\?\?\?):?.*$', multiLine: true), '');
+      text = text.replaceAll(RegExp(r'(?:\b(?:TODO|FIXME)\b|(?:^|\s)\?\?\?):?.*$', multiLine: true), '');
     }
 
     return text.trim();
+  }
+
+  /// Resolves the readable markdown file URI for either a standalone file or a `.textbundle` package.
+  Future<String?> _resolveReadableUri(FileNode file) async {
+    if (file.isTextBundle) {
+      final mdFile = await TextBundleService.findMarkdownFile(file.uri);
+      return mdFile?.path;
+    }
+    if (file.isDirectory) return null;
+    return file.uri;
   }
 
   /// Compiles multiple files into a production artifact
@@ -97,9 +111,10 @@ class CompilerService {
 
     for (int i = 0; i < files.length; i++) {
       final file = files[i];
-      if (file.isDirectory) continue;
+      final targetUri = await _resolveReadableUri(file);
+      if (targetUri == null) continue;
 
-      final raw = await storage.readFile(file.uri);
+      final raw = await storage.readFile(targetUri);
       final meta = ManuscriptMetadata.extractFromMarkdown(raw, fallbackTitle: file.name);
       final sanitized = sanitizeMarkdown(raw, config);
       final words = sanitized.trim().isEmpty ? 0 : sanitized.trim().split(RegExp(r'\s+')).length;
@@ -126,7 +141,11 @@ class CompilerService {
         break;
     }
 
-    final sanitizedSlug = config.bookTitle.replaceAll(RegExp(r'[^\w\s-]'), '').trim().replaceAll(RegExp(r'\s+'), '_');
+    final rawSlug = config.bookTitle
+        .replaceAll(RegExp(r'[^\p{L}\p{N}\s-]', unicode: true), '')
+        .trim()
+        .replaceAll(RegExp(r'\s+'), '_');
+    final sanitizedSlug = rawSlug.isNotEmpty ? rawSlug : 'Manuscript';
     final fileName = '$sanitizedSlug${config.outputFormat.fileExtension}';
 
     return CompiledDocument(
@@ -156,12 +175,17 @@ class CompilerService {
       sb.writeln('> ${config.epigraph}\n\n---\n');
     }
 
-    for (final ch in chapters) {
+    for (int i = 0; i < chapters.length; i++) {
+      final ch = chapters[i];
       if (ch['title']!.isNotEmpty) {
         sb.writeln('# ${ch['title']}\n');
       }
       sb.writeln(ch['body']);
-      sb.writeln('\n\n${config.sceneDividerGlyph}\n\n');
+      if (i < chapters.length - 1) {
+        sb.writeln('\n\n${config.sceneDividerGlyph}\n\n');
+      } else {
+        sb.writeln('\n');
+      }
     }
 
     if (config.acknowledgments != null && config.acknowledgments!.isNotEmpty) {
@@ -180,12 +204,16 @@ class CompilerService {
 
   String _buildPrintPdfHtml(List<Map<String, String>> chapters, CompilerConfig config, int totalWords) {
     final sb = StringBuffer();
+    final safeTitleHtml = _escHtml(config.bookTitle);
+    final safeAuthorHtml = _escHtml(config.authorName);
+    final safeTitleCss = _escCss(config.bookTitle);
+    final safeAuthorCss = _escCss(config.authorName);
 
     sb.writeln('''<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>${config.bookTitle}</title>
+<title>$safeTitleHtml</title>
 <style>
   @page {
     size: 6in 9in;
@@ -196,7 +224,7 @@ class CompilerService {
     margin-left: 0.5in;
     margin-right: 0.75in; /* gutter */
     @top-left {
-      content: "${config.bookTitle}";
+      content: "$safeTitleCss";
       font-style: italic;
       font-size: 9pt;
       font-family: Georgia, serif;
@@ -211,7 +239,7 @@ class CompilerService {
     margin-left: 0.75in; /* gutter */
     margin-right: 0.5in;
     @top-right {
-      content: "${config.authorName}";
+      content: "$safeAuthorCss";
       font-style: italic;
       font-size: 9pt;
       font-family: Georgia, serif;
@@ -299,17 +327,25 @@ class CompilerService {
     // Title page
     if (config.includeTitlePage) {
       sb.writeln('''<div class="title-page">
-  <h1>${config.bookTitle}</h1>
-  ${config.subtitle != null && config.subtitle!.isNotEmpty ? '<div class="subtitle">${config.subtitle}</div>' : ''}
-  <div class="author">${config.authorName}</div>
+  <h1>$safeTitleHtml</h1>
+  ${config.subtitle != null && config.subtitle!.isNotEmpty ? '<div class="subtitle">${_escHtml(config.subtitle!)}</div>' : ''}
+  <div class="author">$safeAuthorHtml</div>
 </div>''');
+    }
+
+    if (config.dedication != null && config.dedication!.isNotEmpty) {
+      sb.writeln('<div class="title-page"><p style="text-indent:0;text-align:center;"><em>${_escHtml(config.dedication!)}</em></p></div>');
+    }
+
+    if (config.epigraph != null && config.epigraph!.isNotEmpty) {
+      sb.writeln('<div class="title-page"><blockquote>${_escHtml(config.epigraph!)}</blockquote></div>');
     }
 
     // Chapters
     for (final ch in chapters) {
       sb.writeln('<div class="chapter">');
       if (ch['title']!.isNotEmpty) {
-        sb.writeln('<h2 class="chapter-header">${ch['title']}</h2>');
+        sb.writeln('<h2 class="chapter-header">${_escHtml(ch['title']!)}</h2>');
       }
 
       final htmlBody = md.markdownToHtml(
@@ -320,6 +356,18 @@ class CompilerService {
       sb.writeln('</div>');
     }
 
+    if (config.acknowledgments != null && config.acknowledgments!.isNotEmpty) {
+      sb.writeln('<div class="chapter"><h2 class="chapter-header">Acknowledgments</h2>');
+      sb.writeln(md.markdownToHtml(config.acknowledgments!, extensionSet: md.ExtensionSet.gitHubFlavored));
+      sb.writeln('</div>');
+    }
+
+    if (config.aboutAuthor != null && config.aboutAuthor!.isNotEmpty) {
+      sb.writeln('<div class="chapter"><h2 class="chapter-header">About the Author</h2>');
+      sb.writeln(md.markdownToHtml(config.aboutAuthor!, extensionSet: md.ExtensionSet.gitHubFlavored));
+      sb.writeln('</div>');
+    }
+
     sb.writeln('</body></html>');
     return sb.toString();
   }
@@ -327,18 +375,22 @@ class CompilerService {
   String _buildStandardManuscriptHtml(List<Map<String, String>> chapters, CompilerConfig config, int totalWords) {
     final sb = StringBuffer();
     final wordCountApprox = ((totalWords + 50) ~/ 100) * 100;
+    final safeTitleHtml = _escHtml(config.bookTitle);
+    final safeAuthorHtml = _escHtml(config.authorName);
+    final safeTitleCss = _escCss(config.bookTitle);
+    final safeAuthorCss = _escCss(config.authorName);
 
     sb.writeln('''<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>${config.bookTitle} - Manuscript</title>
+<title>$safeTitleHtml - Manuscript</title>
 <style>
   @page {
     size: 8.5in 11in;
     margin: 1in;
     @top-right {
-      content: "${config.authorName} / ${config.bookTitle} / " counter(page);
+      content: "$safeAuthorCss / $safeTitleCss / " counter(page);
       font-family: "Courier New", Courier, monospace;
       font-size: 12pt;
     }
@@ -377,19 +429,25 @@ class CompilerService {
 </style>
 </head>
 <body>
-<div class="header-block">
-  ${config.authorName}<br>
+''');
+
+    if (config.includeTitlePage) {
+      sb.writeln('''<div class="header-block">
+  $safeAuthorHtml<br>
   Approx. $wordCountApprox words
 </div>
 <div class="title-block">
-  <strong>${config.bookTitle.toUpperCase()}</strong><br>
+  <strong>${safeTitleHtml.toUpperCase()}</strong><br>
+  ${config.subtitle != null && config.subtitle!.isNotEmpty ? '${_escHtml(config.subtitle!)}<br>' : ''}
   by<br>
-  ${config.authorName}
-</div>
-''');
+  $safeAuthorHtml
+</div>''');
+    }
 
     for (final ch in chapters) {
-      sb.writeln('<div class="chapter-break"><strong>${ch['title']!.toUpperCase()}</strong></div>');
+      if (ch['title']!.isNotEmpty) {
+        sb.writeln('<div class="chapter-break"><strong>${_escHtml(ch['title']!).toUpperCase()}</strong></div>');
+      }
       final htmlBody = md.markdownToHtml(
         ch['body']!,
         extensionSet: md.ExtensionSet.gitHubFlavored,
@@ -401,13 +459,15 @@ class CompilerService {
     return sb.toString();
   }
 
-  /// Prints a single manuscript file directly using the native print spooler
+  /// Prints a single manuscript file (or `.textbundle`) directly using the native print spooler
   Future<bool> printSingleFile({
     required FileNode file,
     required SafStorageService storage,
     CompilerConfig? config,
   }) async {
-    final rawContent = await storage.readFile(file.uri);
+    final targetUri = await _resolveReadableUri(file);
+    if (targetUri == null) return false;
+    final rawContent = await storage.readFile(targetUri);
     final conf = config ?? const CompilerConfig(bookTitle: 'Manuscript', authorName: 'Author');
     final sanitized = sanitizeMarkdown(rawContent, conf);
     final meta = ManuscriptMetadata.extractFromMarkdown(rawContent, fallbackTitle: file.name);
@@ -426,9 +486,14 @@ class CompilerService {
     CompilerConfig? config,
   }) async {
     final conf = config ?? const CompilerConfig(bookTitle: 'Manuscript', authorName: 'Author');
+    var printableContent = doc.content;
+    final trimmedLower = printableContent.trimLeft().toLowerCase();
+    if (trimmedLower.startsWith('<!doctype html') || trimmedLower.startsWith('<html')) {
+      printableContent = TextBundleService.htmlToMarkdown(printableContent);
+    }
     return await PdfService.instance.printDocument(
       title: conf.bookTitle.isNotEmpty ? conf.bookTitle : 'Manuscript',
-      content: doc.content,
+      content: printableContent,
       author: conf.authorName.isNotEmpty ? conf.authorName : 'Author',
       subtitle: conf.subtitle,
     );

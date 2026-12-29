@@ -277,19 +277,21 @@ class AiService {
 
   /// Checks if an HTTP OpenAI-compatible endpoint is responding (optionally with Bearer API key)
   static Future<bool> _checkEndpointResponding(Uri uri, {String apiKey = ''}) async {
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(milliseconds: 1200);
     try {
-      final client = HttpClient();
-      client.connectionTimeout = const Duration(milliseconds: 1200);
       final request = await client.getUrl(uri);
       if (apiKey.trim().isNotEmpty) {
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
       }
       final response = await request.close().timeout(const Duration(milliseconds: 1500));
       final status = response.statusCode;
-      client.close(force: true);
+      await response.drain<void>();
       return status == 200;
     } catch (_) {
       return false;
+    } finally {
+      client.close(force: true);
     }
   }
 
@@ -636,9 +638,11 @@ class AiService {
     if (_isModelLoading) return false;
 
     _isModelLoading = true;
+    _lastLoadError = null;
     try {
       final file = File(modelPath);
       if (!await file.exists()) {
+        _lastLoadError = 'Model file not found: $modelPath';
         _isModelLoading = false;
         return false;
       }
@@ -651,10 +655,12 @@ class AiService {
             sampleBytes[1] != 0x47 ||
             sampleBytes[2] != 0x55 ||
             sampleBytes[3] != 0x46) {
+          _lastLoadError = 'Invalid GGUF header in $modelPath';
           _isModelLoading = false;
           return false;
         }
-      } catch (_) {
+      } catch (e) {
+        _lastLoadError = 'Failed to read GGUF header: $e';
         _isModelLoading = false;
         return false;
       }
@@ -671,13 +677,14 @@ class AiService {
 
       final serverExe = findWindowsLlamaServer();
       if (serverExe == null) {
+        _lastLoadError = 'llama-server executable not found';
         _isModelLoading = false;
         return false;
       }
 
       _windowsServerPort = defaultWindowsPort;
       final mmprojPath = findCompanionMmprojFile(modelPath);
-      _windowsServerProcess = await Process.start(
+      final proc = await Process.start(
         serverExe,
         [
           '-m', modelPath,
@@ -688,12 +695,23 @@ class AiService {
         ],
         mode: ProcessStartMode.normal,
       );
+      _windowsServerProcess = proc;
 
-      _windowsServerProcess!.exitCode.then((code) {
-        if (_loadedModelPath == modelPath) {
+      // Drain stdout/stderr continuously so OS pipe buffers (4 KB on Windows) never deadlock llama-server
+      unawaited(proc.stdout.drain<void>().catchError((_) {}));
+      unawaited(proc.stderr.drain<void>().catchError((_) {}));
+
+      bool processExited = false;
+      int? exitCodeValue;
+      proc.exitCode.then((code) {
+        processExited = true;
+        exitCodeValue = code;
+        if (_windowsServerProcess == proc) {
           _windowsServerProcess = null;
-          _loadedModelPath = null;
-          _loadedContextSize = null;
+          if (_loadedModelPath == modelPath) {
+            _loadedModelPath = null;
+            _loadedContextSize = null;
+          }
         }
       });
 
@@ -701,17 +719,29 @@ class AiService {
       final stopwatch = Stopwatch()..start();
       while (stopwatch.elapsedMilliseconds < 30000) {
         await Future.delayed(const Duration(milliseconds: 300));
+        if (processExited) {
+          _lastLoadError = 'llama-server exited early (code $exitCodeValue)';
+          _windowsServerProcess = null;
+          _isModelLoading = false;
+          return false;
+        }
         if (await _checkPortResponding(_windowsServerPort, '/health')) {
           _loadedModelPath = modelPath;
           _loadedContextSize = contextSize;
+          _isLmStudioConnected = false;
+          _lmStudioActiveModelId = null;
+          _lmStudioContextLength = null;
           _isModelLoading = false;
           return true;
         }
       }
 
       // Timed out starting server
-      _windowsServerProcess?.kill(ProcessSignal.sigterm);
-      _windowsServerProcess = null;
+      _lastLoadError = 'Timed out waiting for llama-server /health';
+      proc.kill(ProcessSignal.sigterm);
+      if (_windowsServerProcess == proc) {
+        _windowsServerProcess = null;
+      }
       _isModelLoading = false;
       return false;
     } catch (_) {
@@ -1195,7 +1225,7 @@ class AiService {
               if (e is File) {
                 final lower = e.path.toLowerCase();
                 final base = p.basename(lower);
-                if (lower.endsWith('.gguf') && !base.startsWith('mmproj-')) {
+                if (lower.endsWith('.gguf') && !base.contains('mmproj')) {
                   final canonical = p.normalize(e.path);
                   if (seenPaths.add(canonical.toLowerCase())) {
                     models.add(File(canonical));
@@ -1232,7 +1262,7 @@ class AiService {
         (f) {
           final lp = f.path.toLowerCase();
           final base = p.basename(lp);
-          return (lp.contains('4b') || lp.contains('4-e4b')) && !base.startsWith('mmproj-');
+          return (lp.contains('4b') || lp.contains('4-e4b')) && !base.contains('mmproj');
         },
         orElse: () => localFiles.first,
       );
@@ -1242,7 +1272,7 @@ class AiService {
         (f) {
           final lp = f.path.toLowerCase();
           final base = p.basename(lp);
-          return (lp.contains('2b') || lp.contains('4-e2b')) && !base.startsWith('mmproj-');
+          return (lp.contains('2b') || lp.contains('4-e2b')) && !base.contains('mmproj');
         },
         orElse: () => localFiles.first,
       );
@@ -1562,9 +1592,10 @@ class AiService {
             systemBuffer.write('\n\n$ragContext');
           }
 
-          // Dynamically scale KV-cache budgets; Force GPU caps context safely below the ~2K Adreno FP16 cliff.
+          // Dynamically scale KV-cache budgets using the requested config.contextSize
+          // (not stale _loadedContextSize) so lowering context never overflows the new KV cache.
           final isForceGpu = config.androidBackendMode == AndroidBackendMode.forceGpu;
-          final activeCtx = _loadedContextSize ?? config.contextSize;
+          final activeCtx = config.contextSize;
           final maxSystemChars = isForceGpu
               ? 3600
               : (activeCtx >= 16384 ? 24000 : (activeCtx >= 8192 ? 13500 : 6000));
@@ -1611,7 +1642,9 @@ class AiService {
 
           // Decide GPU vs CPU backend for Android LiteRT-LM (never affects OpenAI API endpoints)
           final imageTokenOverhead = validImages.length * 600;
-          final estimatedInputTokens = ((cumulativeChars + prompt.length) ~/ 4) + imageTokenOverhead;
+          final audioTokenOverhead = hasAudio ? 800 : 0;
+          final estimatedInputTokens =
+              ((cumulativeChars + prompt.length) ~/ 4) + imageTokenOverhead + audioTokenOverhead;
           bool preferCpu;
           switch (config.androidBackendMode) {
             case AndroidBackendMode.forceCpu:
@@ -1803,6 +1836,7 @@ class AiService {
                 const maxToolRounds = 5;
 
                 for (int round = 0; round <= maxToolRounds; round++) {
+                  if (_cancelRequested) break;
                   cumulativeChars += nextTurnPrompt.length;
                   final turnBuffer = StringBuffer();
                   String pendingTagTail = '';
@@ -1871,6 +1905,7 @@ class AiService {
                         '<find_by_tag',
                         '<get_current_datetime',
                         '<analyze_folder',
+                        '<transcribe_audio',
                       ];
                       final isToolStart = toolTagNames.any(lowerFromLt.startsWith);
                       final isToolPrefix = toolTagNames.any((t) => '$t>'.startsWith(lowerFromLt));
@@ -1892,6 +1927,8 @@ class AiService {
                       }
                     }
                   }
+
+                  if (_cancelRequested) break;
 
                   if (!insideToolBlock && pendingTagTail.isNotEmpty) {
                     final safeTail = DiffService.cleanSpecialTokens(pendingTagTail);
@@ -2197,6 +2234,8 @@ class AiService {
               }
             }
 
+            if (_cancelRequested) break;
+
             if (!insideToolBlock && pendingTagTail.isNotEmpty) {
               emittedAnythingThisTurn = true;
               receivedToken = true;
@@ -2209,6 +2248,7 @@ class AiService {
                 : null;
 
             if (toolCall != null && round < maxToolRounds) {
+              if (_cancelRequested) break;
               final exec = await _toolExecutor.execute(
                 call: toolCall,
                 workspaceRoot: workspaceRoot,
@@ -2336,8 +2376,8 @@ class AiService {
     messages.add({'role': 'system', 'content': systemWithRag.toString().trim()});
 
     if (conversationHistory != null && conversationHistory.isNotEmpty) {
-      final recentHistory = conversationHistory.length > 8
-          ? conversationHistory.sublist(conversationHistory.length - 8)
+      final recentHistory = conversationHistory.length > 14
+          ? conversationHistory.sublist(conversationHistory.length - 14)
           : conversationHistory;
       for (final msg in recentHistory) {
         final cleanContent = DiffService.repairMissingSpaces(DiffService.cleanSpecialTokens(msg.content)).trim();
@@ -2358,37 +2398,55 @@ class AiService {
         audioPath.isNotEmpty &&
         File(audioPath).existsSync();
 
-    if (hasAudio || validImages.isNotEmpty) {
-      final parts = <Map<String, dynamic>>[
-        {'type': 'text', 'text': cleanPrompt},
-      ];
-      for (final imgPath in validImages) {
-        final imgBytes = await File(imgPath).readAsBytes();
-        final ext = p.extension(imgPath).toLowerCase().replaceFirst('.', '');
-        final mime = ext == 'png'
-            ? 'image/png'
-            : (ext == 'webp' ? 'image/webp' : 'image/jpeg');
-        parts.add({
-          'type': 'image_url',
-          'image_url': {'url': 'data:$mime;base64,${base64Encode(imgBytes)}'},
-        });
+    String? tempConvertedAudioPath;
+    try {
+      if (hasAudio || validImages.isNotEmpty) {
+        final effectivePromptText = cleanPrompt.isNotEmpty
+            ? cleanPrompt
+            : (hasAudio
+                ? defaultAudioTranscriptionPrompt
+                : 'Describe and transcribe all visible text in this image accurately.');
+        final parts = <Map<String, dynamic>>[
+          {'type': 'text', 'text': effectivePromptText},
+        ];
+        for (final imgPath in validImages) {
+          final imgBytes = await File(imgPath).readAsBytes();
+          final ext = p.extension(imgPath).toLowerCase().replaceFirst('.', '');
+          final mime = ext == 'png'
+              ? 'image/png'
+              : (ext == 'webp' ? 'image/webp' : 'image/jpeg');
+          parts.add({
+            'type': 'image_url',
+            'image_url': {'url': 'data:$mime;base64,${base64Encode(imgBytes)}'},
+          });
+        }
+        if (hasAudio) {
+          final preparedPath = await _prepareDesktopAudioFile(audioPath);
+          if (preparedPath != audioPath) {
+            tempConvertedAudioPath = preparedPath;
+          }
+          final audioBytes = await File(preparedPath).readAsBytes();
+          final ext = p.extension(preparedPath).toLowerCase().replaceFirst('.', '');
+          final format = ext.isNotEmpty ? ext : 'wav';
+          parts.add({
+            'type': 'input_audio',
+            'input_audio': {
+              'data': base64Encode(audioBytes),
+              'format': format,
+            },
+          });
+        }
+        messages.add({'role': 'user', 'content': parts});
+      } else {
+        messages.add({'role': 'user', 'content': cleanPrompt});
       }
-      if (hasAudio) {
-        final preparedPath = await _prepareDesktopAudioFile(audioPath);
-        final audioBytes = await File(preparedPath).readAsBytes();
-        final ext = p.extension(preparedPath).toLowerCase().replaceFirst('.', '');
-        final format = ext.isNotEmpty ? ext : 'wav';
-        parts.add({
-          'type': 'input_audio',
-          'input_audio': {
-            'data': base64Encode(audioBytes),
-            'format': format,
-          },
-        });
+    } finally {
+      if (tempConvertedAudioPath != null) {
+        try {
+          final tmp = File(tempConvertedAudioPath);
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
       }
-      messages.add({'role': 'user', 'content': parts});
-    } else {
-      messages.add({'role': 'user', 'content': cleanPrompt});
     }
 
     final payload = <String, dynamic>{
@@ -2575,7 +2633,11 @@ class AiService {
     await for (final token in stream) {
       buffer.write(token);
     }
-    return DiffService.cleanSpecialTokens(buffer.toString());
+    final cleaned = DiffService.cleanSpecialTokens(buffer.toString()).trim();
+    if (cleaned.startsWith('⚠️')) {
+      return selectedText;
+    }
+    return cleaned;
   }
 
   /// Transcribes speech from an audio file into markdown text.
@@ -2720,6 +2782,7 @@ class AiService {
     if (imagePaths.isEmpty) return '';
     final sections = <String>[];
     for (int i = 0; i < imagePaths.length; i++) {
+      if (_cancelRequested) break;
       final imgPath = imagePaths[i];
       if (!await File(imgPath).exists()) continue;
       final buf = StringBuffer();
@@ -2730,12 +2793,14 @@ class AiService {
         ragEnabled: false,
         imagePaths: [imgPath],
       )) {
+        if (_cancelRequested) break;
         buf.write(token);
       }
+      if (_cancelRequested) break;
       final pageText = DiffService.trimRepetitionLoop(
         DiffService.cleanSpecialTokens(buf.toString()).trim(),
       );
-      if (pageText.isNotEmpty) {
+      if (pageText.isNotEmpty && !pageText.startsWith('⚠️')) {
         if (imagePaths.length > 1) {
           sections.add('## Page ${i + 1}\n\n$pageText');
         } else {
@@ -2751,6 +2816,7 @@ class AiService {
     File imageFile, {
     String? extractedText,
     int visionTokens = 280,
+    AiModelConfig config = const AiModelConfig(),
   }) async {
     final fileName = p.basename(imageFile.path);
     final promptSb = StringBuffer();
@@ -2774,7 +2840,13 @@ class AiService {
 
     try {
       final buffer = StringBuffer();
-      await for (final token in generateStream(prompt: prompt, ragEnabled: false)) {
+      final hasImage = await imageFile.exists();
+      await for (final token in generateStream(
+        prompt: prompt,
+        config: config,
+        ragEnabled: false,
+        imagePaths: hasImage ? [imageFile.path] : null,
+      )) {
         buffer.write(token);
       }
       final rawResponse = buffer.toString().trim();
@@ -3494,21 +3566,38 @@ STATUS: $docStatus''';
       final originalText = prompt.contains('Original Text to Process:\n')
           ? prompt.split('Original Text to Process:\n').last.trim()
           : prompt.split('Original Text:\n').last.trim();
-      if (prompt.startsWith('Action: grammar') || lower.contains('grammar') || lower.contains('spelling')) {
+      // Check explicit Action: prefixes first so words like "grammar" inside the text don't misroute
+      if (prompt.startsWith('Action: grammar')) {
         return _generateGrammarFix(originalText);
-      } else if (prompt.startsWith('Action: expand') || lower.contains('deepen and expand') || lower.contains('deepen')) {
+      } else if (prompt.startsWith('Action: expand')) {
         return _generateExpandedText(originalText);
-      } else if (prompt.startsWith('Action: summarize') || lower.contains('summarize the key points') || lower.contains('summarize to bullets')) {
+      } else if (prompt.startsWith('Action: summarize')) {
         return _generateSummary(originalText, originalText);
-      } else if (prompt.startsWith('Action: action_items') || lower.contains('extract and convert all tasks') || lower.contains('actionable checklist') || lower.contains('extract action items')) {
+      } else if (prompt.startsWith('Action: action_items')) {
         return _generateActionItems(originalText);
-      } else if (prompt.startsWith('Action: explain') || lower.contains('pedagogical breakdown') || lower.contains('explain and simplify') || lower.contains('explain this concept')) {
+      } else if (prompt.startsWith('Action: explain')) {
         return _generateExplanation(originalText);
-      } else if (prompt.startsWith('Action: table') || lower.contains('formatted markdown table') || lower.contains('convert to table')) {
+      } else if (prompt.startsWith('Action: table')) {
         return _generateTable(originalText);
-      } else if (prompt.startsWith('Action: outline') || lower.contains('structured markdown outline') || lower.contains('generate outline')) {
+      } else if (prompt.startsWith('Action: outline')) {
         return _generateOutline(originalText);
-      } else if (prompt.startsWith('Action: concise') || lower.contains('concise and punchy') || lower.contains('make concise')) {
+      } else if (prompt.startsWith('Action: concise')) {
+        return _generateConciseText(originalText);
+      } else if (lower.contains('grammar') || lower.contains('spelling')) {
+        return _generateGrammarFix(originalText);
+      } else if (lower.contains('deepen and expand') || lower.contains('deepen')) {
+        return _generateExpandedText(originalText);
+      } else if (lower.contains('summarize the key points') || lower.contains('summarize to bullets')) {
+        return _generateSummary(originalText, originalText);
+      } else if (lower.contains('extract and convert all tasks') || lower.contains('actionable checklist') || lower.contains('extract action items')) {
+        return _generateActionItems(originalText);
+      } else if (lower.contains('pedagogical breakdown') || lower.contains('explain and simplify') || lower.contains('explain this concept')) {
+        return _generateExplanation(originalText);
+      } else if (lower.contains('formatted markdown table') || lower.contains('convert to table')) {
+        return _generateTable(originalText);
+      } else if (lower.contains('structured markdown outline') || lower.contains('generate outline')) {
+        return _generateOutline(originalText);
+      } else if (lower.contains('concise and punchy') || lower.contains('make concise')) {
         return _generateConciseText(originalText);
       }
     }
@@ -3611,12 +3700,17 @@ $template
       RegExp(r'\bwhats\b', caseSensitive: false): "what's",
       RegExp(r'\btheres\b', caseSensitive: false): "there's",
       RegExp(r'\bheres\b', caseSensitive: false): "here's",
-      RegExp(r'\b([a-zA-Z]+)\s+\1\b', caseSensitive: false): r'$1',
     };
 
     for (final entry in replacements.entries) {
       fixed = fixed.replaceAll(entry.key, entry.value);
     }
+
+    // Deduplicate repeated consecutive words using replaceAllMapped (replaceAll doesn't expand $1)
+    fixed = fixed.replaceAllMapped(
+      RegExp(r'\b([a-zA-Z]+)\s+\1\b', caseSensitive: false),
+      (m) => m.group(1)!,
+    );
 
     fixed = fixed.replaceAllMapped(
       RegExp(r'(?:^|[.!?]\s+)([a-z])'),

@@ -298,13 +298,36 @@ Write tools (raw tags, no JSON escaping; only on explicit user request; format l
     }
     s = escapedBuf.toString();
 
-    // Fix common mismatched closing brackets like `"}]` or `"]` instead of `"}}`
-    if (s.endsWith('"}]')) {
-      s = '${s.substring(0, s.length - 1)}}';
-    } else if (s.endsWith('"]')) {
-      s = '${s.substring(0, s.length - 1)}}}';
-    } else if (s.endsWith(']')) {
-      s = '${s.substring(0, s.length - 1)}}';
+    // Fix common mismatched closing brackets like `"}]` or `"]` instead of `"}}`,
+    // only when there are no open array brackets `[`
+    int openBrackets = 0;
+    inString = false;
+    escaped = false;
+    for (int i = 0; i < s.length; i++) {
+      final ch = s[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch == r'\') {
+        if (inString) escaped = true;
+        continue;
+      }
+      if (ch == '"') {
+        inString = !inString;
+      } else if (!inString) {
+        if (ch == '[') openBrackets++;
+        if (ch == ']') openBrackets--;
+      }
+    }
+    if (openBrackets < 0) {
+      if (s.endsWith('"}]')) {
+        s = '${s.substring(0, s.length - 1)}}';
+      } else if (s.endsWith('"]')) {
+        s = '${s.substring(0, s.length - 1)}}}';
+      } else if (s.endsWith(']')) {
+        s = '${s.substring(0, s.length - 1)}}';
+      }
     }
 
     // Balance unclosed quotes and curly braces
@@ -355,13 +378,22 @@ Write tools (raw tags, no JSON escaping; only on explicit user request; format l
         .replaceFirst(RegExp(r'"\s*[\}\]]+\s*(?:</tool_call>)?\s*$'), '')
         .replaceFirst(RegExp(r'"\s*$'), '');
 
-    final unescaped = contentRaw
-        .replaceAll(r'\n', '\n')
-        .replaceAll(r'\r', '')
-        .replaceAll(r'\t', '\t')
-        .replaceAll(r'\"', '"')
-        .replaceAll(r'\\', r'\')
-        .trim();
+    final unescaped = contentRaw.replaceAllMapped(RegExp(r'\\(.)'), (m) {
+      switch (m.group(1)!) {
+        case 'n':
+          return '\n';
+        case 'r':
+          return '';
+        case 't':
+          return '\t';
+        case '"':
+          return '"';
+        case r'\':
+          return r'\';
+        default:
+          return m.group(0)!;
+      }
+    }).trim();
 
     if (pathArg.isEmpty || unescaped.isEmpty) return null;
     return ParsedToolCall(
@@ -382,17 +414,22 @@ Write tools (raw tags, no JSON escaping; only on explicit user request; format l
   }
 
   /// Returns a clean user-facing relative path for [file] inside [workspaceRoot].
-  /// For files inside a `.textbundle`, returns the `.textbundle` directory's relative path.
+  /// For the primary text file inside a `.textbundle`, returns the `.textbundle` directory's relative path;
+  /// for media/assets inside `<bundle>.textbundle/assets/`, preserves the full relative path so assets remain visible.
   static String _displayRelPath(File file, String workspaceRoot) {
     final bundleRoot = TextBundleService.bundleRootForFile(file.path);
-    final targetPath = bundleRoot ?? file.path;
+    final isBundleAsset = bundleRoot != null &&
+        !p.equals(p.dirname(file.path), bundleRoot);
+    final targetPath = (bundleRoot != null && !isBundleAsset) ? bundleRoot : file.path;
     return p.relative(targetPath, from: workspaceRoot).replaceAll(r'\', '/');
   }
 
-  /// Returns the user-facing name for [file] (the `.textbundle` folder name when inside a bundle).
+  /// Returns the user-facing name for [file] (the `.textbundle` folder name for primary text files inside a bundle).
   static String _displayFileName(File file) {
     final bundleRoot = TextBundleService.bundleRootForFile(file.path);
-    return p.basename(bundleRoot ?? file.path);
+    final isBundleAsset = bundleRoot != null &&
+        !p.equals(p.dirname(file.path), bundleRoot);
+    return p.basename((bundleRoot != null && !isBundleAsset) ? bundleRoot : file.path);
   }
 
   /// Returns the parent folder name for indexing [file] (the bundle's parent folder when inside a bundle).
@@ -727,13 +764,13 @@ Write tools (raw tags, no JSON escaping; only on explicit user request; format l
     try {
       final parentFilter = baseDir.path == workspaceRoot
           ? null
-          : p.basename(baseDir.path);
-      final cleanQuery = query.replaceAll(RegExp(r'[^\w\s]'), ' ').trim();
+          : p.relative(baseDir.path, from: workspaceRoot).replaceAll(r'\', '/');
+      final cleanQuery = query.replaceAll(RegExp(r'[^\p{L}\p{N}\s]', unicode: true), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
       if (cleanQuery.isNotEmpty) {
         final indexed = await _indexer.search(cleanQuery, parentFolder: parentFilter);
         for (final item in indexed.take(10)) {
-          final rel = item.fileUri.startsWith(workspaceRoot)
-              ? p.relative(item.fileUri, from: workspaceRoot).replaceAll(r'\', '/')
+          final rel = p.isWithin(workspaceRoot, item.fileUri)
+              ? _displayRelPath(File(item.fileUri), workspaceRoot)
               : item.fileName;
           seenFiles.add(rel.toLowerCase());
           final snippet = item.snippet.length > 350
@@ -825,13 +862,13 @@ Write tools (raw tags, no JSON escaping; only on explicit user request; format l
           maxChars: maxChars,
           maxVisionPages: 4,
         );
-        if (!pdfRes.usedVisionFallback && pdfRes.text.trim().isNotEmpty) {
-          return '=== $rel (PDF text) ===\n${pdfRes.text}';
-        }
-        if (pdfRes.usedVisionFallback &&
-            pdfRes.fallbackImagePaths.isNotEmpty &&
-            imageTranscriber != null) {
-          try {
+        try {
+          if (!pdfRes.usedVisionFallback && pdfRes.text.trim().isNotEmpty) {
+            return '=== $rel (PDF text) ===\n${pdfRes.text}';
+          }
+          if (pdfRes.usedVisionFallback &&
+              pdfRes.fallbackImagePaths.isNotEmpty &&
+              imageTranscriber != null) {
             final transcribed = (await imageTranscriber(pdfRes.fallbackImagePaths, rel)).trim();
             if (transcribed.isNotEmpty) {
               if (transcribed.length > maxChars) {
@@ -840,13 +877,13 @@ Write tools (raw tags, no JSON escaping; only on explicit user request; format l
               }
               return '=== $rel (Scanned PDF — Vision OCR) ===\n$transcribed';
             }
-          } finally {
-            for (final tmpPath in pdfRes.fallbackImagePaths) {
-              try {
-                final f = File(tmpPath);
-                if (await f.exists()) await f.delete();
-              } catch (_) {}
-            }
+          }
+        } finally {
+          for (final tmpPath in pdfRes.fallbackImagePaths) {
+            try {
+              final f = File(tmpPath);
+              if (await f.exists()) await f.delete();
+            } catch (_) {}
           }
         }
         return '=== $rel (PDF) ===\nNo selectable text layer was found in this PDF (it may be a scanned or image-only document). Ensure a vision-capable model (Gemma 4 E2B/E4B) is loaded or attach the PDF directly in AI Chat.';
@@ -973,10 +1010,12 @@ Write tools (raw tags, no JSON escaping; only on explicit user request; format l
     }
 
     var normalizedRel = normalizeNotePath(pathArg).replaceFirst(RegExp(r'^/+'), '');
-    final isBundleTarget = normalizedRel.toLowerCase().endsWith('.textbundle');
+    final lowerNorm = normalizedRel.toLowerCase();
+    final isBundleTarget = lowerNorm.endsWith('.textbundle');
     if (!isBundleTarget &&
-        !normalizedRel.toLowerCase().endsWith('.md') &&
-        !normalizedRel.toLowerCase().endsWith('.txt')) {
+        !lowerNorm.endsWith('.md') &&
+        !lowerNorm.endsWith('.markdown') &&
+        !lowerNorm.endsWith('.txt')) {
       normalizedRel = '$normalizedRel.md';
     }
 
@@ -1320,17 +1359,22 @@ Write tools (raw tags, no JSON escaping; only on explicit user request; format l
       if (_isActiveDocPlaceholder(cleaned)) {
         return File(activeDocPath);
       }
-      final activeBundleRoot = TextBundleService.bundleRootForFile(activeDocPath);
-      final activeDisplayName = p.basename(activeBundleRoot ?? activeDocPath).toLowerCase();
-      final activeStem = activeDisplayName
-          .replaceFirst(RegExp(r'\.(textbundle|md|markdown|txt)$'), '');
+      // Only shortcut by bare filename/stem when pathArg has no directory prefix,
+      // so explicit paths like "Book2/Chapter 1.md" resolve to Book2 instead of hijacking Book1.
       final cleanedInnerBundle = _stripInnerBundleFile(cleaned);
-      final cleanedTargetName = p.basename(cleanedInnerBundle ?? cleaned).toLowerCase();
-      final cleanedStem = cleanedTargetName
-          .replaceFirst(RegExp(r'\.(textbundle|md|markdown|txt)$'), '');
-      if (cleanedTargetName == activeDisplayName ||
-          (activeStem.isNotEmpty && cleanedStem == activeStem)) {
-        return File(activeDocPath);
+      final effectiveCleaned = cleanedInnerBundle ?? cleaned;
+      if (!effectiveCleaned.contains('/')) {
+        final activeBundleRoot = TextBundleService.bundleRootForFile(activeDocPath);
+        final activeDisplayName = p.basename(activeBundleRoot ?? activeDocPath).toLowerCase();
+        final activeStem = activeDisplayName
+            .replaceFirst(RegExp(r'\.(textbundle|md|markdown|txt)$'), '');
+        final cleanedTargetName = p.basename(effectiveCleaned).toLowerCase();
+        final cleanedStem = cleanedTargetName
+            .replaceFirst(RegExp(r'\.(textbundle|md|markdown|txt)$'), '');
+        if (cleanedTargetName == activeDisplayName ||
+            (activeStem.isNotEmpty && cleanedStem == activeStem)) {
+          return File(activeDocPath);
+        }
       }
     }
 
@@ -1347,10 +1391,11 @@ Write tools (raw tags, no JSON escaping; only on explicit user request; format l
           _safeJoin(scopedFolderPath, innerBundleRel, confineTo: workspaceRoot),
         if (withoutMdExt != null)
           _safeJoin(scopedFolderPath, '$withoutMdExt.textbundle', confineTo: workspaceRoot),
-        if (!lowerCleaned.endsWith('.textbundle') && !lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.pdf'))
+        if (!lowerCleaned.endsWith('.textbundle') && !lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.markdown') && !lowerCleaned.endsWith('.pdf')) ...[
           _safeJoin(scopedFolderPath, '$cleaned.textbundle', confineTo: workspaceRoot),
-        if (!lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.pdf') && !lowerCleaned.endsWith('.textbundle'))
           _safeJoin(scopedFolderPath, '$cleaned.md', confineTo: workspaceRoot),
+          _safeJoin(scopedFolderPath, '$cleaned.markdown', confineTo: workspaceRoot),
+        ],
       ],
       _safeJoin(workspaceRoot, cleaned, confineTo: workspaceRoot),
       if (innerBundleRel != null)
@@ -1359,11 +1404,12 @@ Write tools (raw tags, no JSON escaping; only on explicit user request; format l
         _safeJoin(workspaceRoot, '$withoutMdExt.textbundle', confineTo: workspaceRoot),
       if (includeAudio)
         _safeJoin(workspaceRoot, p.join('Assets', 'VoiceNotes', p.basename(cleaned)), confineTo: workspaceRoot),
-      if (!lowerCleaned.endsWith('.textbundle') && !lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.pdf'))
+      if (!lowerCleaned.endsWith('.textbundle') && !lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.markdown') && !lowerCleaned.endsWith('.pdf')) ...[
         _safeJoin(workspaceRoot, '$cleaned.textbundle', confineTo: workspaceRoot),
-      if (!lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.pdf') && !lowerCleaned.endsWith('.textbundle'))
         _safeJoin(workspaceRoot, '$cleaned.md', confineTo: workspaceRoot),
-      if (includePdf && !lowerCleaned.endsWith('.pdf') && !lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.textbundle'))
+        _safeJoin(workspaceRoot, '$cleaned.markdown', confineTo: workspaceRoot),
+      ],
+      if (includePdf && !lowerCleaned.endsWith('.pdf') && !lowerCleaned.endsWith('.md') && !lowerCleaned.endsWith('.markdown') && !lowerCleaned.endsWith('.textbundle'))
         _safeJoin(workspaceRoot, '$cleaned.pdf', confineTo: workspaceRoot),
     ];
     for (final c in candidates) {
@@ -1510,7 +1556,7 @@ Write tools (raw tags, no JSON escaping; only on explicit user request; format l
         final raw = await file.readAsString();
         final body = FrontMatterService.stripFrontMatter(raw).trim();
         if (body.isEmpty) continue;
-        final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
+        final rel = _displayRelPath(file, workspaceRoot);
 
         // Split into paragraph/scene chunks of meaningful length (>= 20 words)
         final paragraphs = body

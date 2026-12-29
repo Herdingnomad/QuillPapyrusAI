@@ -74,9 +74,10 @@ Synthesize the provided material (notes, workspace context, or attached image/au
     };
 
     if (workspaceRoot != null && workspaceRoot.isNotEmpty) {
+      // Load skills/ first, then .skills/ so UI-edited .skills/ entries take precedence
       final candidateDirs = [
-        Directory(p.join(workspaceRoot, '.skills')),
         Directory(p.join(workspaceRoot, 'skills')),
+        Directory(p.join(workspaceRoot, '.skills')),
       ];
 
       for (final dir in candidateDirs) {
@@ -84,14 +85,31 @@ Synthesize the provided material (notes, workspace context, or attached image/au
           if (!await dir.exists()) continue;
           await for (final entity in dir.list(followLinks: false)) {
             if (entity is Directory) {
-              final skillFile = File(p.join(entity.path, 'SKILL.md'));
-              if (await skillFile.exists()) {
+              File? skillFile;
+              final exactFile = File(p.join(entity.path, 'SKILL.md'));
+              if (await exactFile.exists()) {
+                skillFile = exactFile;
+              } else {
+                // Case-insensitive lookup for skill.md / skill.markdown on Android/Linux
+                await for (final child in entity.list(followLinks: false)) {
+                  if (child is File) {
+                    final lower = p.basename(child.path).toLowerCase();
+                    if (lower == 'skill.md' || lower == 'skill.markdown') {
+                      skillFile = child;
+                      break;
+                    }
+                  }
+                }
+              }
+              if (skillFile != null) {
                 final parsed = await _parseSkillFile(skillFile, fallbackSlug: p.basename(entity.path));
                 if (parsed != null) {
                   byId[parsed.id] = parsed;
                 }
               }
-            } else if (entity is File && entity.path.toLowerCase().endsWith('.md')) {
+            } else if (entity is File) {
+              final lowerPath = entity.path.toLowerCase();
+              if (!lowerPath.endsWith('.md') && !lowerPath.endsWith('.markdown')) continue;
               final base = p.basenameWithoutExtension(entity.path);
               if (base.toLowerCase() == 'readme') continue;
               final parsed = await _parseSkillFile(entity, fallbackSlug: base);
@@ -240,7 +258,7 @@ Describe how the AI should respond when `/$normalizedSlug` is active:
   /// Returns true if [filePath] points to a Markdown skill file inside `.skills/` or `skills/`.
   static bool isSkillFilePath(String filePath) {
     final normalized = filePath.replaceAll('\\', '/').toLowerCase();
-    if (!normalized.endsWith('.md')) return false;
+    if (!normalized.endsWith('.md') && !normalized.endsWith('.markdown')) return false;
     return normalized.contains('/.skills/') ||
         normalized.startsWith('.skills/') ||
         normalized.contains('/skills/') ||

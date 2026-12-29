@@ -1,22 +1,28 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:quill_papyrus_ai/models/app_theme_data.dart';
+import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 
 class ThemedExportService {
   ThemedExportService._();
   static final ThemedExportService instance = ThemedExportService._();
+  static const HtmlEscape _htmlEscape = HtmlEscape();
 
   String generateThemedHtml({
     required String title,
     required String markdownContent,
     required AppThemeData theme,
   }) {
+    final cleanMarkdown = FrontMatterService.stripFrontMatter(markdownContent);
     // Parse Markdown to HTML using GFM extensions
     final htmlBody = md.markdownToHtml(
-      markdownContent,
+      cleanMarkdown,
       extensionSet: md.ExtensionSet.gitHubFlavored,
     );
+    final safeTitle = _htmlEscape.convert(title);
+    final safeThemeName = _htmlEscape.convert(theme.name);
 
     final bgHex = AppThemeData.colorToHex(theme.bg);
     final fgHex = AppThemeData.colorToHex(theme.fg);
@@ -36,7 +42,7 @@ class ThemedExportService {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>$title</title>
+  <title>$safeTitle</title>
   <style>
     :root {
       --bg: $bgHex;
@@ -189,12 +195,26 @@ class ThemedExportService {
     }
 
     @media print {
+      :root {
+        --bg: #ffffff;
+        --fg: #111111;
+        --fg-muted: #555555;
+        --card-bg: #ffffff;
+        --hover-bg: #f4f4f4;
+        --border: #cccccc;
+        --accent: #333333;
+        --accent2: #222222;
+        --green: #111111;
+        --yellow: #222222;
+        --blue: #0044aa;
+      }
       body {
         background-color: white;
         color: black;
         padding: 0;
       }
       .container {
+        background: white;
         box-shadow: none;
         border: none;
         padding: 0;
@@ -208,7 +228,7 @@ class ThemedExportService {
     $htmlBody
     <div class="export-footer">
       <span>Exported from Quill &amp; Papyrus AI</span>
-      <span>Theme: ${theme.name}</span>
+      <span>Theme: $safeThemeName</span>
     </div>
   </div>
 </body>
@@ -241,6 +261,9 @@ class ThemedExportService {
       theme: theme,
     );
     final file = File(filePath);
+    if (!await file.parent.exists()) {
+      await file.parent.create(recursive: true);
+    }
     return await file.writeAsString(html);
   }
 }

@@ -217,6 +217,15 @@ class GrammarService {
     'unfortunatly': 'unfortunately',
   };
 
+  static String _matchInitialCase(String source, String replacement) {
+    if (source.isEmpty || replacement.isEmpty) return replacement;
+    final firstSrc = source[0];
+    if (firstSrc == firstSrc.toUpperCase() && firstSrc != firstSrc.toLowerCase()) {
+      return replacement[0].toUpperCase() + replacement.substring(1);
+    }
+    return replacement;
+  }
+
   /// Analyzes text and returns all detected grammar, spelling, punctuation, and style issues.
   List<GrammarIssue> analyze(String text) {
     if (text.isEmpty) return const [];
@@ -253,8 +262,8 @@ class GrammarService {
       ));
     }
 
-    // 2. Double punctuation: e.g. ",,", ";;", accidental ".." (not ellipsis "...")
-    final doublePunctRegex = RegExp(r'([,;:])\1+|\.\.(?!\.)');
+    // 2. Double punctuation: e.g. ",,", ";;", accidental ".." (never ellipsis "..." or relative paths "../")
+    final doublePunctRegex = RegExp(r'([,;:])\1+|(?<!\.)\.\.(?![./\\])');
     for (final match in doublePunctRegex.allMatches(text)) {
       if (isIgnored(match.start, match.end)) continue;
       final raw = match.group(0)!;
@@ -274,8 +283,8 @@ class GrammarService {
       ));
     }
 
-    // 3. Space before punctuation: e.g. "word ," -> "word,"
-    final spaceBeforePunctRegex = RegExp(r'(\w+)\s+([,;:\.\?!])');
+    // 3. Space before punctuation (same line only, never across newlines or before ../ relative paths): e.g. "word ," -> "word,"
+    final spaceBeforePunctRegex = RegExp(r'(\w+)[ \t]+([,;:\.\?!])(?![./\\])');
     for (final match in spaceBeforePunctRegex.allMatches(text)) {
       if (isIgnored(match.start, match.end)) continue;
       final word = match.group(1)!;
@@ -317,12 +326,18 @@ class GrammarService {
     }
 
     // 5. Capitalization after sentence ending: e.g. "The door closed. it was cold." -> "It"
-    final capAfterPeriodRegex = RegExp(r'([\.!\?]["\x27]?\s+)([a-z])');
+    final capAfterPeriodRegex = RegExp(r'([\.!\?]["\x27]?[ \t]+)([a-z])');
     for (final match in capAfterPeriodRegex.allMatches(text)) {
       if (isIgnored(match.start, match.end)) continue;
-      // Skip if preceded by common abbreviations like e.g., i.e., Mr., Mrs., Dr.
+      // Skip ordered list items like "1. first item"
+      if (text[match.start] == '.' &&
+          match.start > 0 &&
+          RegExp(r'\d').hasMatch(text[match.start - 1])) {
+        continue;
+      }
+      // Include the period at match.start when checking abbreviations (Mr., Mrs., Dr., e.g., i.e., vs., etc.)
       final prefixStart = (match.start - 6).clamp(0, match.start);
-      final prefix = text.substring(prefixStart, match.start).toLowerCase();
+      final prefix = text.substring(prefixStart, match.start + 1).toLowerCase();
       if (prefix.endsWith('mr.') ||
           prefix.endsWith('mrs.') ||
           prefix.endsWith('ms.') ||
@@ -356,7 +371,8 @@ class GrammarService {
     for (final rule in _homophoneRules) {
       for (final match in rule.pattern.allMatches(text)) {
         if (isIgnored(match.start, match.end)) continue;
-        final replacement = rule.replacementBuilder(match);
+        final matched = match.group(0)!;
+        final replacement = _matchInitialCase(matched, rule.replacementBuilder(match));
         final pos = _getLineAndColumn(lineStarts, match.start);
         issues.add(GrammarIssue(
           id: 'homo_${match.start}',
@@ -366,7 +382,7 @@ class GrammarService {
           column: pos.column,
           type: GrammarIssueType.homophone,
           message: rule.message,
-          matchedText: match.group(0)!,
+          matchedText: matched,
           replacements: [replacement],
           severity: 'warning',
         ));
@@ -378,8 +394,10 @@ class GrammarService {
       final regex = RegExp('\\b${RegExp.escape(cliche)}\\b', caseSensitive: false);
       for (final match in regex.allMatches(text)) {
         if (isIgnored(match.start, match.end)) continue;
+        final matched = match.group(0)!;
         final pos = _getLineAndColumn(lineStarts, match.start);
-        final replList = replacement.isNotEmpty ? [replacement] : <String>[];
+        final formattedRepl = replacement.isNotEmpty ? _matchInitialCase(matched, replacement) : '';
+        final replList = formattedRepl.isNotEmpty ? [formattedRepl] : <String>[];
         issues.add(GrammarIssue(
           id: 'cliche_${match.start}',
           offset: match.start,
@@ -390,7 +408,7 @@ class GrammarService {
           message: replacement.isNotEmpty
               ? "Wordy phrase '$cliche' can often be simplified to '$replacement'."
               : "Consider removing filler phrase '$cliche'.",
-          matchedText: match.group(0)!,
+          matchedText: matched,
           replacements: replList,
           severity: 'suggestion',
         ));
@@ -455,16 +473,35 @@ class GrammarService {
     return text.replaceRange(issue.offset, issue.offset + issue.length, replacement);
   }
 
-  /// Applies all replacements backwards from end to start to prevent offset shifts
+  /// Applies all non-overlapping replacements backwards from end to start to prevent offset shifts.
+  /// If any issues overlapped, runs a second pass on the updated text so chained fixes (e.g. "pause ,here.")
+  /// resolve cleanly without corrupting offsets.
   String applyAllFixes(String text, List<GrammarIssue> issues) {
-    final fixable = issues.where((i) => i.replacements.isNotEmpty).toList();
-    fixable.sort((a, b) => b.offset.compareTo(a.offset)); // descending order
-
     var result = text;
-    for (final issue in fixable) {
-      if (issue.offset >= 0 && issue.offset + issue.length <= result.length) {
-        result = result.replaceRange(issue.offset, issue.offset + issue.length, issue.replacements.first);
+    var currentIssues = issues;
+
+    for (int pass = 0; pass < 2; pass++) {
+      final fixable = currentIssues.where((i) => i.replacements.isNotEmpty).toList();
+      if (fixable.isEmpty) break;
+      fixable.sort((a, b) => b.offset.compareTo(a.offset)); // descending order
+
+      int lastAppliedStart = result.length + 1;
+      bool hadSkippedOverlap = false;
+      bool appliedAny = false;
+      for (final issue in fixable) {
+        final end = issue.offset + issue.length;
+        if (issue.offset >= 0 && end <= result.length) {
+          if (end <= lastAppliedStart) {
+            result = result.replaceRange(issue.offset, end, issue.replacements.first);
+            lastAppliedStart = issue.offset;
+            appliedAny = true;
+          } else {
+            hadSkippedOverlap = true;
+          }
+        }
       }
+      if (!hadSkippedOverlap || !appliedAny) break;
+      currentIssues = analyze(result);
     }
     return result;
   }

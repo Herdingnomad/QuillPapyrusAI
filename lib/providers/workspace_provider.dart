@@ -25,11 +25,41 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
   final SafStorageService _storage;
   final Ref? _ref;
   final IndexerService _indexer = IndexerService();
+  final Set<String> _customTags = {};
+  final Set<String> _customTopics = {};
+  Future<void> _frontmatterRewriteQueue = Future<void>.value();
+  Future<void>? _indexingFuture;
 
   WorkspaceNotifier(this._storage, [this._ref]) : super(const WorkspaceState());
 
+  /// Awaits any in-flight background indexing or frontmatter rewrite work.
+  Future<void> waitForBackgroundWork() async {
+    final idx = _indexingFuture;
+    if (idx != null) {
+      try {
+        await idx;
+      } catch (_) {}
+    }
+    try {
+      await _frontmatterRewriteQueue;
+    } catch (_) {}
+  }
+
+  Future<void> _enqueueFrontmatterRewrite(Future<void> Function() action) {
+    _frontmatterRewriteQueue = _frontmatterRewriteQueue.then((_) => action()).catchError((_) {});
+    return _frontmatterRewriteQueue;
+  }
+
+  /// Canonical URI used in [tagIndex] and [topicIndex]:
+  /// `.textbundle` packages are keyed by their bundle directory path rather than
+  /// their inner `text.markdown` file so sidebar filtering matches the bundle directly.
+  static String canonicalDocumentUri(String uri) =>
+      TextBundleService.bundleRootForFile(uri) ?? uri;
+
   /// Loads workspace from a specific directory URI
   Future<void> loadWorkspace(String uri) async {
+    _customTags.clear();
+    _customTopics.clear();
     state = state.copyWith(
       status: WorkspaceStatus.loading,
       errorMessage: null,
@@ -37,7 +67,8 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     try {
       final tree = await _storage.buildFileTree(uri);
       final meta = await _indexWorkspaceMetadata(tree);
-      unawaited(_indexer.indexWorkspace(tree, _storage));
+      _indexingFuture = _indexer.indexWorkspace(tree, _storage);
+      unawaited(_indexingFuture);
       try {
         await DatabaseService.instance.setSetting('last_opened_workspace_uri', uri);
       } catch (_) {}
@@ -110,10 +141,14 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     try {
       final tree = await _storage.buildFileTree(state.rootUri!);
       final meta = await _indexWorkspaceMetadata(tree);
-      unawaited(_indexer.indexWorkspace(tree, _storage));
-      // Merge with any custom added tags & topics
-      final mergedTags = {...state.tags, ...meta.tags}.toList()..sort();
-      final mergedTopics = {...state.topics, ...meta.topics}.toList()..sort();
+      _indexingFuture = _indexer.indexWorkspace(tree, _storage);
+      unawaited(_indexingFuture);
+      // Keep explicitly user-created custom tags/topics that aren't yet backed by documents,
+      // while cleanly pruning stale tags/topics removed from frontmatter.
+      _customTags.removeAll(meta.tagIndex.keys);
+      _customTopics.removeAll(meta.topicIndex.keys);
+      final mergedTags = {..._customTags, ...meta.tags}.toList()..sort();
+      final mergedTopics = {..._customTopics, ...meta.topics}.toList()..sort();
       state = state.copyWith(
         status: WorkspaceStatus.loaded,
         fileTree: tree,
@@ -135,26 +170,35 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
   void addWorkspaceTag(String tag) {
     final clean = tag.trim().replaceAll('#', '');
     if (clean.isEmpty) return;
+    if (!state.tagIndex.containsKey(clean)) {
+      _customTags.add(clean);
+    }
     if (!state.tags.contains(clean)) {
       final updated = [...state.tags, clean]..sort();
       state = state.copyWith(tags: updated);
     }
   }
 
-  /// Helper to rewrite tags or topics in affected markdown files on disk & open tabs
+  /// Helper to rewrite tags or topics in affected markdown / TextBundle files on disk & open tabs
   Future<void> _rewriteFrontmatterList({
     required List<String> affectedUris,
     required bool isTag,
     required String oldValue,
     String? newValue,
   }) async {
-    for (final fileUri in affectedUris) {
+    for (final entryUri in affectedUris) {
       try {
-        final content = await _storage.readFile(fileUri);
+        String targetFileUri = entryUri;
+        if (TextBundleService.isTextBundlePath(entryUri)) {
+          final mdFile = await TextBundleService.findMarkdownFile(entryUri);
+          if (mdFile == null) continue;
+          targetFileUri = mdFile.path;
+        }
+        final content = await _storage.readFile(targetFileUri);
         final fm = FrontMatterService.parse(content);
         if (fm == null) continue;
         final list = List<String>.from(isTag ? fm.tags : fm.topics);
-        list.removeWhere((item) => item.toLowerCase() == oldValue.toLowerCase());
+        list.removeWhere((item) => item == oldValue || item.toLowerCase() == oldValue.toLowerCase());
         if (newValue != null && newValue.isNotEmpty && !list.contains(newValue)) {
           list.add(newValue);
         }
@@ -166,11 +210,13 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
           status: fm.status,
           tags: isTag ? list : fm.tags,
           topics: isTag ? fm.topics : list,
+          customFields: fm.customFields,
         );
         final updatedContent = FrontMatterService.addOrUpdateFrontMatter(content, updatedFm);
         if (updatedContent != content) {
-          await _storage.writeFile(fileUri, updatedContent);
-          _ref?.read(editorProvider.notifier).reloadFile(fileUri);
+          await _storage.writeFile(targetFileUri, updatedContent);
+          _ref?.read(editorProvider.notifier).reloadFile(targetFileUri);
+          unawaited(reindexFile(targetFileUri, updatedContent));
         }
       } catch (_) {
         // Skip unreadable or binary entries
@@ -178,23 +224,27 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     }
   }
 
-  /// Removes a tag from the workspace (and persists removal to affected .md files)
+  /// Removes a tag from the workspace (and persists removal to affected .md/.textbundle files)
   void deleteWorkspaceTag(String tag) {
     final clean = tag.trim().replaceAll('#', '');
+    _customTags.remove(clean);
     final affected = List<String>.from(state.tagIndex[clean] ?? const []);
     final updated = List<String>.from(state.tags)..remove(clean);
     final updatedIndex = Map<String, List<String>>.from(state.tagIndex)..remove(clean);
     state = state.copyWith(tags: updated, tagIndex: updatedIndex);
     if (affected.isNotEmpty) {
-      unawaited(_rewriteFrontmatterList(affectedUris: affected, isTag: true, oldValue: clean));
+      unawaited(_enqueueFrontmatterRewrite(
+        () => _rewriteFrontmatterList(affectedUris: affected, isTag: true, oldValue: clean),
+      ));
     }
   }
 
-  /// Renames a tag in the workspace (and persists rename to affected .md files)
+  /// Renames a tag in the workspace (and persists rename to affected .md/.textbundle files)
   void updateWorkspaceTag(String oldTag, String newTag) {
     final cleanOld = oldTag.trim().replaceAll('#', '');
     final cleanNew = newTag.trim().replaceAll('#', '');
     if (cleanNew.isEmpty) return;
+    final wasCustom = _customTags.remove(cleanOld);
     final affected = List<String>.from(state.tagIndex[cleanOld] ?? const []);
     final updated = List<String>.from(state.tags)..remove(cleanOld);
     if (!updated.contains(cleanNew)) {
@@ -203,10 +253,16 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     updated.sort();
     final updatedIndex = Map<String, List<String>>.from(state.tagIndex);
     final files = updatedIndex.remove(cleanOld) ?? [];
-    updatedIndex[cleanNew] = {...(updatedIndex[cleanNew] ?? const <String>[]), ...files}.toList();
+    if (files.isNotEmpty) {
+      updatedIndex[cleanNew] = {...(updatedIndex[cleanNew] ?? const <String>[]), ...files}.toList();
+    } else if (wasCustom && !updatedIndex.containsKey(cleanNew)) {
+      _customTags.add(cleanNew);
+    }
     state = state.copyWith(tags: updated, tagIndex: updatedIndex);
     if (affected.isNotEmpty) {
-      unawaited(_rewriteFrontmatterList(affectedUris: affected, isTag: true, oldValue: cleanOld, newValue: cleanNew));
+      unawaited(_enqueueFrontmatterRewrite(
+        () => _rewriteFrontmatterList(affectedUris: affected, isTag: true, oldValue: cleanOld, newValue: cleanNew),
+      ));
     }
   }
 
@@ -214,29 +270,36 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
   void addWorkspaceTopic(String topic) {
     final clean = topic.trim().replaceAll('@', '');
     if (clean.isEmpty) return;
+    if (!state.topicIndex.containsKey(clean)) {
+      _customTopics.add(clean);
+    }
     if (!state.topics.contains(clean)) {
       final updated = [...state.topics, clean]..sort();
       state = state.copyWith(topics: updated);
     }
   }
 
-  /// Removes a topic from the workspace (and persists removal to affected .md files)
+  /// Removes a topic from the workspace (and persists removal to affected .md/.textbundle files)
   void deleteWorkspaceTopic(String topic) {
     final clean = topic.trim().replaceAll('@', '');
+    _customTopics.remove(clean);
     final affected = List<String>.from(state.topicIndex[clean] ?? const []);
     final updated = List<String>.from(state.topics)..remove(clean);
     final updatedIndex = Map<String, List<String>>.from(state.topicIndex)..remove(clean);
     state = state.copyWith(topics: updated, topicIndex: updatedIndex);
     if (affected.isNotEmpty) {
-      unawaited(_rewriteFrontmatterList(affectedUris: affected, isTag: false, oldValue: clean));
+      unawaited(_enqueueFrontmatterRewrite(
+        () => _rewriteFrontmatterList(affectedUris: affected, isTag: false, oldValue: clean),
+      ));
     }
   }
 
-  /// Renames a topic in the workspace (and persists rename to affected .md files)
+  /// Renames a topic in the workspace (and persists rename to affected .md/.textbundle files)
   void updateWorkspaceTopic(String oldTopic, String newTopic) {
     final cleanOld = oldTopic.trim().replaceAll('@', '');
     final cleanNew = newTopic.trim().replaceAll('@', '');
     if (cleanNew.isEmpty) return;
+    final wasCustom = _customTopics.remove(cleanOld);
     final affected = List<String>.from(state.topicIndex[cleanOld] ?? const []);
     final updated = List<String>.from(state.topics)..remove(cleanOld);
     if (!updated.contains(cleanNew)) {
@@ -245,10 +308,16 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     updated.sort();
     final updatedIndex = Map<String, List<String>>.from(state.topicIndex);
     final files = updatedIndex.remove(cleanOld) ?? [];
-    updatedIndex[cleanNew] = {...(updatedIndex[cleanNew] ?? const <String>[]), ...files}.toList();
+    if (files.isNotEmpty) {
+      updatedIndex[cleanNew] = {...(updatedIndex[cleanNew] ?? const <String>[]), ...files}.toList();
+    } else if (wasCustom && !updatedIndex.containsKey(cleanNew)) {
+      _customTopics.add(cleanNew);
+    }
     state = state.copyWith(topics: updated, topicIndex: updatedIndex);
     if (affected.isNotEmpty) {
-      unawaited(_rewriteFrontmatterList(affectedUris: affected, isTag: false, oldValue: cleanOld, newValue: cleanNew));
+      unawaited(_enqueueFrontmatterRewrite(
+        () => _rewriteFrontmatterList(affectedUris: affected, isTag: false, oldValue: cleanOld, newValue: cleanNew),
+      ));
     }
   }
 
@@ -451,13 +520,16 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
 
   /// Incremental update of tags and topics when a file is saved or edited
   void updateFileMetadata(String uri, String content) {
+    final canonicalUri = canonicalDocumentUri(uri);
     final frontMatter = FrontMatterService.parse(content);
     final newTags = frontMatter?.tags ?? [];
     final newTopics = frontMatter?.topics ?? [];
 
     final updatedTagIndex = <String, Set<String>>{};
     state.tagIndex.forEach((k, v) {
-      final s = v.toSet()..remove(uri);
+      final s = v.toSet()
+        ..remove(canonicalUri)
+        ..remove(uri);
       if (s.isNotEmpty) {
         updatedTagIndex[k] = s;
       }
@@ -465,13 +537,16 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     for (final tag in newTags) {
       final clean = tag.trim().replaceAll('#', '');
       if (clean.isNotEmpty) {
-        updatedTagIndex.putIfAbsent(clean, () => <String>{}).add(uri);
+        updatedTagIndex.putIfAbsent(clean, () => <String>{}).add(canonicalUri);
+        _customTags.remove(clean);
       }
     }
 
     final updatedTopicIndex = <String, Set<String>>{};
     state.topicIndex.forEach((k, v) {
-      final s = v.toSet()..remove(uri);
+      final s = v.toSet()
+        ..remove(canonicalUri)
+        ..remove(uri);
       if (s.isNotEmpty) {
         updatedTopicIndex[k] = s;
       }
@@ -479,12 +554,13 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     for (final topic in newTopics) {
       final clean = topic.trim().replaceAll('@', '');
       if (clean.isNotEmpty) {
-        updatedTopicIndex.putIfAbsent(clean, () => <String>{}).add(uri);
+        updatedTopicIndex.putIfAbsent(clean, () => <String>{}).add(canonicalUri);
+        _customTopics.remove(clean);
       }
     }
 
-    final mergedTags = {...state.tags, ...updatedTagIndex.keys}.toList()..sort();
-    final mergedTopics = {...state.topics, ...updatedTopicIndex.keys}.toList()..sort();
+    final mergedTags = {..._customTags, ...updatedTagIndex.keys}.toList()..sort();
+    final mergedTopics = {..._customTopics, ...updatedTopicIndex.keys}.toList()..sort();
     final newTagIndex = updatedTagIndex.map((k, v) => MapEntry(k, v.toList()));
     final newTopicIndex = updatedTopicIndex.map((k, v) => MapEntry(k, v.toList()));
 
@@ -502,6 +578,24 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
       topics: mergedTopics,
       topicIndex: newTopicIndex,
     );
+  }
+
+  /// Incrementally updates the SQLite workspace FTS index for a single saved document.
+  Future<void> reindexFile(String uri, String content) async {
+    try {
+      final bundleRoot = TextBundleService.bundleRootForFile(uri);
+      final canonicalPath = bundleRoot ?? uri;
+      final fileName = p.basename(canonicalPath);
+      final root = state.rootUri;
+      String parentFolder = 'root';
+      if (root != null && root.isNotEmpty) {
+        final parentDir = p.dirname(canonicalPath);
+        if (!p.equals(parentDir, root) && p.isWithin(root, parentDir)) {
+          parentFolder = p.relative(parentDir, from: root).replaceAll(r'\', '/');
+        }
+      }
+      await _indexer.indexFile(uri, fileName, parentFolder, content);
+    } catch (_) {}
   }
 
   static bool _areListsEqual(List<String> a, List<String> b) {
@@ -527,30 +621,44 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     final Map<String, Set<String>> tagMap = {};
     final Map<String, Set<String>> topicMap = {};
 
+    void indexContent(String canonicalUri, String content) {
+      final frontMatter = FrontMatterService.parse(content);
+      if (frontMatter == null) return;
+      for (final tag in frontMatter.tags) {
+        final clean = tag.trim().replaceAll('#', '');
+        if (clean.isNotEmpty) {
+          tagMap.putIfAbsent(clean, () => <String>{}).add(canonicalUri);
+        }
+      }
+      for (final topic in frontMatter.topics) {
+        final clean = topic.trim().replaceAll('@', '');
+        if (clean.isNotEmpty) {
+          topicMap.putIfAbsent(clean, () => <String>{}).add(canonicalUri);
+        }
+      }
+    }
+
     Future<void> scanNode(FileNode node) async {
-      if (node.isDirectory) {
+      if (node.isTextBundle) {
+        try {
+          final mdFile = await TextBundleService.findMarkdownFile(node.uri);
+          if (mdFile != null) {
+            final content = await _storage.readFile(mdFile.path);
+            indexContent(node.uri, content);
+          }
+        } catch (_) {}
+      } else if (node.isDirectory) {
         for (final child in node.children) {
           await scanNode(child);
         }
-      } else if (node.name.toLowerCase().endsWith('.md')) {
-        try {
-          final content = await _storage.readFile(node.uri);
-          final frontMatter = FrontMatterService.parse(content);
-          if (frontMatter != null) {
-            for (final tag in frontMatter.tags) {
-              final clean = tag.trim().replaceAll('#', '');
-              if (clean.isNotEmpty) {
-                tagMap.putIfAbsent(clean, () => <String>{}).add(node.uri);
-              }
-            }
-            for (final topic in frontMatter.topics) {
-              final clean = topic.trim().replaceAll('@', '');
-              if (clean.isNotEmpty) {
-                topicMap.putIfAbsent(clean, () => <String>{}).add(node.uri);
-              }
-            }
-          }
-        } catch (_) {}
+      } else {
+        final lower = node.name.toLowerCase();
+        if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
+          try {
+            final content = await _storage.readFile(node.uri);
+            indexContent(node.uri, content);
+          } catch (_) {}
+        }
       }
     }
 

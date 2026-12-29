@@ -106,11 +106,23 @@ class DocumentScannerService {
           '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
       final fileName = 'Scan_$dateSlug.pdf';
 
+      // Read bytes before creating destination file so read errors don't leave empty 0-byte PDFs
+      final Uint8List pdfBytes;
+      try {
+        pdfBytes = await File(tempPdfPath).readAsBytes();
+      } finally {
+        if (Platform.isAndroid) {
+          try {
+            final cached = File(tempPdfPath);
+            if (await cached.exists()) {
+              await cached.delete();
+            }
+          } catch (_) {}
+        }
+      }
+
       final storage = _ref.read(safStorageServiceProvider);
       final createdUri = await storage.createFile(destFolderUri, fileName);
-
-      // Copy bytes to the destination file
-      final pdfBytes = await File(tempPdfPath).readAsBytes();
       await storage.writeBytes(createdUri, pdfBytes);
 
       // Refresh workspace file tree

@@ -5,6 +5,7 @@ import 'package:quill_papyrus_ai/models/workspace_state.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/saf_storage_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/services/widget_service.dart';
 
 class QuickNoteService {
@@ -159,13 +160,14 @@ ${initialText ?? ''}''';
   Future<String?> openOrCreateDailyNote({bool includeDefaultNativeSection = true}) async {
     try {
       final root = await _ensureWorkspaceRoot();
-      await ensureVaultDirectories();
 
-      // Check Daily-Logs first, fallback to Daily if user already has an established folder
-      String dailyFolder = p.join(root, 'Daily-Logs');
-      if (!await Directory(dailyFolder).exists() && await Directory(p.join(root, 'Daily')).exists()) {
-        dailyFolder = p.join(root, 'Daily');
-      }
+      // Check for an established legacy Daily/ folder before ensureVaultDirectories creates Daily-Logs/
+      final legacyDailyDir = Directory(p.join(root, 'Daily'));
+      final defaultDailyLogsDir = Directory(p.join(root, 'Daily-Logs'));
+      final useLegacyDaily = !await defaultDailyLogsDir.exists() && await legacyDailyDir.exists();
+
+      await ensureVaultDirectories();
+      final String dailyFolder = useLegacyDaily ? legacyDailyDir.path : defaultDailyLogsDir.path;
 
       final now = DateTime.now();
       final monthStr = now.month.toString().padLeft(2, '0');
@@ -245,11 +247,15 @@ tags: [daily, journal]
       final file = File(dailyPath);
       if (!await file.exists()) return null;
 
-      var currentText = await file.readAsString();
+      // Preserve any unsaved edits if today's Daily Note is already open in the editor
+      final editorState = _ref.read(editorProvider);
+      final openTab = editorState.tabs.where((t) => p.equals(t.uri, dailyPath)).firstOrNull;
+      var currentText = openTab != null ? openTab.content : await file.readAsString();
 
       // Update sources frontmatter if sourceTag provided
       if (sourceTag != null && sourceTag.isNotEmpty) {
-        if (!currentText.contains(RegExp('sources:.*\b$sourceTag\b', caseSensitive: false))) {
+        final escapedTag = RegExp.escape(sourceTag);
+        if (!currentText.contains(RegExp('sources:.*\\b$escapedTag\\b', caseSensitive: false))) {
           currentText = currentText.replaceFirstMapped(
             RegExp(r'(sources:\s*\[(.*?)\])', multiLine: true),
             (m) {
@@ -293,14 +299,16 @@ $content
     return '${hour.toString().padLeft(2, '0')}:$minute $ampm';
   }
 
-  /// Opens a specific file path passed from the Android widget or QuickCaptureActivity
+  /// Opens a specific file or `.textbundle` path passed from the Android widget or QuickCaptureActivity
   Future<bool> openFileFromUriPath(String filePath) async {
     try {
       final trimmed = filePath.trim();
       if (trimmed.isEmpty) return false;
       await _ensureWorkspaceRoot();
-      final file = File(trimmed);
-      if (!await file.exists()) return false;
+      final isFile = await File(trimmed).exists();
+      final isBundleDir =
+          TextBundleService.isTextBundlePath(trimmed) && await Directory(trimmed).exists();
+      if (!isFile && !isBundleDir) return false;
 
       await _ref.read(workspaceProvider.notifier).refreshWorkspace();
       await _ref.read(editorProvider.notifier).openFile(trimmed, p.basename(trimmed));

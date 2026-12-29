@@ -139,6 +139,7 @@ class WidgetService {
   }
 
   void dispose() {
+    _channel.setMethodCallHandler(null);
     _actionController.close();
   }
 }

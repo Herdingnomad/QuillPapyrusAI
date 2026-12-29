@@ -74,10 +74,10 @@ class RagService {
       buffer.writeln(safeContent);
       buffer.writeln('==========================================');
       buffer.writeln();
+    }
 
-      if (singleDocumentFocus) {
-        return buffer.toString().trim();
-      }
+    if (singleDocumentFocus) {
+      return buffer.toString().trim();
     }
 
     // 2. Directory structure / files in workspace (exclude models & binary files, up to 150 files)
@@ -85,7 +85,9 @@ class RagService {
       final filteredFiles = directoryFiles
           .where((f) {
             final lower = f.toLowerCase();
-            final isModelDir = lower.contains('models/') || lower.contains('models\\') || lower.startsWith('models');
+            final isModelDir = lower.contains('models/') ||
+                lower.contains('models\\') ||
+                lower == 'models';
             final isBinary = lower.endsWith('.gguf') ||
                 lower.endsWith('.litertlm') ||
                 lower.endsWith('.bin') ||
@@ -120,7 +122,10 @@ class RagService {
     // 3. Perform search across workspace / directory (capped snippets)
     if (query.trim().isNotEmpty) {
       try {
-        final cleanQuery = query.replaceAll(RegExp(r'[^\w\s]'), ' ').trim();
+        final cleanQuery = query
+            .replaceAll(RegExp(r'[^\p{L}\p{N}\s]', unicode: true), ' ')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
         if (cleanQuery.isNotEmpty) {
           final effectiveFolder = (parentFolder != null &&
                   parentFolder.isNotEmpty &&
@@ -129,15 +134,14 @@ class RagService {
               ? parentFolder
               : null;
           final results = await _indexer.search(cleanQuery, parentFolder: effectiveFolder);
+          final crossNoteResults = results
+              .where((item) => currentDocUri == null || item.fileUri != currentDocUri)
+              .take(effectiveMaxBlocks)
+              .toList();
 
-          if (results.isNotEmpty) {
+          if (crossNoteResults.isNotEmpty) {
             buffer.writeln('=== RELEVANT NOTES IN WORKSPACE ===');
-            final takeCount = results.length < effectiveMaxBlocks ? results.length : effectiveMaxBlocks;
-
-            for (int i = 0; i < takeCount; i++) {
-              final item = results[i];
-              if (currentDocUri != null && item.fileUri == currentDocUri) continue;
-
+            for (final item in crossNoteResults) {
               final folderPrefix = (item.parentFolder.isNotEmpty && item.parentFolder != 'root')
                   ? '${item.parentFolder}/'
                   : '';

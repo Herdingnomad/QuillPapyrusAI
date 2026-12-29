@@ -24,6 +24,17 @@ class ArchiveEntryInfo {
     return lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.txt');
   }
 
+  bool get isPrimaryText {
+    final lower = name.toLowerCase();
+    return isMarkdown ||
+        lower.endsWith('.fountain') ||
+        lower.endsWith('.org') ||
+        lower.endsWith('.rst') ||
+        lower.endsWith('.html') ||
+        lower.endsWith('.htm') ||
+        lower.endsWith('.rtf');
+  }
+
   bool get isJson => name.toLowerCase().endsWith('.json');
 
   bool get isImage => AssetResolverService.isImage(name);
@@ -192,6 +203,10 @@ class TextBundleService {
     if (!await sourceFile.exists()) {
       throw FileSystemException('Markdown file not found', mdFilePath);
     }
+    // Guard against nesting a .textbundle inside an existing .textbundle
+    if (bundleRootForFile(mdFilePath) != null) {
+      return sourceFile;
+    }
 
     final parentDir = p.dirname(mdFilePath);
     final baseName = p.basenameWithoutExtension(mdFilePath);
@@ -239,7 +254,7 @@ class TextBundleService {
 
       final uniqueName = await _uniqueFileNameInDir(assetsDir, p.basename(srcAsset.path));
       await srcAsset.copy(p.join(assetsDir, uniqueName));
-      final rel = 'assets/$uniqueName';
+      final rel = 'assets/${uniqueName.replaceAll(' ', '%20')}';
       copiedMap[trimmed] = rel;
       return rel;
     }
@@ -327,13 +342,14 @@ class TextBundleService {
     final relPath = bundleRoot != null
         ? 'assets/$uniqueName'
         : p.relative(savedPath, from: p.dirname(docUri)).replaceAll(r'\', '/');
+    final encodedRelPath = relPath.replaceAll(' ', '%20');
     final cleanAlt = (altText != null && altText.trim().isNotEmpty)
         ? altText.trim()
         : (isImg || isAud ? p.basenameWithoutExtension(sourceFilePath) : uniqueName);
 
     final embed = (isImg || isAud)
-        ? '![$cleanAlt]($relPath)'
-        : '[$cleanAlt]($relPath)';
+        ? '![$cleanAlt]($encodedRelPath)'
+        : '[$cleanAlt]($encodedRelPath)';
 
     return (
       relativePath: relPath,
@@ -370,7 +386,10 @@ class TextBundleService {
       throw FileSystemException('TextBundle directory not found', bundleDirPath);
     }
 
-    final bundleFolderName = p.basename(bundleDirPath);
+    final rawFolderName = p.basename(bundleDirPath);
+    final bundleFolderName = rawFolderName.toLowerCase().endsWith('.textbundle')
+        ? rawFolderName
+        : '$rawFolderName.textbundle';
     final archive = Archive();
 
     await for (final entity in bundleDir.list(recursive: true, followLinks: false)) {
@@ -385,8 +404,9 @@ class TextBundleService {
       }
     }
 
-    // Ensure info.json is present even if exporting a bare folder
-    final hasInfo = archive.files.any((f) => f.name.toLowerCase().endsWith('/info.json'));
+    // Ensure root info.json is present even if exporting a bare folder
+    final expectedInfo = '$bundleFolderName/info.json'.toLowerCase();
+    final hasInfo = archive.files.any((f) => f.name.toLowerCase() == expectedInfo);
     if (!hasInfo) {
       final infoBytes = utf8.encode(defaultInfoJson);
       archive.addFile(ArchiveFile('$bundleFolderName/info.json', infoBytes.length, infoBytes));
@@ -492,7 +512,10 @@ class TextBundleService {
 
     while (i < len) {
       final ch = rtf[i];
-      if (ch == '{') {
+      if (ch == r'\' && skipGroupDepth > 0) {
+        // Consume escaped braces/backslashes inside skipped groups so depth stays accurate
+        i += (i + 1 < len) ? 2 : 1;
+      } else if (ch == '{') {
         depth++;
         if (skipGroupDepth == 0) {
           // Check if this group starts with \* or a skipped destination
@@ -539,6 +562,7 @@ class TextBundleService {
           if (ctrlMatch != null) {
             final word = ctrlMatch.group(1)!;
             final param = ctrlMatch.group(2);
+            i += ctrlMatch.group(0)!.length;
             if (word == 'par' || word == 'line') {
               out.writeln();
             } else if (word == 'tab') {
@@ -549,8 +573,15 @@ class TextBundleService {
                 if (code < 0) code += 65536;
                 out.writeCharCode(code);
               }
+              // Skip mandatory RTF replacement fallback char (default \uc1)
+              if (i < len) {
+                if (rtf[i] == r'\' && i + 3 < len && rtf[i + 1] == "'") {
+                  i += 4;
+                } else if (rtf[i] != '{' && rtf[i] != '}' && rtf[i] != r'\') {
+                  i += 1;
+                }
+              }
             }
-            i += ctrlMatch.group(0)!.length;
           } else {
             i += 2;
           }
@@ -616,12 +647,12 @@ class TextBundleService {
     return utf8.decode(bytes, allowMalformed: true);
   }
 
-  /// Checks whether a `.zip` or `.textpack` archive contains a TextBundle structure (`info.json` + markdown or `.textbundle/` root).
+  /// Checks whether a `.zip` or `.textpack` archive contains a TextBundle structure (`info.json` + primary text or `.textbundle/` root).
   static bool archiveContainsTextBundle(List<ArchiveEntryInfo> entries) {
     final hasInfo = entries.any((e) => !e.isDirectory && e.baseName.toLowerCase() == 'info.json');
     final hasBundleDir = entries.any((e) => e.name.toLowerCase().contains('.textbundle/'));
-    final hasMd = entries.any((e) => !e.isDirectory && e.isMarkdown);
-    return (hasInfo && hasMd) || hasBundleDir;
+    final hasPrimaryText = entries.any((e) => !e.isDirectory && e.isPrimaryText);
+    return (hasInfo && hasPrimaryText) || hasBundleDir;
   }
 
   /// Safely extracts a `.textpack` (or zipped `.textbundle`) into `<destinationDir>/<name>.textbundle/`.
@@ -648,21 +679,22 @@ class TextBundleService {
     }
     await bundleDir.create(recursive: true);
 
-    // Detect if all non-MACOSX entries share a single `<something>.textbundle/` prefix
+    // Detect if entries live inside a `<something>.textbundle/` prefix (even nested or with leading slash)
     String? stripPrefix;
     for (final entry in archive) {
-      final norm = entry.name.replaceAll(r'\', '/');
+      final norm = entry.name.replaceAll(r'\', '/').replaceFirst(RegExp(r'^/+'), '');
       if (norm.startsWith('__MACOSX/') || p.basename(norm) == '.DS_Store') continue;
-      final firstSeg = norm.split('/').first;
-      if (firstSeg.toLowerCase().endsWith('.textbundle')) {
-        stripPrefix = '$firstSeg/';
+      final segments = norm.split('/');
+      final bundleIdx = segments.indexWhere((s) => s.toLowerCase().endsWith('.textbundle'));
+      if (bundleIdx != -1) {
+        stripPrefix = '${segments.sublist(0, bundleIdx + 1).join('/')}/';
         break;
       }
     }
 
     final canonicalRoot = p.canonicalize(bundleDir.path);
     for (final entry in archive) {
-      var rel = entry.name.replaceAll(r'\', '/');
+      var rel = entry.name.replaceAll(r'\', '/').replaceFirst(RegExp(r'^/+'), '');
       if (rel.startsWith('__MACOSX/') || p.basename(rel) == '.DS_Store') continue;
       if (stripPrefix != null && rel.startsWith(stripPrefix)) {
         rel = rel.substring(stripPrefix.length);
@@ -671,15 +703,17 @@ class TextBundleService {
       if (rel.isEmpty) continue;
 
       final outPath = p.canonicalize(p.join(canonicalRoot, rel));
-      if (!p.isWithin(canonicalRoot, outPath) && outPath != canonicalRoot) {
-        continue; // Prevent Zip Slip
-      }
-
       if (entry.isFile) {
+        if (!p.isWithin(canonicalRoot, outPath)) {
+          continue; // Prevent Zip Slip and overwriting canonicalRoot directory
+        }
         final outFile = File(outPath);
         await outFile.parent.create(recursive: true);
         await outFile.writeAsBytes(entry.content as List<int>, flush: true);
       } else {
+        if (!p.isWithin(canonicalRoot, outPath) && outPath != canonicalRoot) {
+          continue;
+        }
         await Directory(outPath).create(recursive: true);
       }
     }
@@ -728,15 +762,17 @@ class TextBundleService {
       }
 
       final outPath = p.canonicalize(p.join(canonicalRoot, rel));
-      if (!p.isWithin(canonicalRoot, outPath) && outPath != canonicalRoot) {
-        continue; // Prevent Zip Slip
-      }
-
       if (entry.isFile) {
+        if (!p.isWithin(canonicalRoot, outPath)) {
+          continue; // Prevent Zip Slip and overwriting canonicalRoot directory
+        }
         final outFile = File(outPath);
         await outFile.parent.create(recursive: true);
         await outFile.writeAsBytes(entry.content as List<int>, flush: true);
       } else {
+        if (!p.isWithin(canonicalRoot, outPath) && outPath != canonicalRoot) {
+          continue;
+        }
         await Directory(outPath).create(recursive: true);
       }
     }

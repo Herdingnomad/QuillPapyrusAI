@@ -107,8 +107,11 @@ final editorProvider = StateNotifierProvider<EditorNotifier, EditorState>((ref) 
   return EditorNotifier(
     ref.read(safStorageServiceProvider),
     onFileSaved: (uri, content) {
-      ref.read(workspaceProvider.notifier).updateFileMetadata(uri, content);
-      final fileName = p.basename(uri);
+      final workspaceNotifier = ref.read(workspaceProvider.notifier);
+      workspaceNotifier.updateFileMetadata(uri, content);
+      unawaited(workspaceNotifier.reindexFile(uri, content));
+      final bundleRoot = TextBundleService.bundleRootForFile(uri);
+      final fileName = bundleRoot != null ? p.basename(bundleRoot) : p.basename(uri);
       ref.read(widgetServiceProvider).updateWidgetData(
             title: fileName,
             snippet: WidgetService.extractCleanSnippet(content),

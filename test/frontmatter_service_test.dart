@@ -167,5 +167,47 @@ status:
 ---
 ''');
     });
+
+    test('parses frontmatter with UTF-8 BOM and trailing spaces on delimiters', () {
+      const content = '\uFEFF---  \n'
+          'title: BOM Doc\n'
+          'tags: [alpha, beta]\n'
+          'topics: [architecture]\n'
+          '---  \n'
+          '# Body';
+
+      final data = FrontMatterService.parse(content);
+      expect(data, isNotNull);
+      expect(data!.title, 'BOM Doc');
+      expect(data.tags, ['alpha', 'beta']);
+      expect(data.topics, ['architecture']);
+      expect(FrontMatterService.stripFrontMatter(content), '# Body');
+    });
+
+    test('normalizes leading # on tags and @ on topics and handles scalar numbers', () {
+      const content = '''---
+title: Normalized Metadata
+tags: ['#journal', ' #notes ', 'journal']
+topics: ['@writing', '@hardware']
+---
+Body
+''';
+
+      final data = FrontMatterService.parse(content);
+      expect(data, isNotNull);
+      expect(data!.tags, ['journal', 'notes']);
+      expect(data.topics, ['writing', 'hardware']);
+
+      const numericScalar = '''---
+tags: 2026
+topics: 42
+---
+Body
+''';
+      final numData = FrontMatterService.parse(numericScalar);
+      expect(numData, isNotNull);
+      expect(numData!.tags, ['2026']);
+      expect(numData.topics, ['42']);
+    });
   });
 }

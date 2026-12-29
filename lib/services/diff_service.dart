@@ -31,10 +31,26 @@ class DiffService {
     return _coalesceChunks(rawChunks);
   }
 
-  /// Computes a line-level diff between original and proposed text.
+  static List<String> _splitLinesPreservingNewlines(String text) {
+    if (text.isEmpty) return const [];
+    final lines = <String>[];
+    int start = 0;
+    for (int i = 0; i < text.length; i++) {
+      if (text.codeUnitAt(i) == 10) {
+        lines.add(text.substring(start, i + 1));
+        start = i + 1;
+      }
+    }
+    if (start < text.length) {
+      lines.add(text.substring(start));
+    }
+    return lines;
+  }
+
+  /// Computes a line-level diff between original and proposed text without adding phantom trailing newlines.
   static List<DiffChunk> computeLineDiff(String original, String proposed) {
-    final origLines = original.split('\n');
-    final propLines = proposed.split('\n');
+    final origLines = _splitLinesPreservingNewlines(original);
+    final propLines = _splitLinesPreservingNewlines(proposed);
 
     // Guard against massive matrix sizes
     if (origLines.length * propLines.length > 500000) {
@@ -45,7 +61,7 @@ class DiffService {
     }
 
     final lcsMatrix = _computeLcsMatrix(origLines, propLines);
-    final rawChunks = _backtrackLcs(lcsMatrix, origLines, propLines, origLines.length, propLines.length, isLine: true);
+    final rawChunks = _backtrackLcs(lcsMatrix, origLines, propLines, origLines.length, propLines.length);
 
     return _coalesceChunks(rawChunks);
   }
@@ -63,7 +79,7 @@ class DiffService {
     final patterns = [
       RegExp(r'<start_of_turn>\s*(?:user|model)?\s*', caseSensitive: false),
       RegExp(r'<\|?(?:end_of_turn|start_of_turn|im_end|im_start|endoftext|end|eos|bos|pad|unk)\|?>\s*', caseSensitive: false),
-      RegExp(r'<\/?(?:end_of_turn|start_of_turn|eos|bos|s)>\s*', caseSensitive: false),
+      RegExp(r'<\/?(?:end_of_turn|start_of_turn|eos|bos)>\s*', caseSensitive: false),
       RegExp(r'<end_of_turn\b[^>]*>\s*', caseSensitive: false),
       RegExp(r'<start_of_turn\b[^>]*>\s*', caseSensitive: false),
     ];
@@ -103,11 +119,10 @@ class DiffService {
     s = s.replaceAll('Hello!HowcanIhelpyoutoday?', 'Hello! How can I help you today?');
     s = s.replaceAll('Hello!HowcanIhelpyoutoday', 'Hello! How can I help you today?');
 
-    // 3. Insert space after sentence punctuation ONLY if immediately followed by an uppercase letter
-    // e.g. "well.How" -> "well. How", "today?How" -> "today? How", "Hello!How" -> "Hello! How"
-    // Never insert spaces before lowercase extensions like ".md", ".txt", ".jpg", or ".com".
+    // 3. Insert space after sentence punctuation ONLY when preceded by lowercase word chars
+    // and followed by a capitalized prose word (avoids breaking U.S.A., README.MD, File.ReadAllText).
     s = s.replaceAllMapped(
-      RegExp(r'([.!?])([A-Z])'),
+      RegExp(r'([a-z]{2,}[.!?])([A-Z][a-z]+)\b(?![A-Z(])'),
       (m) => '${m[1]} ${m[2]}',
     );
 
@@ -136,11 +151,14 @@ class DiffService {
   }
 
   /// Detects degenerate token repetition loops (e.g. `1, 1, 1, 1, 1, 1` or `,1,1,1,1,1,1`)
-  /// common in quantized small on-device LLMs.
+  /// common in quantized small on-device LLMs, without falsely flagging Markdown dividers (`------`, `======`).
   static bool hasRepetitionLoop(String text) {
     if (text.length < 24) return false;
     final tail = text.length > 140 ? text.substring(text.length - 140) : text;
-    return RegExp(r'(.{1,16}?)\1{5,}$', dotAll: true).hasMatch(tail);
+    final match = RegExp(r'(.{1,16}?)\1{5,}$', dotAll: true).firstMatch(tail);
+    if (match == null) return false;
+    final unit = match.group(1) ?? '';
+    return RegExp(r'[A-Za-z0-9]').hasMatch(unit);
   }
 
   /// Trims any trailing degenerate repetition loop from a finished response.
@@ -148,6 +166,8 @@ class DiffService {
     if (text.length < 24) return text;
     final match = RegExp(r'(.{1,16}?)\1{4,}$', dotAll: true).firstMatch(text);
     if (match == null) return text;
+    final unit = match.group(1) ?? '';
+    if (!RegExp(r'[A-Za-z0-9]').hasMatch(unit)) return text;
     return text.substring(0, match.start).trimRight();
   }
 
@@ -318,8 +338,9 @@ class DiffService {
       );
     }
 
-    // 2. If replacement is YAML frontmatter (---)
-    if (replacementText.trimLeft().startsWith('---')) {
+    // 2. If replacement is valid YAML frontmatter (not a bare --- horizontal rule)
+    final trimmedReplacement = replacementText.trimLeft();
+    if (trimmedReplacement.startsWith('---') && FrontMatterService.parse('$trimmedReplacement\n') != null) {
       final existingFrontMatterMatch = RegExp(r'^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?').firstMatch(documentContent);
       if (existingFrontMatterMatch != null) {
         return (
@@ -336,19 +357,20 @@ class DiffService {
       }
     }
 
-    // 3. Check if replacement starts with a heading that exists in the document
+    // 3. Check if replacement starts with a heading that exists as a full line in the document
     final headingMatch = RegExp(r'^(#{1,4}\s+[^\n]+)', multiLine: true).firstMatch(replacementText);
     if (headingMatch != null) {
       final heading = headingMatch.group(1)!.trim();
-      final index = documentContent.indexOf(heading);
-      if (index != -1) {
-        // Find end of section (next heading of same or higher level, or EOF)
-        final headingLevel = heading.indexOf(' ');
+      final exactHeadingRegex = RegExp('^${RegExp.escape(heading)}[ \\t]*\$', multiLine: true);
+      final docHeadingMatch = exactHeadingRegex.firstMatch(documentContent);
+      if (docHeadingMatch != null) {
+        final index = docHeadingMatch.start;
+        final headingLevel = RegExp(r'^#+').firstMatch(heading)!.group(0)!.length;
         final nextHeadingPattern = RegExp('^#{1,$headingLevel}\\s+', multiLine: true);
-        final restOfDoc = documentContent.substring(index + heading.length);
+        final restOfDoc = documentContent.substring(docHeadingMatch.end);
         final nextMatch = nextHeadingPattern.firstMatch(restOfDoc);
 
-        final sectionEnd = nextMatch != null ? index + heading.length + nextMatch.start : documentContent.length;
+        final sectionEnd = nextMatch != null ? docHeadingMatch.end + nextMatch.start : documentContent.length;
         return (
           start: index,
           end: sectionEnd,

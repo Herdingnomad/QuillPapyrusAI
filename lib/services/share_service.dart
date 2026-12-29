@@ -75,6 +75,19 @@ class ShareService {
     final shareDir = Directory(p.join(root.path, 'quill_share'));
     if (!await shareDir.exists()) {
       await shareDir.create(recursive: true);
+    } else {
+      // Prune staged share files older than 24h so temp storage doesn't grow unbounded
+      try {
+        final cutoff = DateTime.now().subtract(const Duration(hours: 24));
+        await for (final entity in shareDir.list(followLinks: false)) {
+          if (entity is File) {
+            final stat = await entity.stat();
+            if (stat.modified.isBefore(cutoff)) {
+              await entity.delete();
+            }
+          }
+        }
+      } catch (_) {}
     }
 
     final rawName = p.basename(bundleDirPath);
@@ -105,7 +118,16 @@ class ShareService {
         }
         final outPath = p.join(shareDir.path, '$baseName.md');
         final outFile = File(outPath);
-        await outFile.writeAsBytes(await mdFile.readAsBytes(), flush: true);
+        final lowerSrc = mdFile.path.toLowerCase();
+        if (lowerSrc.endsWith('.html') || lowerSrc.endsWith('.htm')) {
+          final converted = TextBundleService.htmlToMarkdown(await mdFile.readAsString());
+          await outFile.writeAsString(converted, flush: true);
+        } else if (lowerSrc.endsWith('.rtf')) {
+          final converted = TextBundleService.rtfToPlainText(await mdFile.readAsString());
+          await outFile.writeAsString(converted, flush: true);
+        } else {
+          await outFile.writeAsBytes(await mdFile.readAsBytes(), flush: true);
+        }
         return outFile;
     }
   }
@@ -146,17 +168,26 @@ class ShareService {
           success: false,
           message: 'Could not share $fileName: ${e.message ?? e.code}',
         );
+      } on MissingPluginException {
+        return ShareResult(
+          success: false,
+          message: 'Share channel is not available on this platform',
+        );
       }
     }
 
     if (Platform.isWindows) {
       try {
-        final winPath = file.path.replaceAll('/', r'\');
-        await Process.run('explorer.exe', ['/select,$winPath']);
+        final winPath = file.absolute.path.replaceAll('/', r'\');
+        await Process.start(
+          'explorer.exe',
+          ['/select,', winPath],
+          mode: ProcessStartMode.detached,
+        );
         return ShareResult(
           success: true,
           message: 'Opened $fileName in File Explorer for sharing',
-          sharedFilePath: file.path,
+          sharedFilePath: file.absolute.path,
         );
       } catch (e) {
         return ShareResult(

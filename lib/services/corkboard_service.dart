@@ -1,5 +1,7 @@
 import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/models/manuscript_metadata.dart';
+import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 
 /// Immutable representation of a single card on the Corkboard.
 class CorkboardCardData {
@@ -71,27 +73,32 @@ class CorkboardService {
   });
 
   static bool isMarkdownFile(FileNode node) {
+    if (node.isTextBundle) return true;
     if (node.isDirectory) return false;
     final lower = node.name.toLowerCase();
     return lower.endsWith('.md') || lower.endsWith('.markdown');
   }
 
+  static Future<String> resolveCardContentUri(String uri) async {
+    if (TextBundleService.isTextBundlePath(uri)) {
+      final mdFile = await TextBundleService.findMarkdownFile(uri);
+      if (mdFile != null) return mdFile.path;
+    }
+    return uri;
+  }
+
   /// Strips leading YAML frontmatter so AI summarization sees only the document body.
   static String stripFrontmatter(String content) {
-    final trimmed = content.trimLeft();
-    if (!trimmed.startsWith('---')) return content.trim();
-    final closeIdx = trimmed.indexOf('---', 3);
-    if (closeIdx == -1) return content.trim();
-    return trimmed.substring(closeIdx + 3).trim();
+    return FrontMatterService.stripFrontMatter(content).trim();
   }
 
   static int countWords(String content) {
-    final trimmed = content.trim();
+    final trimmed = stripFrontmatter(content);
     if (trimmed.isEmpty) return 0;
     return trimmed.split(RegExp(r'\s+')).length;
   }
 
-  /// Loads markdown cards in a folder, preferring live [openTabContents] over disk,
+  /// Loads markdown and TextBundle cards in a folder, preferring live [openTabContents] over disk,
   /// and sorts by frontmatter `order` ascending (null orders last, preserving original order).
   Future<List<CorkboardCardData>> loadCards(
     List<FileNode> folderChildren, {
@@ -103,9 +110,10 @@ class CorkboardService {
     for (var i = 0; i < markdownFiles.length; i++) {
       final file = markdownFiles[i];
       try {
-        final content = openTabContents.containsKey(file.uri)
-            ? openTabContents[file.uri]!
-            : await readFile(file.uri);
+        final targetUri = await resolveCardContentUri(file.uri);
+        final content = openTabContents[file.uri] ??
+            openTabContents[targetUri] ??
+            await readFile(targetUri);
         final meta = ManuscriptMetadata.extractFromMarkdown(
           content,
           fallbackTitle: file.name,
@@ -154,7 +162,8 @@ class CorkboardService {
     required String? synopsis,
     String? currentContentOverride,
   }) async {
-    final currentContent = currentContentOverride ?? await readFile(uri);
+    final targetUri = await resolveCardContentUri(uri);
+    final currentContent = currentContentOverride ?? await readFile(targetUri);
     final existing = ManuscriptMetadata.extractFromMarkdown(
       currentContent,
       fallbackTitle: fallbackTitle,
@@ -166,7 +175,7 @@ class CorkboardService {
         : existing.copyWith(synopsis: cleaned);
 
     final newContent = updatedMeta.applyToMarkdown(currentContent);
-    await writeFile(uri, newContent);
+    await writeFile(targetUri, newContent);
     return newContent;
   }
 
@@ -182,9 +191,10 @@ class CorkboardService {
       final file = orderedFiles[i];
       final targetOrder = i + 1;
       try {
-        final currentContent = openTabContents.containsKey(file.uri)
-            ? openTabContents[file.uri]!
-            : await readFile(file.uri);
+        final targetUri = await resolveCardContentUri(file.uri);
+        final currentContent = openTabContents[file.uri] ??
+            openTabContents[targetUri] ??
+            await readFile(targetUri);
         final existing = ManuscriptMetadata.extractFromMarkdown(
           currentContent,
           fallbackTitle: file.name,
@@ -193,8 +203,8 @@ class CorkboardService {
 
         final updatedMeta = existing.copyWith(order: targetOrder);
         final newContent = updatedMeta.applyToMarkdown(currentContent);
-        await writeFile(file.uri, newContent);
-        updatedContents[file.uri] = newContent;
+        await writeFile(targetUri, newContent);
+        updatedContents[targetUri] = newContent;
       } catch (_) {}
     }
 
@@ -211,7 +221,14 @@ class CorkboardService {
       return const CorkboardSummaryResult(aiUnavailable: true);
     }
 
-    final currentContent = currentContentOverride ?? await readFile(file.uri);
+    String currentContent;
+    try {
+      final targetUri = await resolveCardContentUri(file.uri);
+      currentContent = currentContentOverride ?? await readFile(targetUri);
+    } catch (_) {
+      return const CorkboardSummaryResult(aiUnavailable: false);
+    }
+
     final plainBody = stripFrontmatter(currentContent);
     if (plainBody.isEmpty) {
       return const CorkboardSummaryResult(aiUnavailable: false);
@@ -229,18 +246,22 @@ class CorkboardService {
       return const CorkboardSummaryResult(aiUnavailable: true);
     }
 
-    final newContent = await updateCardSynopsis(
-      uri: file.uri,
-      fallbackTitle: file.name,
-      synopsis: cleaned,
-      currentContentOverride: currentContent,
-    );
+    try {
+      final newContent = await updateCardSynopsis(
+        uri: file.uri,
+        fallbackTitle: file.name,
+        synopsis: cleaned,
+        currentContentOverride: currentContent,
+      );
 
-    return CorkboardSummaryResult(
-      synopsis: cleaned,
-      updatedContent: newContent,
-      aiUnavailable: false,
-    );
+      return CorkboardSummaryResult(
+        synopsis: cleaned,
+        updatedContent: newContent,
+        aiUnavailable: false,
+      );
+    } catch (_) {
+      return const CorkboardSummaryResult(aiUnavailable: false);
+    }
   }
 
   /// Generates AI summaries across all cards in a folder (optionally skipping cards

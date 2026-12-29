@@ -16,7 +16,7 @@ class SafStorageService {
       final bool? granted = await _channel.invokeMethod<bool>('hasStoragePermission');
       return granted ?? false;
     } catch (_) {
-      return true;
+      return false;
     }
   }
 
@@ -32,16 +32,33 @@ class SafStorageService {
   String normalizePath(String rawPath) {
     var path = rawPath.trim();
 
-    // Check for percent encoding
-    try {
-      path = Uri.decodeFull(path);
-    } catch (_) {}
+    final looksLikeSafUri =
+        path.startsWith('content://') || path.startsWith('file://') || path.contains('primary:');
+    if (looksLikeSafUri) {
+      try {
+        path = Uri.decodeFull(path);
+      } catch (_) {}
+    }
 
-    // Handle primary storage prefix
-    if (path.contains('primary:')) {
-      final sub = path.substring(path.indexOf('primary:') + 'primary:'.length);
-      final cleanSub = sub.replaceAll(RegExp(r'^/+'), '');
-      return '/storage/emulated/0/$cleanSub';
+    // Handle raw content URIs pointing to document trees (check /document/ first so
+    // tree/primary:.../document/primary:... resolves the document, not the tree prefix)
+    if (path.startsWith('content://')) {
+      final docMatch = RegExp(r'/document/([^?]+)').firstMatch(path);
+      if (docMatch != null) {
+        var docId = docMatch.group(1)!;
+        if (docId.startsWith('primary:')) {
+          docId = docId.substring('primary:'.length).replaceAll(RegExp(r'^/+'), '');
+          return '/storage/emulated/0/$docId';
+        }
+      }
+      final treeMatch = RegExp(r'/tree/([^?]+)').firstMatch(path);
+      if (treeMatch != null) {
+        var treeId = treeMatch.group(1)!;
+        if (treeId.startsWith('primary:')) {
+          treeId = treeId.substring('primary:'.length).replaceAll(RegExp(r'^/+'), '');
+          return '/storage/emulated/0/$treeId';
+        }
+      }
     }
 
     if (path.contains('tree/primary:')) {
@@ -50,17 +67,11 @@ class SafStorageService {
       return '/storage/emulated/0/$cleanSub';
     }
 
-    // Handle raw content URIs pointing to document trees
-    if (path.startsWith('content://')) {
-      // Extract encoded relative path if available
-      final match = RegExp(r'document/([^/?]+)').firstMatch(path);
-      if (match != null) {
-        var docId = Uri.decodeComponent(match.group(1)!);
-        if (docId.startsWith('primary:')) {
-          docId = docId.substring('primary:'.length);
-          return '/storage/emulated/0/$docId';
-        }
-      }
+    // Handle primary storage prefix
+    if (path.contains('primary:')) {
+      final sub = path.substring(path.indexOf('primary:') + 'primary:'.length);
+      final cleanSub = sub.replaceAll(RegExp(r'^/+'), '');
+      return '/storage/emulated/0/$cleanSub';
     }
 
     return path;
@@ -229,7 +240,7 @@ Enjoy writing with Quill & Papyrus!
           nodes.add(FileNode(
             uri: entity.path,
             name: name,
-            path: p.relative(entity.path, from: effectiveRoot),
+            path: p.relative(entity.path, from: effectiveRoot).replaceAll(r'\', '/'),
             isDirectory: isDir,
             lastModified: stat.modified,
             sizeBytes: isDir ? null : stat.size,
@@ -263,7 +274,6 @@ Enjoy writing with Quill & Papyrus!
 
     // Atomic write-back: write to temp file then atomic rename/replace to prevent corruption
     final tempPath = '$cleanPath.quill_tmp_${DateTime.now().microsecondsSinceEpoch}';
-    SyncService.instance.notifyInternalWrite(tempPath);
     final tempFile = File(tempPath);
     try {
       await tempFile.writeAsString(content, flush: true);
@@ -343,12 +353,20 @@ Enjoy writing with Quill & Papyrus!
     final file = File(cleanPath);
     if (await file.exists()) {
       final newPath = p.join(p.dirname(cleanPath), newName);
+      final isCaseOnlyRename = cleanPath.toLowerCase() == newPath.toLowerCase() && cleanPath != newPath;
+      if (!isCaseOnlyRename && (await File(newPath).exists() || await Directory(newPath).exists())) {
+        return null;
+      }
       await file.rename(newPath);
       return newPath;
     }
     final dir = Directory(cleanPath);
     if (await dir.exists()) {
       final newPath = p.join(p.dirname(cleanPath), newName);
+      final isCaseOnlyRename = cleanPath.toLowerCase() == newPath.toLowerCase() && cleanPath != newPath;
+      if (!isCaseOnlyRename && (await File(newPath).exists() || await Directory(newPath).exists())) {
+        return null;
+      }
       await dir.rename(newPath);
       return newPath;
     }
@@ -362,12 +380,15 @@ Enjoy writing with Quill & Papyrus!
 
     final name = p.basename(cleanSource);
     final newPath = p.join(cleanTarget, name);
-    if (cleanSource == newPath) return cleanSource;
+    if (p.equals(cleanSource, newPath)) return cleanSource;
 
     try {
       final file = File(cleanSource);
       final exists = await file.exists();
       if (exists) {
+        if (await File(newPath).exists() || await Directory(newPath).exists()) {
+          return null;
+        }
         for (int attempt = 0; attempt < 5; attempt++) {
           try {
             await file.rename(newPath);
@@ -388,6 +409,15 @@ Enjoy writing with Quill & Papyrus!
       }
       final dir = Directory(cleanSource);
       if (await dir.exists()) {
+        // Prevent infinite recursion / data loss when moving a directory into itself or a descendant
+        final canonSource = p.canonicalize(cleanSource);
+        final canonTarget = p.canonicalize(cleanTarget);
+        if (p.equals(canonSource, canonTarget) || p.isWithin(canonSource, canonTarget)) {
+          return null;
+        }
+        if (await File(newPath).exists() || await Directory(newPath).exists()) {
+          return null;
+        }
         for (int attempt = 0; attempt < 5; attempt++) {
           try {
             await dir.rename(newPath);

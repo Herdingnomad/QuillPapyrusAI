@@ -28,6 +28,7 @@ class DeviceModeNotifier extends StateNotifier<DeviceModeState> {
     if (kIsWeb || (!Platform.isAndroid)) return;
 
     _channel.setMethodCallHandler((call) async {
+      if (!mounted) return;
       if (call.method == 'onDeviceModeChanged') {
         final data = call.arguments;
         if (data is Map) {
@@ -45,12 +46,20 @@ class DeviceModeNotifier extends StateNotifier<DeviceModeState> {
     if (kIsWeb || (!Platform.isAndroid)) return;
     try {
       final res = await _channel.invokeMethod<Map>('getDeviceMode');
-      if (res != null) {
+      if (mounted && res != null) {
         final isDeX = res['isDeX'] == true;
         final isMultiWindow = res['isMultiWindow'] == true;
         state = DeviceModeState(isDeX: isDeX, isMultiWindow: isMultiWindow);
       }
     } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    if (!kIsWeb && Platform.isAndroid) {
+      _channel.setMethodCallHandler(null);
+    }
+    super.dispose();
   }
 }
 

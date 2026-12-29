@@ -2,6 +2,7 @@ import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/models/manuscript_metadata.dart';
 import 'package:quill_papyrus_ai/models/scrivenings_model.dart';
 import 'package:quill_papyrus_ai/services/saf_storage_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 
 class ScriveningsService {
   ScriveningsService._();
@@ -9,7 +10,14 @@ class ScriveningsService {
 
   static const String sectionDividerPrefix = '<!-- === SCENE: ';
 
-  /// Assembles multiple modular files into a continuous scrolling virtual document
+  static bool _isStitchableTextFile(FileNode node) {
+    if (node.isTextBundle) return true;
+    if (node.isDirectory) return false;
+    final lower = node.name.toLowerCase();
+    return lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.txt');
+  }
+
+  /// Assembles multiple modular files (`.md`, `.markdown`, `.txt`, `.textbundle`) into a continuous scrolling virtual document
   Future<StitchedDocument> buildStitchedDocument(
     List<FileNode> nodes,
     SafStorageService storage,
@@ -20,9 +28,21 @@ class ScriveningsService {
 
     for (int i = 0; i < nodes.length; i++) {
       final node = nodes[i];
-      if (node.isDirectory) continue;
+      if (!_isStitchableTextFile(node)) continue;
 
-      final rawContent = await storage.readFile(node.uri);
+      String targetUri = node.uri;
+      if (node.isTextBundle) {
+        final mdFile = await TextBundleService.findMarkdownFile(node.uri);
+        if (mdFile == null) continue;
+        targetUri = mdFile.path;
+      }
+
+      String rawContent;
+      try {
+        rawContent = await storage.readFile(targetUri);
+      } catch (_) {
+        continue;
+      }
       final metadata = ManuscriptMetadata.extractFromMarkdown(rawContent, fallbackTitle: node.name);
 
       final banner = '\n$sectionDividerPrefix${node.name} === -->\n';
@@ -38,7 +58,7 @@ class ScriveningsService {
       currentOffset += 2;
 
       segments.add(ScriveningsSegment(
-        fileUri: node.uri,
+        fileUri: targetUri,
         fileName: node.name,
         title: metadata.title.isNotEmpty ? metadata.title : node.name,
         content: rawContent,

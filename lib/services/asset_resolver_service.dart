@@ -15,9 +15,35 @@ class AssetResolverService {
     var path = rawPath.trim();
     if (path.isEmpty) return null;
 
+    // Ignore remote HTTP(S) and inline data URLs
+    final lowerScheme = path.toLowerCase();
+    if (lowerScheme.startsWith('http://') ||
+        lowerScheme.startsWith('https://') ||
+        lowerScheme.startsWith('data:')) {
+      return null;
+    }
+
     // Strip leading file:// scheme if present
-    if (path.startsWith('file://')) {
-      path = Uri.parse(path).toFilePath();
+    if (lowerScheme.startsWith('file://')) {
+      try {
+        path = Uri.parse(path).toFilePath();
+      } catch (_) {
+        path = path.replaceFirst(RegExp(r'^file:///?', caseSensitive: false), '');
+        try {
+          path = Uri.decodeFull(path);
+        } catch (_) {}
+      }
+    } else {
+      // Decode percent-encoded relative Markdown paths (e.g. assets/my%20image.png)
+      if (path.contains('%')) {
+        try {
+          path = Uri.decodeFull(path);
+        } catch (_) {}
+      }
+      // Normalize Windows backslashes on POSIX platforms
+      if (!Platform.isWindows && path.contains(r'\')) {
+        path = path.replaceAll(r'\', '/');
+      }
     }
 
     // 1. Direct check: If absolute and exists
@@ -44,27 +70,22 @@ class AssetResolverService {
         return directCandidate;
       }
 
-      // If path starts with ../ or ./, normalize from workspace root as well
-      final cleanedRel = path.replaceFirst(RegExp(r'^\.\.[/\\]'), '').replaceFirst(RegExp(r'^\.[/\\]'), '');
+      // If path starts with repeated ../ or ./, normalize from workspace root as well
+      final cleanedRel = path
+          .replaceFirst(RegExp(r'^(\.\.[/\\])+'), '')
+          .replaceFirst(RegExp(r'^\.[/\\]'), '');
       final altCandidate = p.normalize(p.join(workspaceRoot, cleanedRel));
       if (File(altCandidate).existsSync()) {
         return altCandidate;
       }
 
       // Check within standard asset folders
-      final inSketches = p.join(workspaceRoot, 'Assets', 'Sketches', p.basename(path));
-      if (File(inSketches).existsSync()) {
-        return inSketches;
-      }
-
-      final inVoice = p.join(workspaceRoot, 'Assets', 'VoiceNotes', p.basename(path));
-      if (File(inVoice).existsSync()) {
-        return inVoice;
-      }
-
-      final inRaw = p.join(workspaceRoot, 'Assets', 'Raw-Exports', p.basename(path));
-      if (File(inRaw).existsSync()) {
-        return inRaw;
+      final baseName = p.basename(path);
+      for (final folder in const ['Images', 'Sketches', 'VoiceNotes', 'Attachments', 'Raw-Exports']) {
+        final inFolder = p.join(workspaceRoot, 'Assets', folder, baseName);
+        if (File(inFolder).existsSync()) {
+          return inFolder;
+        }
       }
     }
 

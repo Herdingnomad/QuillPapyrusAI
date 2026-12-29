@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/services/database_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 
 /// Function signature for generating a compact 2–3 line scene beat summary for one file.
 typedef SceneSummarizer = Future<String> Function(String fileName, String plainContent);
@@ -63,7 +64,9 @@ class SceneDigestService {
       try {
         final raw = await file.readAsString();
         final plain = FrontMatterService.stripFrontMatter(raw).trim();
-        final rel = p.relative(file.path, from: workspaceRoot).replaceAll(r'\', '/');
+        final bundleRoot = TextBundleService.bundleRootForFile(file.path);
+        final displayPath = bundleRoot ?? file.path;
+        final rel = p.relative(displayPath, from: workspaceRoot).replaceAll(r'\', '/');
         if (plain.isEmpty) {
           buf.writeln('- $rel: (empty)');
           continue;
@@ -78,12 +81,16 @@ class SceneDigestService {
           digest = cached['digest'].toString().trim();
           cachedCount++;
         } else {
+          bool isAiGenerated = false;
           if (summarizer != null) {
             try {
               final aiDigest = (await summarizer(rel, plain)).trim();
-              digest = aiDigest.isNotEmpty
-                  ? aiDigest
-                  : fallbackBeatSummary(rel, plain);
+              if (aiDigest.isNotEmpty) {
+                digest = aiDigest;
+                isAiGenerated = true;
+              } else {
+                digest = fallbackBeatSummary(rel, plain);
+              }
             } catch (_) {
               digest = fallbackBeatSummary(rel, plain);
             }
@@ -97,13 +104,16 @@ class SceneDigestService {
           }
           digest = digest.replaceAll(RegExp(r'\s+'), ' ').trim();
 
-          await _db.upsertSceneDigest(
-            fileUri: file.path,
-            parentFolder: folderName,
-            fileName: p.basename(file.path),
-            contentHash: hash,
-            digest: digest,
-          );
+          // Only persist real AI digests to SQLite so fallback summaries never shadow future LLM runs
+          if (isAiGenerated) {
+            await _db.upsertSceneDigest(
+              fileUri: file.path,
+              parentFolder: folderName,
+              fileName: p.basename(displayPath),
+              contentHash: hash,
+              digest: digest,
+            );
+          }
           generatedCount++;
         }
 

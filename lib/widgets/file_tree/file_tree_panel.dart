@@ -300,7 +300,7 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
     final allFiles = _flattenFiles(rootNode);
     final matchingFiles = isFiltered
         ? allFiles.where((node) {
-            if (node.isDirectory) return false;
+            if (node.isDirectory && !node.isTextBundle) return false;
             if (activeTag != null) {
               final uris = workspaceState.tagIndex[activeTag] ?? [];
               if (!uris.contains(node.uri)) return false;
@@ -602,7 +602,10 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                     delegate: SliverChildBuilderDelegate(
                       (context, index) {
                         final fileNode = matchingFiles[index];
-                        final isSelected = activeTab?.uri == fileNode.uri;
+                        final isSelected = activeTab?.uri == fileNode.uri ||
+                            (fileNode.isTextBundle &&
+                                activeTab != null &&
+                                TextBundleService.bundleRootForFile(activeTab.uri) == fileNode.uri);
                         final parentDir = _getParentFolderName(fileNode.uri, rootNode.uri);
 
                         final fileTags = workspaceState.tagIndex.entries
@@ -633,9 +636,16 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
                                 Row(
                                   children: [
                                     Icon(
-                                      fileNode.name.endsWith('.md') ? Icons.description : Icons.insert_drive_file,
+                                      fileNode.isTextBundle
+                                          ? Icons.inventory_2_outlined
+                                          : (fileNode.name.toLowerCase().endsWith('.md') ||
+                                                  fileNode.name.toLowerCase().endsWith('.markdown'))
+                                              ? Icons.description
+                                              : Icons.insert_drive_file,
                                       size: 15,
-                                      color: isSelected ? GruvboxColors.aqua : GruvboxColors.orange,
+                                      color: isSelected
+                                          ? GruvboxColors.aqua
+                                          : (fileNode.isTextBundle ? GruvboxColors.purple : GruvboxColors.orange),
                                     ),
                                     const SizedBox(width: 6),
                                     Expanded(
@@ -1275,7 +1285,9 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
   List<FileNode> _flattenFiles(FileNode node) {
     final List<FileNode> files = [];
     void collect(FileNode n) {
-      if (n.isDirectory) {
+      if (n.isTextBundle) {
+        files.add(n);
+      } else if (n.isDirectory) {
         for (final child in n.children) {
           collect(child);
         }

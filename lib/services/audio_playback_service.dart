@@ -107,7 +107,10 @@ class AudioPlaybackNotifier extends StateNotifier<AudioPlaybackState> {
       }
     } catch (e) {
       if (mounted) {
-        state = state.copyWith(errorMessage: 'Playback error: $e');
+        state = state.copyWith(
+          status: AudioPlaybackStatus.stopped,
+          errorMessage: 'Playback error: $e',
+        );
       }
     }
   }
@@ -115,11 +118,17 @@ class AudioPlaybackNotifier extends StateNotifier<AudioPlaybackState> {
   Future<void> _startPlay(String filePath) async {
     final file = File(filePath);
     if (!await file.exists()) {
-      state = state.copyWith(errorMessage: 'File does not exist: $filePath');
+      if (mounted) {
+        state = state.copyWith(
+          status: AudioPlaybackStatus.stopped,
+          errorMessage: 'File does not exist: $filePath',
+        );
+      }
       return;
     }
 
     await _player.stop();
+    if (!mounted) return;
     state = state.copyWith(
       activeUri: filePath,
       status: AudioPlaybackStatus.playing,

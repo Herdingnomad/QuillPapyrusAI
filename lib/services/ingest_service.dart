@@ -59,7 +59,8 @@ class IngestService {
       await file.copy(archivedPath);
 
       final ext = p.extension(filePath).toLowerCase();
-      final workspaceRoot = _ref.read(workspaceProvider).rootUri ?? p.dirname(rawExportsDir);
+      // rawExportsDir is <root>/Assets/Raw-Exports, so vault root is two levels up
+      final workspaceRoot = _ref.read(workspaceProvider).rootUri ?? p.dirname(p.dirname(rawExportsDir));
 
       // Route TextPack / ZIP / text / HTML / RTF / audio / generic attachments directly into .textbundle
       final bool isVisionImage =
@@ -126,6 +127,12 @@ class IngestService {
             outputImagePath: enhancedPath,
           );
           if (enhanced != null) {
+            // Remove unenhanced duplicate in Sketches/ (original is safely archived in Raw-Exports/)
+            try {
+              if (workingImagePath != enhanced && await File(workingImagePath).exists()) {
+                await File(workingImagePath).delete();
+              }
+            } catch (_) {}
             workingImagePath = enhanced;
           }
         }
@@ -146,7 +153,12 @@ class IngestService {
       // Render the image(s) created from the PDF / photo
       for (final imgPath in renderedImagePaths) {
         final imgExt = p.extension(imgPath).toLowerCase();
-        if (imgExt == '.jpg' || imgExt == '.jpeg' || imgExt == '.png' || imgExt == '.webp') {
+        if (imgExt == '.jpg' ||
+            imgExt == '.jpeg' ||
+            imgExt == '.png' ||
+            imgExt == '.webp' ||
+            imgExt == '.gif' ||
+            imgExt == '.bmp') {
           final imgName = p.basename(imgPath);
           final relPath = '../Assets/Sketches/$imgName';
           buffer.writeln('![Journal Capture]($relPath)\n');
@@ -222,6 +234,7 @@ class IngestService {
             final converted = TextBundleService.htmlToMarkdown(raw);
             final mdFile = File(p.join(bundleDir.path, 'text.markdown'));
             await mdFile.writeAsString(converted);
+            await File(p.join(bundleDir.path, 'info.json')).writeAsString(TextBundleService.defaultInfoJson);
             previewText = converted;
             await _ref.read(workspaceProvider.notifier).refreshWorkspace();
             onProgress?.call('Imported HTML TextBundle!');
@@ -236,6 +249,7 @@ class IngestService {
             final converted = TextBundleService.rtfToPlainText(raw);
             final mdFile = File(p.join(bundleDir.path, 'text.markdown'));
             await mdFile.writeAsString(converted);
+            await File(p.join(bundleDir.path, 'info.json')).writeAsString(TextBundleService.defaultInfoJson);
             previewText = converted;
             await _ref.read(workspaceProvider.notifier).refreshWorkspace();
             onProgress?.call('Imported RTF TextBundle!');
@@ -271,7 +285,7 @@ class IngestService {
           archivedPath: archivedPath,
           croppedArtworkPaths: const [],
           transcribedText: 'Extracted ${entries.where((e) => !e.isDirectory).length} file(s) to ${p.basename(extractedDir.path)}/.',
-          targetDailyLogPath: file.path,
+          targetDailyLogPath: archivedPath,
         );
       }
     }
@@ -357,7 +371,9 @@ class IngestService {
           onProgress?.call('Ingesting $name...');
           final res = await ingestFile(
             filePath: entity.path,
-            sourceMedium: ext == '.pdf' ? 'Kindle Scribe' : 'Paper Journal',
+            sourceMedium: ext == '.pdf'
+                ? 'Kindle Scribe'
+                : (ext == '.jpg' || ext == '.jpeg' ? 'Paper Journal' : 'Digital Import'),
             onProgress: onProgress,
           );
           if (res != null) {

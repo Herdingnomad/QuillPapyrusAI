@@ -23,14 +23,52 @@ class FrontMatterData {
 }
 
 class FrontMatterService {
-  static final RegExp _frontMatterExp = RegExp(r'^---\r?\n(.*?)\r?\n---\r?\n?', dotAll: true);
+  static final RegExp _frontMatterExp =
+      RegExp(r'^\uFEFF?---[ \t]*\r?\n(?:(.*?)\r?\n)?---[ \t]*(?:\r?\n|$)', dotAll: true);
+
+  static String _stripLeadingPrefix(String value, String prefix) {
+    var s = value.trim();
+    while (s.startsWith(prefix)) {
+      s = s.substring(prefix.length).trimLeft();
+    }
+    return s.trim();
+  }
+
+  static List<String> _parseStringList(dynamic raw, {required String stripPrefix}) {
+    final result = <String>[];
+    final seen = <String>{};
+
+    void addCleaned(dynamic value) {
+      if (value == null) return;
+      final clean = _stripLeadingPrefix(value.toString(), stripPrefix);
+      if (clean.isNotEmpty && seen.add(clean)) {
+        result.add(clean);
+      }
+    }
+
+    if (raw is YamlList) {
+      for (final item in raw) {
+        addCleaned(item);
+      }
+    } else if (raw is String) {
+      for (final part in raw.split(',')) {
+        addCleaned(part);
+      }
+    } else if (raw != null) {
+      addCleaned(raw);
+    }
+    return result;
+  }
 
   static FrontMatterData? parse(String content) {
     final match = _frontMatterExp.firstMatch(content);
     if (match == null) return null;
 
     try {
-      final yamlContent = match.group(1)!;
+      final yamlContent = match.group(1) ?? '';
+      if (yamlContent.trim().isEmpty) {
+        return FrontMatterData();
+      }
       final dynamic parsed = loadYaml(yamlContent);
       if (parsed is! YamlMap) return null;
 
@@ -42,21 +80,14 @@ class FrontMatterService {
 
       final title = yamlMap['title']?.toString();
 
-      final tagsList = yamlMap['tags'];
-      List<String> tags = [];
-      if (tagsList is YamlList) {
-        tags = tagsList.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList();
-      } else if (tagsList is String) {
-        tags = tagsList.split(',').map((e) => e.trim()).where((s) => s.isNotEmpty).toList();
-      }
-
-      final topicsList = yamlMap['topics'];
-      List<String> topics = [];
-      if (topicsList is YamlList) {
-        topics = topicsList.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList();
-      } else if (topicsList is String) {
-        topics = topicsList.split(',').map((e) => e.trim()).where((s) => s.isNotEmpty).toList();
-      }
+      final tags = _parseStringList(
+        yamlMap['tags'] ?? yamlMap['Tags'],
+        stripPrefix: '#',
+      );
+      final topics = _parseStringList(
+        yamlMap['topics'] ?? yamlMap['Topics'],
+        stripPrefix: '@',
+      );
 
       DateTime? date;
       if (yamlMap['date'] != null) {
@@ -160,36 +191,62 @@ class FrontMatterService {
     return buffer.toString();
   }
 
+  static String _escapeDoubleQuotedYaml(String value) =>
+      value.replaceAll(r'\', r'\\').replaceAll('"', r'\"').replaceAll('\n', r'\n');
+
+  static String _formatYamlValue(String value) {
+    if (value.isEmpty) return '';
+    final needsQuotes = value.contains(': ') ||
+        value.endsWith(':') ||
+        value.contains(' #') ||
+        value.startsWith('#') ||
+        value.startsWith('[') ||
+        value.startsWith('{') ||
+        value.startsWith('"') ||
+        value.startsWith("'") ||
+        value.contains('\n');
+    return needsQuotes ? '"${_escapeDoubleQuotedYaml(value)}"' : value;
+  }
+
   static String addOrUpdateFrontMatter(String content, FrontMatterData data) {
     final strippedContent = stripFrontMatter(content);
 
     final buffer = StringBuffer();
     buffer.writeln('---');
-    if (data.title != null) buffer.writeln('title: "${data.title}"');
+    if (data.title != null) buffer.writeln('title: "${_escapeDoubleQuotedYaml(data.title!)}"');
     if (data.date != null) {
       final d = data.date!;
       buffer.writeln('date: ${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}');
     }
-    if (data.dayOfWeek != null) buffer.writeln('day_of_week: ${data.dayOfWeek}');
-    if (data.mood != null) buffer.writeln('mood: ${data.mood}');
+    if (data.dayOfWeek != null) buffer.writeln('day_of_week: ${_formatYamlValue(data.dayOfWeek!)}');
+    if (data.mood != null) buffer.writeln('mood: ${_formatYamlValue(data.mood!)}');
     if (data.tags.isNotEmpty) {
       buffer.writeln('tags: [${data.tags.join(', ')}]');
     }
     if (data.topics.isNotEmpty) {
       buffer.writeln('topics: [${data.topics.join(', ')}]');
     }
-    if (data.status != null) buffer.writeln('status: ${data.status}');
+    if (data.status != null) buffer.writeln('status: ${_formatYamlValue(data.status!)}');
 
+    const reservedKeys = {
+      'title',
+      'date',
+      'day_of_week',
+      'dayOfWeek',
+      'mood',
+      'tags',
+      'Tags',
+      'topics',
+      'Topics',
+      'status',
+    };
     data.customFields.forEach((key, value) {
-      if (key != 'title' &&
-          key != 'date' &&
-          key != 'day_of_week' &&
-          key != 'dayOfWeek' &&
-          key != 'mood' &&
-          key != 'tags' &&
-          key != 'topics' &&
-          key != 'status') {
-        buffer.writeln('$key: $value');
+      if (!reservedKeys.contains(key)) {
+        if (value is String) {
+          buffer.writeln('$key: ${_formatYamlValue(value)}');
+        } else {
+          buffer.writeln('$key: $value');
+        }
       }
     });
 
@@ -203,7 +260,7 @@ class FrontMatterService {
 
   /// Toggles a tag in the given markdown content. If tag exists, it is removed; otherwise added.
   static String toggleTag(String content, String tag) {
-    final cleanTag = tag.trim().replaceAll('#', '');
+    final cleanTag = _stripLeadingPrefix(tag, '#');
     if (cleanTag.isEmpty) return content;
 
     final existingData = parse(content);
@@ -225,6 +282,9 @@ class FrontMatterService {
         customFields: existingData.customFields,
       );
       return addOrUpdateFrontMatter(content, updatedData);
+    } else if (_frontMatterExp.hasMatch(content)) {
+      // Do not destroy unparseable existing frontmatter block
+      return content;
     } else {
       final newData = FrontMatterData(
         tags: [cleanTag],
@@ -235,17 +295,20 @@ class FrontMatterService {
 
   /// Checks if markdown content contains a specific tag in its frontmatter
   static bool hasTag(String content, String tag) {
-    final cleanTag = tag.trim().replaceAll('#', '');
+    final cleanTag = _stripLeadingPrefix(tag, '#');
     final data = parse(content);
     return data?.tags.contains(cleanTag) ?? false;
   }
 
   /// Adds a tag to the given markdown content if not already present
   static String addTag(String content, String tag) {
-    final cleanTag = tag.trim().replaceAll('#', '');
+    final cleanTag = _stripLeadingPrefix(tag, '#');
     if (cleanTag.isEmpty) return content;
 
     final existingData = parse(content);
+    if (existingData == null && _frontMatterExp.hasMatch(content)) {
+      return content;
+    }
     final tags = existingData != null ? List<String>.from(existingData.tags) : <String>[];
     if (!tags.contains(cleanTag)) {
       tags.add(cleanTag);
@@ -265,7 +328,7 @@ class FrontMatterService {
 
   /// Removes a tag from the given markdown content
   static String removeTag(String content, String tag) {
-    final cleanTag = tag.trim().replaceAll('#', '');
+    final cleanTag = _stripLeadingPrefix(tag, '#');
     final existingData = parse(content);
     if (existingData == null) return content;
 
@@ -285,7 +348,7 @@ class FrontMatterService {
 
   /// Toggles a topic in the given markdown content. If topic exists, it is removed; otherwise added.
   static String toggleTopic(String content, String topic) {
-    final cleanTopic = topic.trim().replaceAll('@', '');
+    final cleanTopic = _stripLeadingPrefix(topic, '@');
     if (cleanTopic.isEmpty) return content;
 
     final existingData = parse(content);
@@ -307,6 +370,8 @@ class FrontMatterService {
         customFields: existingData.customFields,
       );
       return addOrUpdateFrontMatter(content, updatedData);
+    } else if (_frontMatterExp.hasMatch(content)) {
+      return content;
     } else {
       final newData = FrontMatterData(
         topics: [cleanTopic],
@@ -317,7 +382,7 @@ class FrontMatterService {
 
   /// Checks if markdown content contains a specific topic in its frontmatter
   static bool hasTopic(String content, String topic) {
-    final cleanTopic = topic.trim().replaceAll('@', '');
+    final cleanTopic = _stripLeadingPrefix(topic, '@');
     final data = parse(content);
     return data?.topics.contains(cleanTopic) ?? false;
   }

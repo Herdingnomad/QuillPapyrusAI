@@ -32,11 +32,15 @@ class AiSkill with Equatable {
 
   /// Formats this skill as a standard `SKILL.md` document with YAML frontmatter.
   String toSkillMarkdown() {
-    final escapedDesc = description.replaceAll('"', '\\"');
+    String escapeYaml(String v) => v
+        .replaceAll(r'\', r'\\')
+        .replaceAll('"', r'\"')
+        .replaceAll('\r\n', r'\n')
+        .replaceAll('\n', r'\n');
     return '''---
 name: $id
-title: $name
-description: "$escapedDesc"
+title: "${escapeYaml(name)}"
+description: "${escapeYaml(description)}"
 ---
 
 ${instructions.trim()}

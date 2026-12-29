@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/models/search_models.dart';
+import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 
 class SearchService {
   SearchService._();
@@ -16,7 +17,11 @@ class SearchService {
         pattern = RegExp.escape(pattern);
       }
       if (options.wholeWord) {
-        pattern = r'\b' + pattern + r'\b';
+        final startsWord = RegExp(r'^\w').hasMatch(options.query);
+        final endsWord = RegExp(r'\w$').hasMatch(options.query);
+        final prefix = startsWord ? r'\b' : r'(?<!\w)';
+        final suffix = endsWord ? r'\b' : r'(?!\w)';
+        pattern = '$prefix$pattern$suffix';
       }
 
       return RegExp(
@@ -29,23 +34,29 @@ class SearchService {
     }
   }
 
-  /// Finds all matches in a given text content
+  /// Finds all matches in a given text content in O(N) time
   List<SearchMatch> findMatches(String content, SearchOptions options) {
     final regex = compilePattern(options);
     if (regex == null) return [];
 
     final matches = <SearchMatch>[];
     int idx = 0;
+    int lastScanned = 0;
+    int line = 1;
+    int lastNewline = -1;
 
     for (final m in regex.allMatches(content)) {
       final start = m.start;
       final end = m.end;
       final matchedText = m.group(0) ?? '';
 
-      // Compute line and column
-      final textBefore = content.substring(0, start);
-      final line = '\n'.allMatches(textBefore).length + 1;
-      final lastNewline = textBefore.lastIndexOf('\n');
+      for (int i = lastScanned; i < start; i++) {
+        if (content.codeUnitAt(i) == 10) {
+          line++;
+          lastNewline = i;
+        }
+      }
+      lastScanned = start;
       final col = start - (lastNewline == -1 ? 0 : lastNewline + 1) + 1;
 
       matches.add(SearchMatch(
@@ -96,15 +107,23 @@ class SearchService {
 
     await for (final entity in rootDir.list(recursive: true, followLinks: false)) {
       if (entity is File) {
-        final ext = p.extension(entity.path).toLowerCase();
-        final name = p.basename(entity.path);
-        if (name.startsWith('.') || (ext != '.md' && ext != '.txt' && ext != '.markdown')) {
+        final rawRel = p.relative(entity.path, from: rootPath).replaceAll(r'\', '/');
+        final segments = rawRel.split('/');
+        final name = segments.last;
+        final ext = p.extension(name).toLowerCase();
+        final hasIgnoredDir = segments.any((seg) {
+          final lower = seg.toLowerCase();
+          return (seg.startsWith('.') && lower != '.skills') || lower == 'models';
+        });
+        if (hasIgnoredDir ||
+            name.contains('.quill_tmp_') ||
+            (ext != '.md' && ext != '.txt' && ext != '.markdown')) {
           continue;
         }
 
         try {
           final content = await entity.readAsString();
-          final lines = content.split('\n');
+          final lines = content.replaceAll('\r\n', '\n').split('\n');
           final matchingLines = <WorkspaceMatchLine>[];
 
           for (int i = 0; i < lines.length; i++) {
@@ -121,10 +140,15 @@ class SearchService {
           }
 
           if (matchingLines.isNotEmpty) {
+            final bundleRoot = TextBundleService.bundleRootForFile(entity.path);
+            final displayName = bundleRoot != null ? p.basename(bundleRoot) : name;
+            final displayRel = bundleRoot != null
+                ? p.relative(bundleRoot, from: rootPath).replaceAll(r'\', '/')
+                : rawRel;
             results.add(WorkspaceSearchResult(
               fileUri: entity.path,
-              fileName: name,
-              relativePath: p.relative(entity.path, from: rootPath).replaceAll(r'\', '/'),
+              fileName: displayName,
+              relativePath: displayRel,
               matchLines: matchingLines,
             ));
           }
