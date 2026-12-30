@@ -13,6 +13,7 @@ import 'package:quill_papyrus_ai/widgets/editor/live_asset_parser.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_frontmatter_card.dart';
 import 'package:quill_papyrus_ai/widgets/editor/live_markdown_controller.dart';
 import 'package:quill_papyrus_ai/widgets/editor/markdown_formatting_helper.dart';
+import 'package:quill_papyrus_ai/widgets/preview/mermaid_diagram_card.dart';
 
 /// Interleaved Live View document editor that renders editable Markdown text
 /// segments seamlessly alongside live inline photos, playable voice recordings,
@@ -75,6 +76,8 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
   final ValueNotifier<int> _layoutRevision = ValueNotifier<int>(0);
   final Map<int, TextEditingController> _assetSourceControllers = {};
   final Set<int> _editingAssetIndices = {};
+  final Map<int, TextEditingController> _mermaidSourceControllers = {};
+  final Set<int> _editingMermaidIndices = {};
 
   String _currentFullText = '';
   bool _isSyncing = false;
@@ -115,6 +118,9 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       f.dispose();
     }
     for (final c in _assetSourceControllers.values) {
+      c.dispose();
+    }
+    for (final c in _mermaidSourceControllers.values) {
       c.dispose();
     }
     _layoutRevision.dispose();
@@ -196,6 +202,24 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       final ctrl = _assetSourceControllers[idx];
       if (ctrl != null && ctrl.text != block.rawLine) {
         ctrl.text = block.rawLine;
+      }
+    }
+
+    // Prune and sync Mermaid source controllers
+    _editingMermaidIndices.removeWhere(
+      (idx) => idx < 0 || idx >= _blocks.length || _blocks[idx] is! LiveMermaidBlock,
+    );
+    final staleMermaidKeys = _mermaidSourceControllers.keys
+        .where((k) => !_editingMermaidIndices.contains(k))
+        .toList();
+    for (final k in staleMermaidKeys) {
+      _mermaidSourceControllers.remove(k)?.dispose();
+    }
+    for (final idx in _editingMermaidIndices) {
+      final block = _blocks[idx] as LiveMermaidBlock;
+      final ctrl = _mermaidSourceControllers[idx];
+      if (ctrl != null && ctrl.text != block.source) {
+        ctrl.text = block.source;
       }
     }
 
@@ -407,6 +431,65 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     });
   }
 
+  void _toggleMermaidSourceEdit(int blockIdx) {
+    if (blockIdx < 0 || blockIdx >= _blocks.length) return;
+    final block = _blocks[blockIdx];
+    if (block is! LiveMermaidBlock) return;
+
+    setState(() {
+      if (_editingMermaidIndices.contains(blockIdx)) {
+        _editingMermaidIndices.remove(blockIdx);
+        _mermaidSourceControllers.remove(blockIdx)?.dispose();
+      } else {
+        _editingMermaidIndices.add(blockIdx);
+        _mermaidSourceControllers[blockIdx] = TextEditingController(text: block.source);
+      }
+    });
+    _layoutRevision.value++;
+  }
+
+  void _onMermaidSourceEdited(int blockIdx, String newInnerSource) {
+    if (_isSyncing) return;
+    if (blockIdx < 0 || blockIdx >= _blocks.length) return;
+    final block = _blocks[blockIdx];
+    if (block is! LiveMermaidBlock) return;
+    if (newInnerSource == block.source) return;
+
+    final rebuiltBlock = '${block.fence}mermaid\n$newInnerSource\n${block.fence}';
+    final updatedFull =
+        _currentFullText.replaceRange(block.startOffset, block.endOffset, rebuiltBlock);
+    _currentFullText = updatedFull;
+    setState(() {
+      _rebuildBlocksAndSyncControllers(notifyActive: false);
+    });
+    _layoutRevision.value++;
+    widget.onDocumentChanged(updatedFull);
+  }
+
+  void _removeMermaidBlock(int blockIdx) {
+    if (blockIdx < 0 || blockIdx >= _blocks.length) return;
+    final block = _blocks[blockIdx];
+    if (block is! LiveMermaidBlock) return;
+
+    int delStart = block.startOffset;
+    int delEnd = block.endOffset;
+    if (delEnd < _currentFullText.length && _currentFullText[delEnd] == '\n') {
+      delEnd += 1;
+    } else if (delStart > 0 && _currentFullText[delStart - 1] == '\n') {
+      delStart -= 1;
+    }
+
+    final updatedFull = _currentFullText.replaceRange(delStart, delEnd, '');
+    _editingMermaidIndices.remove(blockIdx);
+    _mermaidSourceControllers.remove(blockIdx)?.dispose();
+    _currentFullText = updatedFull;
+    setState(() {
+      _rebuildBlocksAndSyncControllers(notifyActive: true);
+    });
+    _layoutRevision.value++;
+    widget.onDocumentChanged(updatedFull);
+  }
+
   void _reportCursor(int globalOffset) {
     final safeOffset = globalOffset.clamp(0, _currentFullText.length);
     final before = _currentFullText.substring(0, safeOffset);
@@ -505,6 +588,16 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             targetKey: _textSegmentKeys[segIdx],
             startLine: lineNumberAtOffset(_currentFullText, block.startOffset),
             text: ctrl.text,
+          ),
+        );
+      } else if (block is LiveMermaidBlock) {
+        final key = _cardBlockKeys.putIfAbsent(blockIdx, () => GlobalKey());
+        entries.add(
+          LiveGutterBlockEntry.card(
+            targetKey: key,
+            startLine: lineNumberAtOffset(_currentFullText, block.startOffset),
+            endLine: lineNumberAtOffset(_currentFullText, block.endOffset),
+            cardTopInset: 12.0,
           ),
         );
       } else if (block is LiveAssetBlock && block.isStandaloneLine) {
@@ -606,6 +699,57 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                     ),
                   ),
                   contextMenuBuilder: widget.contextMenuBuilder,
+                ),
+              ),
+            );
+          } else if (block is LiveMermaidBlock) {
+            final cardKey = _cardBlockKeys.putIfAbsent(blockIdx, () => GlobalKey());
+            final isEditingSource = _editingMermaidIndices.contains(blockIdx);
+            final srcCtrl = isEditingSource
+                ? (_mermaidSourceControllers[blockIdx] ??=
+                    TextEditingController(text: block.source))
+                : null;
+            children.add(
+              KeyedSubtree(
+                key: cardKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (isEditingSource && srcCtrl != null)
+                      Container(
+                        margin: const EdgeInsets.only(top: 8.0),
+                        padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+                        decoration: BoxDecoration(
+                          color: GruvboxColors.bgHard.withValues(alpha: 0.85),
+                          borderRadius: BorderRadius.circular(6.0),
+                          border: Border.all(
+                            color: GruvboxColors.accent.withValues(alpha: 0.5),
+                          ),
+                        ),
+                        child: TextField(
+                          key: ValueKey('live_mermaid_source_$blockIdx'),
+                          controller: srcCtrl,
+                          maxLines: null,
+                          keyboardType: TextInputType.multiline,
+                          style: AppTypography.codeMono(GruvboxColors.fg, fontSize: 12.5),
+                          cursorColor: GruvboxColors.accent,
+                          decoration: InputDecoration(
+                            border: InputBorder.none,
+                            isDense: true,
+                            contentPadding: EdgeInsets.zero,
+                            hintText: 'flowchart TD\n    A[Start] --> B[End]',
+                            hintStyle: AppTypography.codeMono(GruvboxColors.fgMuted, fontSize: 12.5),
+                          ),
+                          onChanged: (val) => _onMermaidSourceEdited(blockIdx, val),
+                        ),
+                      ),
+                    MermaidDiagramCard(
+                      source: block.source,
+                      isEditingSource: isEditingSource,
+                      onToggleEditSource: () => _toggleMermaidSourceEdit(blockIdx),
+                      onRemove: () => _removeMermaidBlock(blockIdx),
+                    ),
+                  ],
                 ),
               ),
             );
@@ -746,6 +890,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                                     _layoutRevision.value,
                                     entriesSignature,
                                     _editingAssetIndices.length,
+                                    _editingMermaidIndices.length,
                                     widget.editorFont,
                                     constraints.maxWidth,
                                   ),

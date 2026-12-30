@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:markdown/markdown.dart' as md;
 import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
@@ -17,15 +18,22 @@ import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/media_lightbox_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/preview/audio_player_card.dart';
+import 'package:quill_papyrus_ai/widgets/preview/mermaid_diagram_card.dart';
 import 'package:quill_papyrus_ai/widgets/preview/wikilink_builder.dart';
 
 class MarkdownPreview extends ConsumerWidget {
-  const MarkdownPreview({super.key});
+  final EditorPaneSlot slot;
+
+  const MarkdownPreview({
+    super.key,
+    this.slot = EditorPaneSlot.primary,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     ref.watch(themeProvider);
-    final activeTab = ref.watch(editorProvider).activeTab;
+    final activeTab = ref.watch(editorProvider.select((s) => s.tabForSlot(slot)));
+    final isDualPaneOpen = ref.watch(editorProvider.select((s) => s.isDualPaneOpen));
     final workspaceState = ref.watch(workspaceProvider);
     final editorFont = ref.watch(layoutProvider.select((s) => s.editorFont));
     final isZenMode = ref.watch(layoutProvider.select((s) => s.isZenMode));
@@ -52,7 +60,8 @@ class MarkdownPreview extends ConsumerWidget {
         : activeTab.content;
     final content = _preprocessContent(rawContent);
 
-    final isPreviewOnly = ref.watch(editorProvider).viewMode == EditorViewMode.preview;
+    final isPreviewOnly =
+        ref.watch(editorProvider.select((s) => s.viewModeForSlot(slot))) == EditorViewMode.preview;
 
     final bodyStyle = editorFont.previewBodyStyle(color: GruvboxColors.fg);
     final bool useBookHeadings =
@@ -133,11 +142,18 @@ class MarkdownPreview extends ConsumerWidget {
                     }
                   }
                 },
+                blockSyntaxes: [
+                  _DetailsBlockSyntax(),
+                ],
                 inlineSyntaxes: [
+                  _FootnoteRefSyntax(),
                   MediaWikilinkSyntax(),
                   WikilinkSyntax(),
                 ],
                 builders: {
+                  'pre': _MermaidPreElementBuilder(),
+                  'details_block': _DetailsElementBuilder(),
+                  'footnote_ref': _FootnoteRefBuilder(),
                   'media_wikilink': MediaWikilinkBuilder(
                     context: context,
                     workspaceRoot: workspaceState.fileTree,
@@ -316,54 +332,70 @@ class MarkdownPreview extends ConsumerWidget {
     );
 
     if (!isPreviewOnly) {
-      return previewBody;
+      return Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (_) {
+          if (isDualPaneOpen) {
+            ref.read(editorProvider.notifier).setFocusedSlot(slot);
+          }
+        },
+        child: previewBody,
+      );
     }
 
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: GestureDetector(
-            onDoubleTap: () {
-              ref.read(editorProvider.notifier).setViewMode(EditorViewMode.live);
-            },
-            child: previewBody,
-          ),
-        ),
-        Positioned(
-          bottom: 20,
-          right: 20,
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(20),
-              onTap: () {
-                ref.read(editorProvider.notifier).setViewMode(EditorViewMode.live);
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) {
+        if (isDualPaneOpen) {
+          ref.read(editorProvider.notifier).setFocusedSlot(slot);
+        }
+      },
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              onDoubleTap: () {
+                ref.read(editorProvider.notifier).setViewModeForSlot(slot, EditorViewMode.live);
               },
-              child: FrostedChrome(
+              child: previewBody,
+            ),
+          ),
+          Positioned(
+            bottom: 20,
+            right: 20,
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
                 borderRadius: BorderRadius.circular(20),
-                backgroundColor: GruvboxColors.bgGlass,
-                border: Border.all(color: GruvboxColors.accent.withValues(alpha: 0.45)),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    FountainNibMark(size: 14, color: GruvboxColors.accent),
-                    const SizedBox(width: 7),
-                    Text(
-                      'Edit Note (Ctrl+E)',
-                      style: AppTypography.uiLabel(
-                        GruvboxColors.fg,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                onTap: () {
+                  ref.read(editorProvider.notifier).setViewModeForSlot(slot, EditorViewMode.live);
+                },
+                child: FrostedChrome(
+                  borderRadius: BorderRadius.circular(20),
+                  backgroundColor: GruvboxColors.bgGlass,
+                  border: Border.all(color: GruvboxColors.accent.withValues(alpha: 0.45)),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      FountainNibMark(size: 14, color: GruvboxColors.accent),
+                      const SizedBox(width: 7),
+                      Text(
+                        'Edit Note (Ctrl+E)',
+                        style: AppTypography.uiLabel(
+                          GruvboxColors.fg,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -524,6 +556,16 @@ class MarkdownPreview extends ConsumerWidget {
       processed = processed.replaceAll(shortcode, emoji);
     });
 
+    // Format Markdown footnote definitions (`[^1]: text`) into a clean visual footnote block
+    final footnoteDefRegex = RegExp(r'^\[\^([^\]]+)\]:\s*(.+)$', multiLine: true);
+    if (footnoteDefRegex.hasMatch(processed)) {
+      processed = processed.replaceAllMapped(footnoteDefRegex, (m) {
+        final id = m.group(1)!.trim();
+        final body = m.group(2)!.trim();
+        return '**[$id]** $body';
+      });
+    }
+
     return processed;
   }
 
@@ -548,6 +590,229 @@ class MarkdownPreview extends ConsumerWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Intercepts fenced ` ```mermaid ` `<pre><code class="language-mermaid">` blocks
+/// inside `flutter_markdown_plus` and renders them natively offline using
+/// [MermaidDiagramCard], leaving inline `code` and non-mermaid code blocks untouched.
+class _MermaidPreElementBuilder extends MarkdownElementBuilder {
+  @override
+  bool isBlockElement() => true;
+
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    md.Element element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) {
+    final children = element.children;
+    if (children == null || children.isEmpty) return null;
+    final first = children.first;
+    if (first is! md.Element || first.tag != 'code') return null;
+    final className = first.attributes['class'] ?? '';
+    if (!className.split(RegExp(r'\s+')).contains('language-mermaid')) {
+      return null;
+    }
+    return MermaidDiagramCard(source: first.textContent);
+  }
+}
+
+/// Parses HTML `<details><summary>...</summary>...</details>` blocks so they
+/// render as interactive expandable cards inside `MarkdownPreview`.
+class _DetailsBlockSyntax extends md.BlockSyntax {
+  static final RegExp _openPattern = RegExp(r'^\s*<details(\s+open)?>\s*$', caseSensitive: false);
+  static final RegExp _closePattern = RegExp(r'^\s*</details>\s*$', caseSensitive: false);
+  static final RegExp _summaryPattern =
+      RegExp(r'<summary>([\s\S]*?)</summary>', caseSensitive: false);
+
+  @override
+  RegExp get pattern => _openPattern;
+
+  @override
+  md.Node? parse(md.BlockParser parser) {
+    final openMatch = _openPattern.firstMatch(parser.current.content);
+    final initiallyOpen = (openMatch?.group(1) ?? '').trim().isNotEmpty;
+    parser.advance();
+
+    final bodyLines = <String>[];
+    while (!parser.isDone) {
+      final line = parser.current.content;
+      if (_closePattern.hasMatch(line)) {
+        parser.advance();
+        break;
+      }
+      bodyLines.add(line);
+      parser.advance();
+    }
+
+    var rawInner = bodyLines.join('\n').trim();
+    String summary = 'Details';
+    final summaryMatch = _summaryPattern.firstMatch(rawInner);
+    if (summaryMatch != null) {
+      final extracted = summaryMatch.group(1)?.trim() ?? '';
+      if (extracted.isNotEmpty) summary = extracted;
+      rawInner = rawInner.replaceFirst(_summaryPattern, '').trim();
+    }
+
+    final el = md.Element.text('details_block', rawInner);
+    el.attributes['summary'] = summary;
+    el.attributes['open'] = initiallyOpen ? 'true' : 'false';
+    return el;
+  }
+}
+
+class _DetailsElementBuilder extends MarkdownElementBuilder {
+  @override
+  bool isBlockElement() => true;
+
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    md.Element element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) {
+    final summary = element.attributes['summary'] ?? 'Details';
+    final initiallyOpen = element.attributes['open'] == 'true';
+    final bodyMarkdown = element.textContent;
+    return _ExpandableDetailsCard(
+      summary: summary,
+      bodyMarkdown: bodyMarkdown,
+      initiallyExpanded: initiallyOpen,
+    );
+  }
+}
+
+class _ExpandableDetailsCard extends StatefulWidget {
+  final String summary;
+  final String bodyMarkdown;
+  final bool initiallyExpanded;
+
+  const _ExpandableDetailsCard({
+    required this.summary,
+    required this.bodyMarkdown,
+    required this.initiallyExpanded,
+  });
+
+  @override
+  State<_ExpandableDetailsCard> createState() => _ExpandableDetailsCardState();
+}
+
+class _ExpandableDetailsCardState extends State<_ExpandableDetailsCard> {
+  late bool _isExpanded = widget.initiallyExpanded;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8.0),
+      decoration: BoxDecoration(
+        color: GruvboxColors.bgHard.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(8.0),
+        border: Border.all(color: GruvboxColors.subtleDivider, width: 0.75),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            onTap: () => setState(() => _isExpanded = !_isExpanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 9.0),
+              child: Row(
+                children: [
+                  Icon(
+                    _isExpanded
+                        ? Icons.keyboard_arrow_down_rounded
+                        : Icons.keyboard_arrow_right_rounded,
+                    size: 17,
+                    color: GruvboxColors.accent,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      widget.summary,
+                      style: AppTypography.uiLabel(
+                        GruvboxColors.fg,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_isExpanded) ...[
+            Divider(height: 1, thickness: 0.65, color: GruvboxColors.subtleDivider),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14.0, 10.0, 14.0, 12.0),
+              child: MarkdownBody(
+                data: widget.bodyMarkdown.isEmpty ? '*Empty section*' : widget.bodyMarkdown,
+                styleSheet: MarkdownStyleSheet(
+                  p: AppTypography.uiLabel(GruvboxColors.fg, fontSize: 13.5).copyWith(height: 1.55),
+                  code: AppTypography.codeMono(
+                    GruvboxColors.accent,
+                    fontSize: 12,
+                    backgroundColor: GruvboxColors.bg1,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Inline syntax matching Markdown footnote references (`[^1]`, `[^note]`)
+/// without matching footnote definitions (`[^1]:`).
+class _FootnoteRefSyntax extends md.InlineSyntax {
+  _FootnoteRefSyntax() : super(r'\[\^([^\]]+)\](?!:)');
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final id = match.group(1)!.trim();
+    parser.addNode(md.Element.text('footnote_ref', id));
+    return true;
+  }
+}
+
+class _FootnoteRefBuilder extends MarkdownElementBuilder {
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    md.Element element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) {
+    final id = element.textContent;
+    return Transform.translate(
+      offset: const Offset(0, -4),
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 1.5),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0.5),
+        decoration: BoxDecoration(
+          color: GruvboxColors.accent.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(3.5),
+          border: Border.all(
+            color: GruvboxColors.accent.withValues(alpha: 0.4),
+            width: 0.6,
+          ),
+        ),
+        child: Text(
+          id,
+          style: AppTypography.tabularMetric(
+            GruvboxColors.accent,
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
       ),
     );
   }

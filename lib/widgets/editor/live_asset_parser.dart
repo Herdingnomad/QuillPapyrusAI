@@ -89,12 +89,33 @@ class LiveAssetBlock extends LiveDocBlock {
   });
 }
 
+/// A fenced Mermaid diagram block (` ```mermaid ... ``` `) rendered inline
+/// in Live View while keeping the underlying file 100% standard Markdown.
+class LiveMermaidBlock extends LiveDocBlock {
+  final String rawBlock;
+  final String source;
+  final String fence;
+
+  const LiveMermaidBlock({
+    required super.startOffset,
+    required super.endOffset,
+    required this.rawBlock,
+    required this.source,
+    this.fence = '```',
+  });
+}
+
 /// Splits a Markdown document into alternating editable text blocks and live
 /// embedded/linked asset blocks while respecting YAML frontmatter and fenced code blocks.
 class LiveAssetParser {
   LiveAssetParser._();
 
-  static final RegExp _fenceRegex = RegExp(r'^\s*(?:```|~~~)');
+  static final RegExp _fenceRegex = RegExp(r'^\s*(```|~~~)(.*)$');
+  static final RegExp _mermaidFenceQuickRegex = RegExp(
+    r'^\s*(?:```|~~~)\s*mermaid\b',
+    caseSensitive: false,
+    multiLine: true,
+  );
 
   // Matches:
   // 1-2: Media wikilink embed `![[target]]` or `![[target|param]]`
@@ -114,11 +135,14 @@ class LiveAssetParser {
     return parse(markdown).any((b) => b is LiveAssetBlock);
   }
 
-  /// Returns `true` when [markdown] has any rich Live View blocks (YAML frontmatter
-  /// or linked local assets) that should be rendered via [LiveDocumentEditor].
+  /// Returns `true` when [markdown] has any rich Live View blocks (YAML frontmatter,
+  /// Mermaid diagrams, or linked local assets) that should be rendered via [LiveDocumentEditor].
   static bool hasLiveBlocks(String markdown) {
     final trimmedStart = markdown.startsWith('---\n') || markdown.startsWith('---\r\n');
     if (trimmedStart && FrontMatterService.parse(markdown) != null) {
+      return true;
+    }
+    if (_mermaidFenceQuickRegex.hasMatch(markdown)) {
       return true;
     }
     return hasLinkedAssets(markdown);
@@ -292,7 +316,41 @@ class LiveAssetParser {
         continue;
       }
 
-      if (_fenceRegex.hasMatch(line.text)) {
+      final fenceMatch = _fenceRegex.firstMatch(line.text);
+      if (fenceMatch != null) {
+        final fenceToken = fenceMatch.group(1)!;
+        final fenceInfo = (fenceMatch.group(2) ?? '').trim().toLowerCase();
+
+        // Capture complete fenced ```mermaid ... ``` blocks as interactive LiveMermaidBlocks
+        if (!inFencedCode &&
+            (fenceInfo == 'mermaid' || fenceInfo.startsWith('mermaid '))) {
+          int closingLineIdx = -1;
+          for (int j = i + 1; j < lines.length; j++) {
+            final closeTrimmed = lines[j].text.trim();
+            if (closeTrimmed == fenceToken || closeTrimmed.startsWith(fenceToken) && closeTrimmed.replaceAll(fenceToken[0], '').trim().isEmpty) {
+              closingLineIdx = j;
+              break;
+            }
+          }
+          if (closingLineIdx != -1) {
+            flushPendingText();
+            final blockStart = line.start;
+            final blockEnd = lines[closingLineIdx].end;
+            final innerLines = [
+              for (int k = i + 1; k < closingLineIdx; k++) lines[k].text,
+            ];
+            blocks.add(LiveMermaidBlock(
+              startOffset: blockStart,
+              endOffset: blockEnd,
+              rawBlock: markdown.substring(blockStart, blockEnd),
+              source: innerLines.join('\n'),
+              fence: fenceToken,
+            ));
+            i = closingLineIdx;
+            continue;
+          }
+        }
+
         inFencedCode = !inFencedCode;
         pendingTextStart ??= line.start;
         pendingTextEnd = line.end;

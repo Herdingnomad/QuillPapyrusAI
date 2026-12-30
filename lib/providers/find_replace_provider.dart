@@ -14,6 +14,8 @@ class FindReplaceState with Equatable {
   final bool isGlobalSearchOpen;
   final List<WorkspaceSearchResult> globalResults;
   final bool isGlobalSearching;
+  final EditorPaneSlot targetSlot;
+  final String? targetUri;
 
   const FindReplaceState({
     this.isVisible = false,
@@ -24,6 +26,8 @@ class FindReplaceState with Equatable {
     this.isGlobalSearchOpen = false,
     this.globalResults = const [],
     this.isGlobalSearching = false,
+    this.targetSlot = EditorPaneSlot.primary,
+    this.targetUri,
   });
 
   SearchMatch? get currentMatch =>
@@ -40,6 +44,9 @@ class FindReplaceState with Equatable {
     bool? isGlobalSearchOpen,
     List<WorkspaceSearchResult>? globalResults,
     bool? isGlobalSearching,
+    EditorPaneSlot? targetSlot,
+    String? targetUri,
+    bool clearTargetUri = false,
   }) {
     return FindReplaceState(
       isVisible: isVisible ?? this.isVisible,
@@ -50,6 +57,8 @@ class FindReplaceState with Equatable {
       isGlobalSearchOpen: isGlobalSearchOpen ?? this.isGlobalSearchOpen,
       globalResults: globalResults ?? this.globalResults,
       isGlobalSearching: isGlobalSearching ?? this.isGlobalSearching,
+      targetSlot: targetSlot ?? this.targetSlot,
+      targetUri: clearTargetUri ? null : (targetUri ?? this.targetUri),
     );
   }
 
@@ -63,6 +72,8 @@ class FindReplaceState with Equatable {
         isGlobalSearchOpen,
         globalResults,
         isGlobalSearching,
+        targetSlot,
+        targetUri,
       ];
 }
 
@@ -76,7 +87,17 @@ class FindReplaceNotifier extends StateNotifier<FindReplaceState> {
 
   FindReplaceNotifier(this._ref) : super(const FindReplaceState());
 
-  void openFind({bool replaceMode = false, String? initialQuery, String? currentBuffer}) {
+  void openFind({
+    bool replaceMode = false,
+    String? initialQuery,
+    String? currentBuffer,
+    EditorPaneSlot? targetSlot,
+    String? targetUri,
+  }) {
+    final editorState = _ref.read(editorProvider);
+    final resolvedSlot = targetSlot ??
+        (editorState.isDualPaneOpen ? editorState.focusedSlot : EditorPaneSlot.primary);
+    final resolvedUri = targetUri ?? editorState.tabForSlot(resolvedSlot)?.uri;
     final query = initialQuery ?? state.options.query;
     final newOptions = state.options.copyWith(query: query);
     final matches = currentBuffer != null && query.isNotEmpty
@@ -89,6 +110,8 @@ class FindReplaceNotifier extends StateNotifier<FindReplaceState> {
       options: newOptions,
       matches: matches,
       currentMatchIndex: matches.isNotEmpty ? 0 : -1,
+      targetSlot: resolvedSlot,
+      targetUri: resolvedUri,
     );
   }
 
@@ -97,6 +120,7 @@ class FindReplaceNotifier extends StateNotifier<FindReplaceState> {
       isVisible: false,
       matches: [],
       currentMatchIndex: -1,
+      clearTargetUri: true,
     );
   }
 
@@ -183,7 +207,12 @@ class FindReplaceNotifier extends StateNotifier<FindReplaceState> {
       ),
     );
 
-    _ref.read(editorProvider.notifier).updateContent(newText);
+    final targetUri = state.targetUri;
+    if (targetUri != null) {
+      _ref.read(editorProvider.notifier).updateContentForUri(targetUri, newText);
+    } else {
+      _ref.read(editorProvider.notifier).updateContent(newText);
+    }
     // Re-index remaining matches
     final matches = _service.findMatches(newText, state.options);
     final newIdx = matches.isEmpty
@@ -207,7 +236,12 @@ class FindReplaceNotifier extends StateNotifier<FindReplaceState> {
     );
 
     controller.text = newText;
-    _ref.read(editorProvider.notifier).updateContent(newText);
+    final targetUri = state.targetUri;
+    if (targetUri != null) {
+      _ref.read(editorProvider.notifier).updateContentForUri(targetUri, newText);
+    } else {
+      _ref.read(editorProvider.notifier).updateContent(newText);
+    }
 
     state = state.copyWith(
       matches: [],

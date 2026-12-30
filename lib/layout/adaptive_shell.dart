@@ -141,6 +141,23 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> with WidgetsBindi
       }
     });
 
+    // Auto-collapse sidebars on medium viewports (680-1100dp) when entering side-by-side
+    // dual-pane mode, and restore them cleanly on exit.
+    ref.listen<bool>(
+      editorProvider.select((s) => s.isDualPaneOpen),
+      (wasDual, isDual) {
+        if (wasDual == isDual) return;
+        final size = MediaQuery.sizeOf(context);
+        if (isDual) {
+          if (size.width >= 680.0 && size.height >= 480.0 && size.width < 1120.0) {
+            ref.read(layoutProvider.notifier).collapseSidebarsForDualPane();
+          }
+        } else {
+          ref.read(layoutProvider.notifier).restoreSidebarsAfterDualPane();
+        }
+      },
+    );
+
     return LayoutBuilder(
       builder: (context, constraints) {
         // Material 3 compact breakpoint is 600dp.
@@ -285,16 +302,36 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> with WidgetsBindi
             },
             // Toggle Live / Source Edit Mode: Ctrl+E / Cmd+E
             const SingleActivator(LogicalKeyboardKey.keyE, control: true): () {
-              final currentMode = ref.read(editorProvider).viewMode;
+              final currentMode = ref.read(editorProvider).focusedViewMode;
               ref.read(editorProvider.notifier).setViewMode(
                 currentMode == EditorViewMode.live ? EditorViewMode.source : EditorViewMode.live,
               );
             },
             const SingleActivator(LogicalKeyboardKey.keyE, meta: true): () {
-              final currentMode = ref.read(editorProvider).viewMode;
+              final currentMode = ref.read(editorProvider).focusedViewMode;
               ref.read(editorProvider.notifier).setViewMode(
                 currentMode == EditorViewMode.live ? EditorViewMode.source : EditorViewMode.live,
               );
+            },
+            // Toggle Side-by-Side Dual Document Split: Ctrl+\ / Cmd+\
+            const SingleActivator(LogicalKeyboardKey.backslash, control: true): () {
+              final size = MediaQuery.sizeOf(context);
+              if (size.width >= 680.0 && size.height >= 480.0) {
+                ref.read(editorProvider.notifier).toggleDualPaneWithNextTab();
+              }
+            },
+            const SingleActivator(LogicalKeyboardKey.backslash, meta: true): () {
+              final size = MediaQuery.sizeOf(context);
+              if (size.width >= 680.0 && size.height >= 480.0) {
+                ref.read(editorProvider.notifier).toggleDualPaneWithNextTab();
+              }
+            },
+            // Switch focus between Primary & Secondary split panes: Ctrl+Alt+Left / Right
+            const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true, alt: true): () {
+              ref.read(editorProvider.notifier).setFocusedSlot(EditorPaneSlot.primary);
+            },
+            const SingleActivator(LogicalKeyboardKey.arrowRight, control: true, alt: true): () {
+              ref.read(editorProvider.notifier).setFocusedSlot(EditorPaneSlot.secondary);
             },
           },
           child: Focus(

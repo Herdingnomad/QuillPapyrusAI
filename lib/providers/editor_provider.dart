@@ -18,6 +18,9 @@ import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 /// Available modes for the editor view
 enum EditorViewMode { live, source, split, preview }
 
+/// Pane slot inside the editor workspace for single-pane or side-by-side dual editing
+enum EditorPaneSlot { primary, secondary }
+
 /// Alias for backwards compatibility if referenced
 typedef ViewMode = EditorViewMode;
 
@@ -25,30 +28,76 @@ typedef ViewMode = EditorViewMode;
 class EditorState with Equatable {
   final List<EditorTab> tabs;
   final int activeTabIndex;
+  final String? primaryTabUri;
+  final String? secondaryTabUri;
+  final EditorPaneSlot focusedSlot;
   final EditorViewMode viewMode;
+  final EditorViewMode secondaryViewMode;
   final int cursorLine;
   final int cursorColumn;
   final TextRange? activeHighlightRange;
   final Color? activeHighlightColor;
   final bool isReplacementHighlight;
   final int highlightVersion;
+  final EditorPaneSlot? activeHighlightSlot;
   final String? lastSaveError;
 
   const EditorState({
     this.tabs = const [],
     this.activeTabIndex = -1,
+    this.primaryTabUri,
+    this.secondaryTabUri,
+    this.focusedSlot = EditorPaneSlot.primary,
     this.viewMode = EditorViewMode.live,
+    this.secondaryViewMode = EditorViewMode.live,
     this.cursorLine = 1,
     this.cursorColumn = 1,
     this.activeHighlightRange,
     this.activeHighlightColor,
     this.isReplacementHighlight = false,
     this.highlightVersion = 0,
+    this.activeHighlightSlot,
     this.lastSaveError,
   });
 
   EditorTab? get activeTab =>
       (activeTabIndex >= 0 && activeTabIndex < tabs.length) ? tabs[activeTabIndex] : null;
+
+  EditorTab? get primaryTab {
+    if (primaryTabUri != null) {
+      for (final t in tabs) {
+        if (t.uri == primaryTabUri) return t;
+      }
+    }
+    return activeTab;
+  }
+
+  EditorTab? get secondaryTab {
+    if (secondaryTabUri == null) return null;
+    for (final t in tabs) {
+      if (t.uri == secondaryTabUri) return t;
+    }
+    return null;
+  }
+
+  bool get isDualPaneOpen => secondaryTabUri != null && secondaryTab != null;
+
+  EditorTab? tabForSlot(EditorPaneSlot slot) =>
+      slot == EditorPaneSlot.secondary ? secondaryTab : primaryTab;
+
+  EditorViewMode viewModeForSlot(EditorPaneSlot slot) =>
+      slot == EditorPaneSlot.secondary ? secondaryViewMode : viewMode;
+
+  EditorViewMode get focusedViewMode =>
+      (isDualPaneOpen && focusedSlot == EditorPaneSlot.secondary)
+          ? secondaryViewMode
+          : viewMode;
+
+  EditorPaneSlot? slotForUri(String uri) {
+    if (primaryTab?.uri == uri) return EditorPaneSlot.primary;
+    if (isDualPaneOpen && secondaryTab?.uri == uri) return EditorPaneSlot.secondary;
+    return null;
+  }
 
   List<EditorTab> get openTabs => tabs;
 
@@ -63,26 +112,49 @@ class EditorState with Equatable {
   EditorState copyWith({
     List<EditorTab>? tabs,
     int? activeTabIndex,
+    String? primaryTabUri,
+    bool clearPrimaryTabUri = false,
+    String? secondaryTabUri,
+    bool clearSecondaryTabUri = false,
+    EditorPaneSlot? focusedSlot,
     EditorViewMode? viewMode,
+    EditorViewMode? secondaryViewMode,
     int? cursorLine,
     int? cursorColumn,
     TextRange? activeHighlightRange,
+    bool clearHighlightRange = false,
     Color? activeHighlightColor,
-    bool? isReplacementHighlight,
+    bool isReplacementHighlight = false,
+    bool? overrideIsReplacementHighlight,
     int? highlightVersion,
+    EditorPaneSlot? activeHighlightSlot,
+    bool clearHighlightSlot = false,
     String? lastSaveError,
     bool clearSaveError = false,
   }) {
     return EditorState(
       tabs: tabs ?? this.tabs,
       activeTabIndex: activeTabIndex ?? this.activeTabIndex,
+      primaryTabUri: clearPrimaryTabUri ? null : (primaryTabUri ?? this.primaryTabUri),
+      secondaryTabUri: clearSecondaryTabUri ? null : (secondaryTabUri ?? this.secondaryTabUri),
+      focusedSlot: focusedSlot ?? this.focusedSlot,
       viewMode: viewMode ?? this.viewMode,
+      secondaryViewMode: secondaryViewMode ?? this.secondaryViewMode,
       cursorLine: cursorLine ?? this.cursorLine,
       cursorColumn: cursorColumn ?? this.cursorColumn,
-      activeHighlightRange: activeHighlightRange ?? this.activeHighlightRange,
-      activeHighlightColor: activeHighlightColor ?? this.activeHighlightColor,
-      isReplacementHighlight: isReplacementHighlight ?? this.isReplacementHighlight,
+      activeHighlightRange: clearHighlightRange
+          ? null
+          : (activeHighlightRange ?? this.activeHighlightRange),
+      activeHighlightColor: clearHighlightRange
+          ? null
+          : (activeHighlightColor ?? this.activeHighlightColor),
+      isReplacementHighlight: clearHighlightRange
+          ? false
+          : (overrideIsReplacementHighlight ?? this.isReplacementHighlight),
       highlightVersion: highlightVersion ?? this.highlightVersion,
+      activeHighlightSlot: clearHighlightSlot || clearHighlightRange
+          ? null
+          : (activeHighlightSlot ?? this.activeHighlightSlot),
       lastSaveError: clearSaveError ? null : (lastSaveError ?? this.lastSaveError),
     );
   }
@@ -91,13 +163,18 @@ class EditorState with Equatable {
   List<Object?> get props => [
         tabs,
         activeTabIndex,
+        primaryTabUri,
+        secondaryTabUri,
+        focusedSlot,
         viewMode,
+        secondaryViewMode,
         cursorLine,
         cursorColumn,
         activeHighlightRange,
         activeHighlightColor,
         isReplacementHighlight,
         highlightVersion,
+        activeHighlightSlot,
         lastSaveError,
       ];
 }
@@ -228,7 +305,11 @@ class EditorNotifier extends StateNotifier<EditorState> {
   }
 
   /// Reads content via SAF, checks for uncommitted Hot Exit draft, adds tab or switches to existing tab
-  Future<void> openFile(String uri, String fileName) async {
+  Future<void> openFile(
+    String uri,
+    String fileName, {
+    EditorPaneSlot? targetSlot,
+  }) async {
     var resolvedUri = uri;
     var resolvedName = fileName;
     if (TextBundleService.isTextBundlePath(uri) && Directory(uri).existsSync()) {
@@ -241,7 +322,11 @@ class EditorNotifier extends StateNotifier<EditorState> {
 
     final index = state.tabs.indexWhere((tab) => tab.uri == resolvedUri || p.equals(tab.uri, resolvedUri));
     if (index != -1) {
-      switchTab(index);
+      if (targetSlot == EditorPaneSlot.secondary) {
+        openTabInSlot(index, EditorPaneSlot.secondary);
+      } else {
+        switchTab(index, slot: targetSlot);
+      }
       return;
     }
 
@@ -264,6 +349,7 @@ class EditorNotifier extends StateNotifier<EditorState> {
         lowerName.endsWith('.heic') ||
         lowerName.endsWith('.heif');
 
+    EditorTab tabToAdd;
     try {
       final diskContent = isBinary ? resolvedUri : await _storage.readFile(resolvedUri);
       String initialContent = diskContent;
@@ -284,31 +370,184 @@ class EditorNotifier extends StateNotifier<EditorState> {
         }
       }
 
-      final newTab = EditorTab(
+      tabToAdd = EditorTab(
         uri: resolvedUri,
         fileName: resolvedName,
         content: initialContent,
         savedContent: savedContent,
         cursorPosition: cursor,
       );
-
-      state = state.copyWith(
-        tabs: [...state.tabs, newTab],
-        activeTabIndex: state.tabs.length,
-      );
     } catch (e) {
       // Create empty tab on error
-      final fallbackTab = EditorTab(
+      tabToAdd = EditorTab(
         uri: resolvedUri,
         fileName: resolvedName,
         content: isBinary ? resolvedUri : '',
         savedContent: isBinary ? resolvedUri : '',
       );
+    }
+
+    final newTabs = [...state.tabs, tabToAdd];
+    final newIndex = newTabs.length - 1;
+    final openInSecondary = (targetSlot == EditorPaneSlot.secondary && state.tabs.isNotEmpty) ||
+        (targetSlot == null && state.isDualPaneOpen && state.focusedSlot == EditorPaneSlot.secondary);
+
+    if (openInSecondary) {
+      final existingPrimaryUri = state.primaryTab?.uri ?? state.tabs.first.uri;
+      final normalizedPrimaryView =
+          state.viewMode == EditorViewMode.split ? EditorViewMode.live : state.viewMode;
+      final normalizedSecondaryView =
+          state.secondaryViewMode == EditorViewMode.split
+              ? EditorViewMode.live
+              : state.secondaryViewMode;
       state = state.copyWith(
-        tabs: [...state.tabs, fallbackTab],
-        activeTabIndex: state.tabs.length,
+        tabs: newTabs,
+        activeTabIndex: newIndex,
+        primaryTabUri: existingPrimaryUri,
+        secondaryTabUri: tabToAdd.uri,
+        focusedSlot: EditorPaneSlot.secondary,
+        viewMode: normalizedPrimaryView,
+        secondaryViewMode: normalizedSecondaryView,
+      );
+    } else {
+      state = state.copyWith(
+        tabs: newTabs,
+        activeTabIndex: newIndex,
+        primaryTabUri: tabToAdd.uri,
+        focusedSlot: EditorPaneSlot.primary,
       );
     }
+  }
+
+  /// Opens a file directly into the side-by-side secondary editor pane.
+  Future<void> openFileInSecondary(String uri, String fileName) {
+    return openFile(uri, fileName, targetSlot: EditorPaneSlot.secondary);
+  }
+
+  /// Assigns an already-open tab at [index] to [slot].
+  /// Keeps two distinct documents side-by-side: if the tab is currently displayed
+  /// in the opposite slot, focuses or swaps gracefully instead of duplicating it.
+  void openTabInSlot(int index, EditorPaneSlot slot) {
+    if (index < 0 || index >= state.tabs.length) return;
+    final targetTab = state.tabs[index];
+
+    if (slot == EditorPaneSlot.secondary) {
+      final currentPrimary = state.primaryTab;
+      if (currentPrimary == null) {
+        state = state.copyWith(
+          activeTabIndex: index,
+          primaryTabUri: targetTab.uri,
+          clearSecondaryTabUri: true,
+          focusedSlot: EditorPaneSlot.primary,
+        );
+        return;
+      }
+      if (currentPrimary.uri == targetTab.uri) {
+        // Same file is already in primary: if dual-pane is open, swap panes; else just focus primary.
+        if (state.isDualPaneOpen) {
+          swapPanes();
+        } else {
+          setFocusedSlot(EditorPaneSlot.primary);
+        }
+        return;
+      }
+      final normalizedPrimaryView =
+          state.viewMode == EditorViewMode.split ? EditorViewMode.live : state.viewMode;
+      final normalizedSecondaryView =
+          state.secondaryViewMode == EditorViewMode.split
+              ? EditorViewMode.live
+              : state.secondaryViewMode;
+      state = state.copyWith(
+        activeTabIndex: index,
+        primaryTabUri: currentPrimary.uri,
+        secondaryTabUri: targetTab.uri,
+        focusedSlot: EditorPaneSlot.secondary,
+        viewMode: normalizedPrimaryView,
+        secondaryViewMode: normalizedSecondaryView,
+      );
+      return;
+    }
+
+    // Assigning to primary slot
+    if (state.isDualPaneOpen && state.secondaryTabUri == targetTab.uri) {
+      swapPanes();
+      return;
+    }
+    state = state.copyWith(
+      activeTabIndex: index,
+      primaryTabUri: targetTab.uri,
+      focusedSlot: EditorPaneSlot.primary,
+    );
+  }
+
+  /// Toggles side-by-side dual-pane mode. When opening, picks the next open tab
+  /// that differs from the primary document. Returns whether dual-pane is now open.
+  bool toggleDualPaneWithNextTab() {
+    if (state.isDualPaneOpen) {
+      closeSecondaryPane();
+      return false;
+    }
+    if (state.tabs.length < 2) return false;
+    final primaryUri = state.primaryTab?.uri;
+    final primaryIdx = primaryUri != null
+        ? state.tabs.indexWhere((t) => t.uri == primaryUri)
+        : state.activeTabIndex;
+    final candidateIdx = primaryIdx >= 0
+        ? (primaryIdx + 1) % state.tabs.length
+        : 1;
+    if (state.tabs[candidateIdx].uri == primaryUri) return false;
+    openTabInSlot(candidateIdx, EditorPaneSlot.secondary);
+    return true;
+  }
+
+  /// Switches keyboard & studio focus between primary and secondary panes.
+  void setFocusedSlot(EditorPaneSlot slot) {
+    if (slot == EditorPaneSlot.secondary && !state.isDualPaneOpen) {
+      return;
+    }
+    final targetTab = state.tabForSlot(slot);
+    if (targetTab == null) return;
+    final targetIdx = state.tabs.indexWhere((t) => t.uri == targetTab.uri);
+    if (targetIdx == -1) return;
+    if (state.focusedSlot == slot && state.activeTabIndex == targetIdx) return;
+    state = state.copyWith(
+      focusedSlot: slot,
+      activeTabIndex: targetIdx,
+    );
+  }
+
+  /// Swaps the documents and view modes between the left (primary) and right (secondary) panes.
+  void swapPanes() {
+    if (!state.isDualPaneOpen) return;
+    final oldPrimaryUri = state.primaryTab?.uri;
+    final oldSecondaryUri = state.secondaryTab?.uri;
+    if (oldPrimaryUri == null || oldSecondaryUri == null) return;
+
+    final nextFocusedUri =
+        state.focusedSlot == EditorPaneSlot.primary ? oldSecondaryUri : oldPrimaryUri;
+    final nextActiveIdx = state.tabs.indexWhere((t) => t.uri == nextFocusedUri);
+
+    state = state.copyWith(
+      primaryTabUri: oldSecondaryUri,
+      secondaryTabUri: oldPrimaryUri,
+      viewMode: state.secondaryViewMode,
+      secondaryViewMode: state.viewMode,
+      activeTabIndex: nextActiveIdx >= 0 ? nextActiveIdx : state.activeTabIndex,
+    );
+  }
+
+  /// Exits dual-pane split while keeping the secondary document open as a background tab.
+  void closeSecondaryPane() {
+    if (!state.isDualPaneOpen) return;
+    final primaryUri = state.primaryTab?.uri;
+    final primaryIdx = primaryUri != null
+        ? state.tabs.indexWhere((t) => t.uri == primaryUri)
+        : (state.tabs.isNotEmpty ? 0 : -1);
+    state = state.copyWith(
+      clearSecondaryTabUri: true,
+      focusedSlot: EditorPaneSlot.primary,
+      activeTabIndex: primaryIdx >= 0 ? primaryIdx : (state.tabs.isNotEmpty ? 0 : -1),
+    );
   }
 
   /// Reloads the file content from disk for a specific URI if open
@@ -397,8 +636,9 @@ class EditorNotifier extends StateNotifier<EditorState> {
         state = state.copyWith(
           tabs: newTabs,
           activeHighlightRange: activeChangeRange,
-          isReplacementHighlight: true,
+          overrideIsReplacementHighlight: true,
           highlightVersion: state.highlightVersion + 1,
+          activeHighlightSlot: state.focusedSlot,
         );
       } else {
         state = state.copyWith(tabs: newTabs);
@@ -432,19 +672,77 @@ class EditorNotifier extends StateNotifier<EditorState> {
 
     // Update in-memory state synchronously for instant UI responsiveness
     final newTabs = List<EditorTab>.from(state.tabs)..removeAt(index);
+    final closedUri = tabToClose.uri;
+    final wasDual = state.isDualPaneOpen;
+    final wasPrimary = state.primaryTab?.uri == closedUri;
+    final wasSecondary = state.secondaryTabUri == closedUri;
+
+    String? nextPrimaryUri = state.primaryTab?.uri;
+    String? nextSecondaryUri = state.secondaryTabUri;
+    EditorPaneSlot nextFocused = state.focusedSlot;
+    EditorViewMode nextPrimaryView = state.viewMode;
     int newIndex = state.activeTabIndex;
 
     if (newTabs.isEmpty) {
       newIndex = -1;
-    } else if (newIndex >= index) {
-      newIndex = (newIndex - 1).clamp(0, newTabs.length - 1);
-    } else if (newIndex >= newTabs.length) {
-      newIndex = newTabs.length - 1;
+      nextPrimaryUri = null;
+      nextSecondaryUri = null;
+      nextFocused = EditorPaneSlot.primary;
+    } else if (wasDual && wasSecondary) {
+      // Closing the secondary file exits split and keeps focus on primary
+      nextSecondaryUri = null;
+      nextFocused = EditorPaneSlot.primary;
+      newIndex = nextPrimaryUri != null
+          ? newTabs.indexWhere((t) => t.uri == nextPrimaryUri)
+          : 0;
+      if (newIndex < 0) {
+        newIndex = 0;
+        nextPrimaryUri = newTabs[0].uri;
+      }
+    } else if (wasDual && wasPrimary) {
+      // Closing the primary file promotes secondary to primary and exits split
+      nextPrimaryUri = nextSecondaryUri;
+      nextSecondaryUri = null;
+      nextPrimaryView = state.secondaryViewMode;
+      nextFocused = EditorPaneSlot.primary;
+      newIndex = nextPrimaryUri != null
+          ? newTabs.indexWhere((t) => t.uri == nextPrimaryUri)
+          : 0;
+      if (newIndex < 0) {
+        newIndex = 0;
+        nextPrimaryUri = newTabs[0].uri;
+      }
+    } else {
+      if (newIndex >= index) {
+        newIndex = (newIndex - 1).clamp(0, newTabs.length - 1);
+      } else if (newIndex >= newTabs.length) {
+        newIndex = newTabs.length - 1;
+      }
+      if (!wasDual) {
+        nextPrimaryUri = newTabs[newIndex].uri;
+      } else {
+        // Closed a background tab while dual-pane is open; re-sync activeTabIndex to focused slot
+        final focusedUri = nextFocused == EditorPaneSlot.secondary
+            ? nextSecondaryUri
+            : nextPrimaryUri;
+        final syncedIdx = focusedUri != null
+            ? newTabs.indexWhere((t) => t.uri == focusedUri)
+            : -1;
+        if (syncedIdx >= 0) {
+          newIndex = syncedIdx;
+        }
+      }
     }
 
     state = state.copyWith(
       tabs: newTabs,
       activeTabIndex: newIndex,
+      primaryTabUri: nextPrimaryUri,
+      clearPrimaryTabUri: nextPrimaryUri == null,
+      secondaryTabUri: nextSecondaryUri,
+      clearSecondaryTabUri: nextSecondaryUri == null,
+      focusedSlot: nextFocused,
+      viewMode: nextPrimaryView,
     );
 
     // If tab had unsaved changes, flush to disk asynchronously
@@ -498,6 +796,9 @@ class EditorNotifier extends StateNotifier<EditorState> {
     state = state.copyWith(
       tabs: [keptTab],
       activeTabIndex: 0,
+      primaryTabUri: keptTab.uri,
+      clearSecondaryTabUri: true,
+      focusedSlot: EditorPaneSlot.primary,
     );
     for (final tab in toClose) {
       if (!tab.isBinaryViewer && tab.content != tab.savedContent) {
@@ -526,9 +827,27 @@ class EditorNotifier extends StateNotifier<EditorState> {
       _writeBackTimers[tab.uri]?.cancel();
       _writeBackTimers.remove(tab.uri);
     }
+    final remainingUris = newTabs.map((t) => t.uri).toSet();
+    final keepPrimary = state.primaryTab?.uri != null && remainingUris.contains(state.primaryTab!.uri)
+        ? state.primaryTab!.uri
+        : newTabs[newActive].uri;
+    final keepSecondary =
+        state.secondaryTabUri != null && remainingUris.contains(state.secondaryTabUri)
+            ? state.secondaryTabUri
+            : null;
+    final nextFocused =
+        keepSecondary == null ? EditorPaneSlot.primary : state.focusedSlot;
+    final syncedActive = nextFocused == EditorPaneSlot.secondary && keepSecondary != null
+        ? newTabs.indexWhere((t) => t.uri == keepSecondary)
+        : newTabs.indexWhere((t) => t.uri == keepPrimary);
+
     state = state.copyWith(
       tabs: newTabs,
-      activeTabIndex: newActive,
+      activeTabIndex: syncedActive >= 0 ? syncedActive : newActive,
+      primaryTabUri: keepPrimary,
+      secondaryTabUri: keepSecondary,
+      clearSecondaryTabUri: keepSecondary == null,
+      focusedSlot: nextFocused,
     );
     for (final tab in toClose) {
       if (!tab.isBinaryViewer && tab.content != tab.savedContent) {
@@ -545,8 +864,8 @@ class EditorNotifier extends StateNotifier<EditorState> {
     }
   }
 
-  /// Sets the currently active tab by index or tabId
-  void switchTab(dynamic target) {
+  /// Sets the currently active tab by index or tabId (scoped to [slot] or focused slot in dual-pane)
+  void switchTab(dynamic target, {EditorPaneSlot? slot}) {
     int index = -1;
     if (target is int) {
       index = target;
@@ -554,8 +873,41 @@ class EditorNotifier extends StateNotifier<EditorState> {
       index = state.tabs.indexWhere((t) => t.uri == target || t.id == target);
     }
 
-    if (index >= 0 && index < state.tabs.length) {
-      state = state.copyWith(activeTabIndex: index);
+    if (index < 0 || index >= state.tabs.length) return;
+    final targetTab = state.tabs[index];
+
+    if (!state.isDualPaneOpen) {
+      state = state.copyWith(
+        activeTabIndex: index,
+        primaryTabUri: targetTab.uri,
+        focusedSlot: EditorPaneSlot.primary,
+      );
+      return;
+    }
+
+    final effectiveSlot = slot ?? state.focusedSlot;
+    // If the requested file is already open in the opposite pane, just focus that pane
+    if (effectiveSlot == EditorPaneSlot.primary && state.secondaryTabUri == targetTab.uri) {
+      setFocusedSlot(EditorPaneSlot.secondary);
+      return;
+    }
+    if (effectiveSlot == EditorPaneSlot.secondary && state.primaryTab?.uri == targetTab.uri) {
+      setFocusedSlot(EditorPaneSlot.primary);
+      return;
+    }
+
+    if (effectiveSlot == EditorPaneSlot.secondary) {
+      state = state.copyWith(
+        activeTabIndex: index,
+        secondaryTabUri: targetTab.uri,
+        focusedSlot: EditorPaneSlot.secondary,
+      );
+    } else {
+      state = state.copyWith(
+        activeTabIndex: index,
+        primaryTabUri: targetTab.uri,
+        focusedSlot: EditorPaneSlot.primary,
+      );
     }
   }
 
@@ -566,58 +918,63 @@ class EditorNotifier extends StateNotifier<EditorState> {
   /// Saves the active tab to disk
   Future<void> saveCurrentTab() => saveActiveFile();
 
-  /// Updates the content of the currently active tab
-  void updateContent(String content, {bool recordUndo = true}) {
-    if (state.activeTabIndex < 0 || state.activeTabIndex >= state.tabs.length) {
-      return;
-    }
+  /// Updates the content of a specific tab by URI (safe for dual-pane simultaneous editing)
+  void updateContentForUri(String uri, String content, {bool recordUndo = true}) {
+    final index = state.tabs.indexWhere((t) => t.uri == uri);
+    if (index < 0 || index >= state.tabs.length) return;
 
     final newTabs = List<EditorTab>.from(state.tabs);
-    final activeTab = newTabs[state.activeTabIndex];
+    final targetTab = newTabs[index];
 
-    if (activeTab.content == content) return;
+    if (targetTab.content == content) return;
 
-    List<String> newUndoStack = activeTab.undoStack;
+    List<String> newUndoStack = targetTab.undoStack;
     if (recordUndo) {
-      newUndoStack = [...activeTab.undoStack, activeTab.content];
+      newUndoStack = [...targetTab.undoStack, targetTab.content];
       if (newUndoStack.length > 50) {
         newUndoStack = newUndoStack.sublist(newUndoStack.length - 50);
       }
     }
 
-    newTabs[state.activeTabIndex] = activeTab.copyWith(
+    newTabs[index] = targetTab.copyWith(
       content: content,
       undoStack: newUndoStack,
-      redoStack: recordUndo ? const [] : activeTab.redoStack,
+      redoStack: recordUndo ? const [] : targetTab.redoStack,
     );
 
     state = state.copyWith(tabs: newTabs);
 
     // Two-tier persistence engine:
     // Tier 1: Micro-debounced instant Hot Exit snapshot to SQLite (150ms)
-    // Tier 2: Debounced atomic write-back to disk (500ms)
-    if (!activeTab.isPdf) {
-      _scheduleHotExitDraft(activeTab.uri, content, activeTab.cursorPosition);
-      _scheduleDebouncedWriteBack(activeTab.uri);
+    // Tier 2: Debounced atomic write-back to disk (1500ms)
+    if (!targetTab.isBinaryViewer) {
+      _scheduleHotExitDraft(targetTab.uri, content, targetTab.cursorPosition);
+      _scheduleDebouncedWriteBack(targetTab.uri);
     }
   }
 
-  /// Undoes the last change in the currently active tab
-  void undo() {
-    if (state.activeTabIndex < 0 || state.activeTabIndex >= state.tabs.length) {
-      return;
-    }
+  /// Updates the content of the currently active tab
+  void updateContent(String content, {bool recordUndo = true}) {
+    final activeTab = state.activeTab;
+    if (activeTab == null) return;
+    updateContentForUri(activeTab.uri, content, recordUndo: recordUndo);
+  }
+
+  /// Undoes the last change for a specific tab URI
+  void undoForUri(String uri) {
+    final index = state.tabs.indexWhere((t) => t.uri == uri);
+    if (index < 0 || index >= state.tabs.length) return;
 
     final newTabs = List<EditorTab>.from(state.tabs);
-    final activeTab = newTabs[state.activeTabIndex];
+    final targetTab = newTabs[index];
 
-    if (activeTab.undoStack.isEmpty) return;
+    if (targetTab.undoStack.isEmpty) return;
 
-    final previousContent = activeTab.undoStack.last;
-    final newUndoStack = List<String>.from(activeTab.undoStack)..removeLast();
-    final newRedoStack = [...activeTab.redoStack, activeTab.content];
+    final previousContent = targetTab.undoStack.last;
+    final newUndoStack = List<String>.from(targetTab.undoStack)..removeLast();
+    final newRedoStack = [...targetTab.redoStack, targetTab.content];
 
-    newTabs[state.activeTabIndex] = activeTab.copyWith(
+    newTabs[index] = targetTab.copyWith(
       content: previousContent,
       undoStack: newUndoStack,
       redoStack: newRedoStack,
@@ -625,29 +982,33 @@ class EditorNotifier extends StateNotifier<EditorState> {
 
     state = state.copyWith(
       tabs: newTabs,
-      activeHighlightRange: null,
-      activeHighlightColor: null,
-      isReplacementHighlight: false,
+      clearHighlightRange: true,
     );
-    _scheduleDebouncedWriteBack(activeTab.uri);
+    _scheduleDebouncedWriteBack(targetTab.uri);
   }
 
-  /// Redoes the last undone change in the currently active tab
-  void redo() {
-    if (state.activeTabIndex < 0 || state.activeTabIndex >= state.tabs.length) {
-      return;
-    }
+  /// Undoes the last change in the currently active tab
+  void undo() {
+    final activeTab = state.activeTab;
+    if (activeTab == null) return;
+    undoForUri(activeTab.uri);
+  }
+
+  /// Redoes the last undone change for a specific tab URI
+  void redoForUri(String uri) {
+    final index = state.tabs.indexWhere((t) => t.uri == uri);
+    if (index < 0 || index >= state.tabs.length) return;
 
     final newTabs = List<EditorTab>.from(state.tabs);
-    final activeTab = newTabs[state.activeTabIndex];
+    final targetTab = newTabs[index];
 
-    if (activeTab.redoStack.isEmpty) return;
+    if (targetTab.redoStack.isEmpty) return;
 
-    final nextContent = activeTab.redoStack.last;
-    final newRedoStack = List<String>.from(activeTab.redoStack)..removeLast();
-    final newUndoStack = [...activeTab.undoStack, activeTab.content];
+    final nextContent = targetTab.redoStack.last;
+    final newRedoStack = List<String>.from(targetTab.redoStack)..removeLast();
+    final newUndoStack = [...targetTab.undoStack, targetTab.content];
 
-    newTabs[state.activeTabIndex] = activeTab.copyWith(
+    newTabs[index] = targetTab.copyWith(
       content: nextContent,
       undoStack: newUndoStack,
       redoStack: newRedoStack,
@@ -655,16 +1016,27 @@ class EditorNotifier extends StateNotifier<EditorState> {
 
     state = state.copyWith(
       tabs: newTabs,
-      activeHighlightRange: null,
-      activeHighlightColor: null,
-      isReplacementHighlight: false,
+      clearHighlightRange: true,
     );
-    _scheduleDebouncedWriteBack(activeTab.uri);
+    _scheduleDebouncedWriteBack(targetTab.uri);
+  }
+
+  /// Redoes the last undone change in the currently active tab
+  void redo() {
+    final activeTab = state.activeTab;
+    if (activeTab == null) return;
+    redoForUri(activeTab.uri);
   }
 
   /// Updates cursor line and column
   void updateCursor(int line, int column) {
     state = state.copyWith(cursorLine: line, cursorColumn: column);
+  }
+
+  /// Updates cursor line and column only when [slot] is the currently focused pane
+  void updateCursorForSlot(EditorPaneSlot slot, int line, int column) {
+    if (state.isDualPaneOpen && slot != state.focusedSlot) return;
+    updateCursor(line, column);
   }
 
   /// Updates the cursor position for the currently active tab
@@ -687,47 +1059,54 @@ class EditorNotifier extends StateNotifier<EditorState> {
     required int length,
     Color? color,
     bool isReplacement = false,
+    EditorPaneSlot? targetSlot,
   }) {
     state = state.copyWith(
       activeHighlightRange: TextRange(start: offset, end: offset + length),
       activeHighlightColor: color,
-      isReplacementHighlight: isReplacement,
+      overrideIsReplacementHighlight: isReplacement,
       highlightVersion: state.highlightVersion + 1,
+      activeHighlightSlot: targetSlot ?? state.focusedSlot,
     );
   }
 
   /// Clears any active highlight range
   void clearHighlight() {
     state = state.copyWith(
-      activeHighlightRange: null,
-      activeHighlightColor: null,
-      isReplacementHighlight: false,
+      clearHighlightRange: true,
+      clearHighlightSlot: true,
     );
+  }
+
+  /// Writes content via SAF for a specific tab URI
+  Future<void> saveFileByUri(String uri) async {
+    final index = state.tabs.indexWhere((t) => t.uri == uri);
+    if (index < 0 || index >= state.tabs.length) return;
+
+    final targetTab = state.tabs[index];
+    if (targetTab.isBinaryViewer || targetTab.content == targetTab.savedContent) {
+      await DatabaseService.instance.deleteDraft(targetTab.uri);
+      return;
+    }
+
+    final contentToSave = targetTab.content;
+    try {
+      _hotExitTimers[targetTab.uri]?.cancel();
+      _hotExitTimers.remove(targetTab.uri);
+      _writeBackTimers[targetTab.uri]?.cancel();
+      _writeBackTimers.remove(targetTab.uri);
+
+      await _storage.writeFile(targetTab.uri, contentToSave);
+      await _markContentSaved(targetTab.uri, contentToSave);
+      onFileSaved?.call(targetTab.uri, contentToSave);
+    } catch (_) {}
   }
 
   /// Writes content via SAF for the active tab and updates savedContent state
   Future<void> saveActiveFile() async {
-    if (state.activeTabIndex < 0 || state.activeTabIndex >= state.tabs.length) {
-      return;
-    }
-
-    final activeTab = state.tabs[state.activeTabIndex];
-    if (activeTab.isBinaryViewer || activeTab.content == activeTab.savedContent) {
-      await DatabaseService.instance.deleteDraft(activeTab.uri);
-      return;
-    }
-
-    final contentToSave = activeTab.content;
-    try {
-      _hotExitTimers[activeTab.uri]?.cancel();
-      _hotExitTimers.remove(activeTab.uri);
-      _writeBackTimers[activeTab.uri]?.cancel();
-      _writeBackTimers.remove(activeTab.uri);
-
-      await _storage.writeFile(activeTab.uri, contentToSave);
-      await _markContentSaved(activeTab.uri, contentToSave);
-      onFileSaved?.call(activeTab.uri, contentToSave);
-    } catch (_) {}
+    final activeTab = state.activeTab;
+    if (activeTab == null) return;
+    await saveFileByUri(activeTab.uri);
   }
 
   /// Saves all dirty tabs
@@ -750,9 +1129,23 @@ class EditorNotifier extends StateNotifier<EditorState> {
     }
   }
 
-  /// Toggles source/split/preview view mode
+  /// Toggles live/source/split/preview view mode for a specific slot
+  void setViewModeForSlot(EditorPaneSlot slot, EditorViewMode mode) {
+    final normalizedMode =
+        (state.isDualPaneOpen && mode == EditorViewMode.split) ? EditorViewMode.live : mode;
+    if (slot == EditorPaneSlot.secondary) {
+      state = state.copyWith(secondaryViewMode: normalizedMode);
+    } else {
+      state = state.copyWith(viewMode: normalizedMode);
+    }
+  }
+
+  /// Toggles live/source/split/preview view mode on the currently focused pane
   void setViewMode(EditorViewMode mode) {
-    state = state.copyWith(viewMode: mode);
+    setViewModeForSlot(
+      state.isDualPaneOpen ? state.focusedSlot : EditorPaneSlot.primary,
+      mode,
+    );
   }
 
   /// Inserts or updates full structured YAML frontmatter at line 1 of the active document
@@ -879,7 +1272,11 @@ class EditorNotifier extends StateNotifier<EditorState> {
         uri: newUri,
         fileName: fileName,
       );
-      state = state.copyWith(tabs: newTabs);
+      state = state.copyWith(
+        tabs: newTabs,
+        primaryTabUri: state.primaryTabUri == oldUri ? newUri : state.primaryTabUri,
+        secondaryTabUri: state.secondaryTabUri == oldUri ? newUri : state.secondaryTabUri,
+      );
     }
   }
 

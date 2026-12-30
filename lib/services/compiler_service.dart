@@ -4,6 +4,7 @@ import 'package:quill_papyrus_ai/models/compiler_config.dart';
 import 'package:quill_papyrus_ai/models/file_node.dart';
 import 'package:quill_papyrus_ai/models/manuscript_metadata.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
+import 'package:quill_papyrus_ai/services/mermaid_service.dart';
 import 'package:quill_papyrus_ai/services/pdf_service.dart';
 import 'package:quill_papyrus_ai/services/saf_storage_service.dart';
 import 'package:quill_papyrus_ai/services/textbundle_service.dart';
@@ -348,9 +349,11 @@ class CompilerService {
         sb.writeln('<h2 class="chapter-header">${_escHtml(ch['title']!)}</h2>');
       }
 
-      final htmlBody = md.markdownToHtml(
-        ch['body']!,
-        extensionSet: md.ExtensionSet.gitHubFlavored,
+      final htmlBody = MermaidService.replaceMermaidCodeBlocksWithSvgHtml(
+        md.markdownToHtml(
+          ch['body']!,
+          extensionSet: md.ExtensionSet.gitHubFlavored,
+        ),
       );
       sb.writeln(htmlBody);
       sb.writeln('</div>');
@@ -358,13 +361,21 @@ class CompilerService {
 
     if (config.acknowledgments != null && config.acknowledgments!.isNotEmpty) {
       sb.writeln('<div class="chapter"><h2 class="chapter-header">Acknowledgments</h2>');
-      sb.writeln(md.markdownToHtml(config.acknowledgments!, extensionSet: md.ExtensionSet.gitHubFlavored));
+      sb.writeln(
+        MermaidService.replaceMermaidCodeBlocksWithSvgHtml(
+          md.markdownToHtml(config.acknowledgments!, extensionSet: md.ExtensionSet.gitHubFlavored),
+        ),
+      );
       sb.writeln('</div>');
     }
 
     if (config.aboutAuthor != null && config.aboutAuthor!.isNotEmpty) {
       sb.writeln('<div class="chapter"><h2 class="chapter-header">About the Author</h2>');
-      sb.writeln(md.markdownToHtml(config.aboutAuthor!, extensionSet: md.ExtensionSet.gitHubFlavored));
+      sb.writeln(
+        MermaidService.replaceMermaidCodeBlocksWithSvgHtml(
+          md.markdownToHtml(config.aboutAuthor!, extensionSet: md.ExtensionSet.gitHubFlavored),
+        ),
+      );
       sb.writeln('</div>');
     }
 
@@ -448,9 +459,11 @@ class CompilerService {
       if (ch['title']!.isNotEmpty) {
         sb.writeln('<div class="chapter-break"><strong>${_escHtml(ch['title']!).toUpperCase()}</strong></div>');
       }
-      final htmlBody = md.markdownToHtml(
-        ch['body']!,
-        extensionSet: md.ExtensionSet.gitHubFlavored,
+      final htmlBody = MermaidService.replaceMermaidCodeBlocksWithSvgHtml(
+        md.markdownToHtml(
+          ch['body']!,
+          extensionSet: md.ExtensionSet.gitHubFlavored,
+        ),
       );
       sb.writeln(htmlBody);
     }

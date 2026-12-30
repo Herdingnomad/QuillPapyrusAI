@@ -12,19 +12,39 @@ import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
 
 class InlineDiffWidget extends ConsumerWidget {
-  const InlineDiffWidget({super.key});
+  final EditorPaneSlot? slot;
+
+  const InlineDiffWidget({super.key, this.slot});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     ref.watch(themeProvider);
     final diffState = ref.watch(diffProvider);
     final editorFont = ref.watch(layoutProvider.select((s) => s.editorFont));
-    final activeTabUri = ref.watch(editorProvider.select((s) => s.activeTab?.uri));
+    final editorState = ref.watch(editorProvider);
     final proposal = diffState.proposal;
 
     if (proposal == null) {
       return const SizedBox.shrink();
     }
+
+    final slotTabUri = slot != null
+        ? editorState.tabForSlot(slot!)?.uri
+        : editorState.activeTab?.uri;
+
+    // When scoped to a split pane, only render in the pane matching targetDocUri
+    // (or in the focused pane if targetDocUri is null or not visible in either pane).
+    if (slot != null && editorState.isDualPaneOpen) {
+      final targetSlot = proposal.targetDocUri != null
+          ? editorState.slotForUri(proposal.targetDocUri!)
+          : null;
+      final expectedSlot = targetSlot ?? editorState.focusedSlot;
+      if (slot != expectedSlot) {
+        return const SizedBox.shrink();
+      }
+    }
+
+    final activeTabUri = slotTabUri;
 
     final isForOtherTab = proposal.targetDocUri != null &&
         activeTabUri != null &&

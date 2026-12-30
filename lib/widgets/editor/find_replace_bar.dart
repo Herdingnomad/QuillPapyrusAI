@@ -1,16 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/find_replace_provider.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 
 class FindReplaceBar extends ConsumerStatefulWidget {
   final TextEditingController editorController;
   final void Function(int start, int end)? onScrollToMatch;
+  final EditorPaneSlot slot;
 
   const FindReplaceBar({
     super.key,
     required this.editorController,
     this.onScrollToMatch,
+    this.slot = EditorPaneSlot.primary,
   });
 
   @override
@@ -83,7 +86,9 @@ class _FindReplaceBarState extends ConsumerState<FindReplaceBar> {
   Widget build(BuildContext context) {
     Theme.of(context);
     final findState = ref.watch(findReplaceProvider);
-    if (!findState.isVisible) return const SizedBox.shrink();
+    if (!findState.isVisible || findState.targetSlot != widget.slot) {
+      return const SizedBox.shrink();
+    }
 
     final options = findState.options;
 

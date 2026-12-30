@@ -1,6 +1,7 @@
-import 'dart:io' show File, Platform;
+﻿import 'dart:io' show File, Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -18,6 +19,7 @@ import 'package:quill_papyrus_ai/theme/app_motion.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
+import 'package:quill_papyrus_ai/widgets/common/pane_resize_divider.dart';
 import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/compiler_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/global_search_dialog.dart';
@@ -28,14 +30,72 @@ import 'package:quill_papyrus_ai/widgets/dialogs/snapshot_manager_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/archive_viewer_widget.dart';
 import 'package:quill_papyrus_ai/widgets/editor/code_editor_widget.dart';
 import 'package:quill_papyrus_ai/widgets/editor/inline_diff_widget.dart';
+import 'package:quill_papyrus_ai/widgets/editor/markdown_toolbar.dart';
 import 'package:quill_papyrus_ai/widgets/editor/pacing_status_widget.dart';
 import 'package:quill_papyrus_ai/widgets/editor/sync_status_indicator.dart';
 import 'package:quill_papyrus_ai/widgets/pdf/pdf_viewer_widget.dart';
 import 'package:quill_papyrus_ai/widgets/preview/audio_player_card.dart';
 import 'package:quill_papyrus_ai/widgets/preview/markdown_preview.dart';
 
-class EditorPane extends ConsumerWidget {
+typedef _ToolbarTarget = ({
+  TextEditingController controller,
+  UndoHistoryController undoController,
+});
+
+class EditorPane extends ConsumerStatefulWidget {
   const EditorPane({super.key});
+
+  @override
+  ConsumerState<EditorPane> createState() => _EditorPaneState();
+}
+
+class _EditorPaneState extends ConsumerState<EditorPane> {
+  final ValueNotifier<_ToolbarTarget?> _primaryToolbarTarget = ValueNotifier(null);
+  final ValueNotifier<_ToolbarTarget?> _secondaryToolbarTarget = ValueNotifier(null);
+
+  bool _isDraggingSplit = false;
+  double _dragStartRatio = LayoutNotifier.defaultDualPaneSplitRatio;
+  double _dragDeltaPx = 0.0;
+
+  @override
+  void dispose() {
+    _primaryToolbarTarget.dispose();
+    _secondaryToolbarTarget.dispose();
+    super.dispose();
+  }
+
+  void _updateToolbarTarget(
+    EditorPaneSlot slot,
+    TextEditingController controller,
+    UndoHistoryController undoController,
+  ) {
+    final notifier =
+        slot == EditorPaneSlot.secondary ? _secondaryToolbarTarget : _primaryToolbarTarget;
+    final current = notifier.value;
+    if (current != null &&
+        identical(current.controller, controller) &&
+        identical(current.undoController, undoController)) {
+      return;
+    }
+    final nextTarget = (controller: controller, undoController: undoController);
+    if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.persistentCallbacks) {
+      notifier.value = nextTarget;
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        notifier.value = nextTarget;
+      });
+    }
+  }
+
+  void _clearToolbarTarget(EditorPaneSlot slot, TextEditingController disposedController) {
+    final notifier =
+        slot == EditorPaneSlot.secondary ? _secondaryToolbarTarget : _primaryToolbarTarget;
+    final current = notifier.value;
+    if (current != null && identical(current.controller, disposedController)) {
+      notifier.value = null;
+    }
+  }
 
   List<FileNode> _collectRecentMarkdownFiles(FileNode? root, {int limit = 3}) {
     if (root == null) return const [];
@@ -63,7 +123,7 @@ class EditorPane extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     ref.watch(themeProvider);
     final editorState = ref.watch(editorProvider);
     final workspaceState = ref.watch(workspaceProvider);
@@ -71,6 +131,9 @@ class EditorPane extends ConsumerWidget {
     final activeTab = editorState.activeTab;
     final tabs = editorState.tabs;
     final isDark = GruvboxColors.activeTheme.isDark;
+    final mediaSize = MediaQuery.sizeOf(context);
+    // Side-by-side dual editing is enabled for Tablets, Unfolded Foldables, DeX, Windows, & Linux
+    final isDualFormFactor = mediaSize.width >= 680.0 && mediaSize.height >= 480.0;
 
     if (tabs.isEmpty) {
       final recentFiles = _collectRecentMarkdownFiles(workspaceState.fileTree);
@@ -337,9 +400,9 @@ class EditorPane extends ConsumerWidget {
                                               filePath: activeTab.uri,
                                               documentName: activeTab.fileName,
                                             )
-                                          : ((editorState.viewMode == EditorViewMode.preview)
-                                              ? MarkdownPreview()
-                                              : CodeEditorWidget())),
+                                          : ((editorState.focusedViewMode == EditorViewMode.preview)
+                                              ? MarkdownPreview(slot: editorState.focusedSlot)
+                                              : CodeEditorWidget(slot: editorState.focusedSlot))),
                                 ),
                               ],
                             ),
@@ -417,6 +480,9 @@ class EditorPane extends ConsumerWidget {
                         itemBuilder: (context, index) {
                           final tab = tabs[index];
                           final isActive = index == editorState.activeTabIndex;
+                          final tabSlot = editorState.isDualPaneOpen
+                              ? editorState.slotForUri(tab.uri)
+                              : null;
 
                           return TactilePressable(
                             tooltip: tab.fileName,
@@ -430,13 +496,21 @@ class EditorPane extends ConsumerWidget {
                             child: AnimatedContainer(
                               duration: AppMotion.fastTransition,
                               curve: AppMotion.snappyEaseOut,
-                              constraints: const BoxConstraints(minWidth: 88, maxWidth: 188),
+                              constraints: const BoxConstraints(minWidth: 88, maxWidth: 196),
                               padding: const EdgeInsets.only(left: 11, right: 7),
                               decoration: BoxDecoration(
-                                color: isActive ? GruvboxColors.bg : GruvboxColors.bgHard,
+                                color: isActive
+                                    ? GruvboxColors.bg
+                                    : (tabSlot != null
+                                        ? GruvboxColors.bg.withValues(alpha: 0.45)
+                                        : GruvboxColors.bgHard),
                                 border: Border(
                                   top: BorderSide(
-                                    color: isActive ? GruvboxColors.accent : Colors.transparent,
+                                    color: isActive
+                                        ? GruvboxColors.accent
+                                        : (tabSlot != null
+                                            ? GruvboxColors.aqua.withValues(alpha: 0.65)
+                                            : Colors.transparent),
                                     width: 1.75,
                                   ),
                                   right: BorderSide(
@@ -448,6 +522,32 @@ class EditorPane extends ConsumerWidget {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
+                                  if (tabSlot != null) ...[
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                      margin: const EdgeInsets.only(right: 5),
+                                      decoration: BoxDecoration(
+                                        color: isActive
+                                            ? GruvboxColors.accent.withValues(alpha: 0.18)
+                                            : GruvboxColors.bg1,
+                                        borderRadius: BorderRadius.circular(3.5),
+                                        border: Border.all(
+                                          color: isActive
+                                              ? GruvboxColors.accent.withValues(alpha: 0.6)
+                                              : GruvboxColors.subtleDivider,
+                                          width: 0.6,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        tabSlot == EditorPaneSlot.primary ? 'L' : 'R',
+                                        style: AppTypography.tabularMetric(
+                                          isActive ? GruvboxColors.accent : GruvboxColors.fgMuted,
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                   Icon(
                                     tab.isPdf
                                         ? Icons.picture_as_pdf_outlined
@@ -643,6 +743,41 @@ class EditorPane extends ConsumerWidget {
                         ],
                       ),
 
+                    // Side-by-Side Dual Document Toggle (Tablets, Foldables, DeX, Windows, Linux)
+                    if (isDualFormFactor && (tabs.length >= 2 || editorState.isDualPaneOpen))
+                      TactilePressable(
+                        tooltip: editorState.isDualPaneOpen
+                            ? 'Close Side-by-Side Split (Ctrl+\\)'
+                            : 'Open Two Files Side-by-Side (Ctrl+\\)',
+                        pressedScale: 0.94,
+                        onTap: () =>
+                            ref.read(editorProvider.notifier).toggleDualPaneWithNextTab(),
+                        child: Container(
+                          key: const ValueKey('dual_pane_toggle_button'),
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3.5),
+                          decoration: BoxDecoration(
+                            color: editorState.isDualPaneOpen
+                                ? GruvboxColors.accent.withValues(alpha: 0.16)
+                                : GruvboxColors.bg.withValues(alpha: 0.65),
+                            borderRadius: BorderRadius.circular(5.5),
+                            border: Border.all(
+                              color: editorState.isDualPaneOpen
+                                  ? GruvboxColors.accent.withValues(alpha: 0.65)
+                                  : GruvboxColors.subtleDivider,
+                              width: 0.75,
+                            ),
+                          ),
+                          child: Icon(
+                            Icons.view_column_outlined,
+                            size: 14.5,
+                            color: editorState.isDualPaneOpen
+                                ? GruvboxColors.accent
+                                : GruvboxColors.fgMuted,
+                          ),
+                        ),
+                      ),
+
                     // Segmented View Mode Toggles (hidden on binary PDF/Archive/Audio tabs)
                     if (activeTab == null || !activeTab.isBinaryViewer) ...[
                       const SizedBox(width: 4),
@@ -663,30 +798,34 @@ class EditorPane extends ConsumerWidget {
                             _ViewModeButton(
                               icon: Icons.edit_note_rounded,
                               tooltip: 'Live View',
-                              isActive: editorState.viewMode == EditorViewMode.live,
+                              isActive: editorState.focusedViewMode == EditorViewMode.live,
                               onTap: () =>
                                   ref.read(editorProvider.notifier).setViewMode(EditorViewMode.live),
                             ),
                             _ViewModeButton(
                               icon: Icons.notes_rounded,
                               tooltip: 'Source View',
-                              isActive: editorState.viewMode == EditorViewMode.source,
-                              onTap: () =>
-                                  ref.read(editorProvider.notifier).setViewMode(EditorViewMode.source),
+                              isActive: editorState.focusedViewMode == EditorViewMode.source,
+                              onTap: () => ref
+                                  .read(editorProvider.notifier)
+                                  .setViewMode(EditorViewMode.source),
                             ),
-                            _ViewModeButton(
-                              icon: Icons.vertical_split_outlined,
-                              tooltip: 'Split View',
-                              isActive: editorState.viewMode == EditorViewMode.split,
-                              onTap: () =>
-                                  ref.read(editorProvider.notifier).setViewMode(EditorViewMode.split),
-                            ),
+                            if (!editorState.isDualPaneOpen)
+                              _ViewModeButton(
+                                icon: Icons.vertical_split_outlined,
+                                tooltip: 'Split View',
+                                isActive: editorState.focusedViewMode == EditorViewMode.split,
+                                onTap: () => ref
+                                    .read(editorProvider.notifier)
+                                    .setViewMode(EditorViewMode.split),
+                              ),
                             _ViewModeButton(
                               icon: Icons.auto_stories_outlined,
                               tooltip: 'Preview View',
-                              isActive: editorState.viewMode == EditorViewMode.preview,
-                              onTap: () =>
-                                  ref.read(editorProvider.notifier).setViewMode(EditorViewMode.preview),
+                              isActive: editorState.focusedViewMode == EditorViewMode.preview,
+                              onTap: () => ref
+                                  .read(editorProvider.notifier)
+                                  .setViewMode(EditorViewMode.preview),
                             ),
                           ],
                         ),
@@ -919,121 +1058,51 @@ class EditorPane extends ConsumerWidget {
             ),
           ),
 
-          // Active Inline Diff view if proposal is present
-          InlineDiffWidget(),
+          // Active Inline Diff view (single-pane only; in dual-pane each slot hosts its own scoped diff)
+          if (!editorState.isDualPaneOpen || !isDualFormFactor) InlineDiffWidget(),
 
-          // Content area with optional Readable Line Length centering
+          // Content area: Single-Pane OR Side-by-Side Dual-Document Split
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                if (activeTab != null && activeTab.isPdf) {
-                  return PdfViewerWidget(
-                    filePath: activeTab.uri,
-                    fileName: activeTab.fileName,
-                    showAppBar: false,
+                final canRenderDualPane =
+                    isDualFormFactor && constraints.maxWidth >= 560.0;
+                final showDualPane = editorState.isDualPaneOpen && canRenderDualPane;
+
+                if (showDualPane) {
+                  return _buildDualPaneBody(
+                    context: context,
+                    constraints: constraints,
+                    editorState: editorState,
+                    layoutState: layoutState,
                   );
                 }
 
-                if (activeTab != null && activeTab.isArchive) {
-                  return ArchiveViewerWidget(
-                    filePath: activeTab.uri,
-                    documentName: activeTab.fileName,
-                  );
-                }
+                // Single-pane (or temporarily suspended dual-pane on narrow/portrait viewport)
+                final singleSlot = editorState.isDualPaneOpen
+                    ? editorState.focusedSlot
+                    : EditorPaneSlot.primary;
+                final singleTab = editorState.tabForSlot(singleSlot) ?? activeTab;
+                final singleViewMode = editorState.viewModeForSlot(singleSlot);
 
-                if (activeTab != null && activeTab.isAudio) {
-                  return Center(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.all(24),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 560),
-                        child: AudioPlayerCard(
-                          audioPath: activeTab.uri,
-                          title: activeTab.fileName,
-                        ),
-                      ),
-                    ),
-                  );
-                }
-
-                if (activeTab != null && activeTab.isImage) {
-                  final imgFile = File(activeTab.uri);
-                  return Container(
-                    color: GruvboxColors.bgHard,
-                    child: Column(
-                      children: [
-                        Expanded(
-                          child: InteractiveViewer(
-                            minScale: 0.5,
-                            maxScale: 6.0,
-                            child: Center(
-                              child: Padding(
-                                padding: const EdgeInsets.all(16.0),
-                                child: Image.file(
-                                  imgFile,
-                                  key: ValueKey(activeTab.uri),
-                                  fit: BoxFit.contain,
-                                  errorBuilder: (_, error, _) => Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(Icons.broken_image_outlined, size: 42, color: GruvboxColors.red),
-                                      const SizedBox(height: 10),
-                                      Text(
-                                        'Unable to display ${activeTab.fileName}',
-                                        style: TextStyle(color: GruvboxColors.fg, fontSize: 13),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: GruvboxColors.bg1,
-                            border: Border(top: BorderSide(color: GruvboxColors.subtleDivider, width: 0.75)),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(Icons.image_outlined, size: 15, color: GruvboxColors.aqua),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  activeTab.fileName,
-                                  style: TextStyle(color: GruvboxColors.fg, fontSize: 12),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              Text(
-                                'Pinch or scroll to zoom',
-                                style: TextStyle(color: GruvboxColors.gray, fontSize: 11),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }
+                final binaryBody = _buildBinaryViewerIfNeeded(singleTab);
+                if (binaryBody != null) return binaryBody;
 
                 final useReadableWidth =
                     layoutState.isReadableLineLength &&
-                    editorState.viewMode != EditorViewMode.split &&
+                    singleViewMode != EditorViewMode.split &&
                     constraints.maxWidth >= 960;
                 final Widget editorRow = Row(
                   children: [
-                    if (editorState.viewMode == EditorViewMode.live ||
-                        editorState.viewMode == EditorViewMode.source ||
-                        editorState.viewMode == EditorViewMode.split)
-                      Expanded(child: CodeEditorWidget()),
-                    if (editorState.viewMode == EditorViewMode.split)
+                    if (singleViewMode == EditorViewMode.live ||
+                        singleViewMode == EditorViewMode.source ||
+                        singleViewMode == EditorViewMode.split)
+                      Expanded(child: CodeEditorWidget(slot: singleSlot)),
+                    if (singleViewMode == EditorViewMode.split)
                       Container(width: 1, color: GruvboxColors.subtleDivider),
-                    if (editorState.viewMode == EditorViewMode.preview ||
-                        editorState.viewMode == EditorViewMode.split)
-                      Expanded(child: MarkdownPreview()),
+                    if (singleViewMode == EditorViewMode.preview ||
+                        singleViewMode == EditorViewMode.split)
+                      Expanded(child: MarkdownPreview(slot: singleSlot)),
                   ],
                 );
 
@@ -1121,6 +1190,28 @@ class EditorPane extends ConsumerWidget {
                                 const SizedBox(width: 8),
                                 PacingStatusWidget(),
                               ],
+                              if (editorState.isDualPaneOpen && !isDualFormFactor) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: GruvboxColors.accent.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(
+                                      color: GruvboxColors.accent.withValues(alpha: 0.4),
+                                      width: 0.6,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    'Split paused (widen screen)',
+                                    style: AppTypography.uiLabel(
+                                      GruvboxColors.accent,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -1132,8 +1223,8 @@ class EditorPane extends ConsumerWidget {
                         ),
                         child: Text(
                           hasSaveError
-                              ? 'Save Error  •  ${editorState.wordCount} words'
-                              : '${isDirty ? "Saving…" : "Saved"}  •  ${editorState.wordCount} words',
+                              ? 'Save Error  â€¢  ${editorState.wordCount} words'
+                              : '${isDirty ? "Savingâ€¦" : "Saved"}  â€¢  ${editorState.wordCount} words',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           textAlign: TextAlign.right,
@@ -1153,6 +1244,438 @@ class EditorPane extends ConsumerWidget {
             ),
         ],
       ),
+    );
+  }
+
+  Widget? _buildBinaryViewerIfNeeded(EditorTab? tab) {
+    if (tab == null) return null;
+    if (tab.isPdf) {
+      return PdfViewerWidget(
+        key: ValueKey('pdf_${tab.uri}'),
+        filePath: tab.uri,
+        fileName: tab.fileName,
+        showAppBar: false,
+      );
+    }
+    if (tab.isArchive) {
+      return ArchiveViewerWidget(
+        key: ValueKey('archive_${tab.uri}'),
+        filePath: tab.uri,
+        documentName: tab.fileName,
+      );
+    }
+    if (tab.isAudio) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: AudioPlayerCard(
+              audioPath: tab.uri,
+              title: tab.fileName,
+            ),
+          ),
+        ),
+      );
+    }
+    if (tab.isImage) {
+      final imgFile = File(tab.uri);
+      return Container(
+        color: GruvboxColors.bgHard,
+        child: Column(
+          children: [
+            Expanded(
+              child: InteractiveViewer(
+                minScale: 0.5,
+                maxScale: 6.0,
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16.0),
+                    child: Image.file(
+                      imgFile,
+                      key: ValueKey(tab.uri),
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, error, _) => Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.broken_image_outlined, size: 42, color: GruvboxColors.red),
+                          const SizedBox(height: 10),
+                          Text(
+                            'Unable to display ${tab.fileName}',
+                            style: TextStyle(color: GruvboxColors.fg, fontSize: 13),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: GruvboxColors.bg1,
+                border: Border(top: BorderSide(color: GruvboxColors.subtleDivider, width: 0.75)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.image_outlined, size: 15, color: GruvboxColors.aqua),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      tab.fileName,
+                      style: TextStyle(color: GruvboxColors.fg, fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text(
+                    'Pinch or scroll to zoom',
+                    style: TextStyle(color: GruvboxColors.gray, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return null;
+  }
+
+  Widget _buildDualPaneBody({
+    required BuildContext context,
+    required BoxConstraints constraints,
+    required EditorState editorState,
+    required LayoutState layoutState,
+  }) {
+    final focusedSlot = editorState.focusedSlot;
+    final focusedTab = editorState.tabForSlot(focusedSlot);
+    final focusedViewMode = editorState.viewModeForSlot(focusedSlot);
+    final showSharedToolbar = focusedTab != null &&
+        !focusedTab.isBinaryViewer &&
+        focusedViewMode != EditorViewMode.preview;
+    final activeTargetNotifier = focusedSlot == EditorPaneSlot.secondary
+        ? _secondaryToolbarTarget
+        : _primaryToolbarTarget;
+
+    const double dividerWidth = 10.0;
+    final double usableWidth = (constraints.maxWidth - dividerWidth).clamp(200.0, 10000.0);
+    final double primaryWidth = (usableWidth * layoutState.dualPaneSplitRatio)
+        .clamp(usableWidth * LayoutNotifier.minDualPaneSplitRatio,
+            usableWidth * LayoutNotifier.maxDualPaneSplitRatio);
+
+    return Column(
+      children: [
+        // Option 1: Single shared Typesetter's Ribbon targeting the currently focused pane
+        if (showSharedToolbar)
+          ValueListenableBuilder<_ToolbarTarget?>(
+            valueListenable: activeTargetNotifier,
+            builder: (context, target, _) {
+              if (target == null) return const SizedBox.shrink();
+              return MarkdownToolbar(
+                key: ValueKey('shared_dual_toolbar_${focusedSlot.name}'),
+                controller: target.controller,
+                undoController: target.undoController,
+                onSave: () {
+                  final tab = ref.read(editorProvider).tabForSlot(focusedSlot);
+                  if (tab != null) {
+                    ref.read(editorProvider.notifier).saveFileByUri(tab.uri);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          backgroundColor: GruvboxColors.bg1,
+                          duration: const Duration(seconds: 1),
+                          content: Text(
+                            'Saved ${tab.fileName}',
+                            style: TextStyle(color: GruvboxColors.green),
+                          ),
+                        ),
+                      );
+                    }
+                  }
+                },
+              );
+            },
+          ),
+
+        // Side-by-side resizable documents
+        Expanded(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                width: primaryWidth,
+                child: _buildDualSlotPane(
+                  context: context,
+                  slot: EditorPaneSlot.primary,
+                  editorState: editorState,
+                ),
+              ),
+              PaneResizeDivider(
+                key: const ValueKey('dual_pane_resize_divider'),
+                isDragging: _isDraggingSplit,
+                tooltip: 'Drag to resize split â€¢ Double-click for 50/50',
+                onDoubleTap: () =>
+                    ref.read(layoutProvider.notifier).resetDualPaneSplitRatio(),
+                onDragStart: (_) {
+                  _dragStartRatio = ref.read(layoutProvider).dualPaneSplitRatio;
+                  _dragDeltaPx = 0.0;
+                  setState(() => _isDraggingSplit = true);
+                },
+                onDragUpdate: (details) {
+                  _dragDeltaPx += details.delta.dx;
+                  final nextRatio = _dragStartRatio + (_dragDeltaPx / usableWidth);
+                  ref.read(layoutProvider.notifier).updateDualPaneSplitRatio(nextRatio);
+                },
+                onDragEnd: (_) {
+                  setState(() => _isDraggingSplit = false);
+                  ref.read(layoutProvider.notifier).persistDualPaneSplitRatio();
+                },
+                onDragCancel: () {
+                  setState(() => _isDraggingSplit = false);
+                },
+              ),
+              Expanded(
+                child: _buildDualSlotPane(
+                  context: context,
+                  slot: EditorPaneSlot.secondary,
+                  editorState: editorState,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDualSlotPane({
+    required BuildContext context,
+    required EditorPaneSlot slot,
+    required EditorState editorState,
+  }) {
+    final tab = editorState.tabForSlot(slot);
+    final isFocused = editorState.focusedSlot == slot;
+    final viewMode = editorState.viewModeForSlot(slot);
+    final tabs = editorState.tabs;
+
+    final Widget body;
+    final binaryViewer = _buildBinaryViewerIfNeeded(tab);
+    if (binaryViewer != null) {
+      body = Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (_) => ref.read(editorProvider.notifier).setFocusedSlot(slot),
+        child: binaryViewer,
+      );
+    } else if (viewMode == EditorViewMode.preview) {
+      body = MarkdownPreview(
+        key: ValueKey('dual_preview_${slot.name}'),
+        slot: slot,
+      );
+    } else {
+      body = CodeEditorWidget(
+        key: ValueKey('dual_editor_${slot.name}'),
+        slot: slot,
+        showToolbar: false,
+        showMobileAccessoryBar: isFocused,
+        onToolbarTargetReady: (ctrl, undoCtrl) =>
+            _updateToolbarTarget(slot, ctrl, undoCtrl),
+        onToolbarTargetDisposed: (ctrl) => _clearToolbarTarget(slot, ctrl),
+      );
+    }
+
+    return Column(
+      key: ValueKey('dual_pane_slot_${slot.name}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Slim 28px per-pane header with focus accent bar, quick file picker, mode switch & swap/close
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => ref.read(editorProvider.notifier).setFocusedSlot(slot),
+          child: Container(
+            height: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              color: isFocused
+                  ? GruvboxColors.bg
+                  : GruvboxColors.bgHard.withValues(alpha: 0.72),
+              border: Border(
+                top: BorderSide(
+                  color: isFocused ? GruvboxColors.accent : Colors.transparent,
+                  width: 2.0,
+                ),
+                bottom: BorderSide(
+                  color: GruvboxColors.subtleDivider,
+                  width: 0.75,
+                ),
+              ),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: isFocused
+                        ? GruvboxColors.accent.withValues(alpha: 0.16)
+                        : GruvboxColors.bg1,
+                    borderRadius: BorderRadius.circular(3.5),
+                    border: Border.all(
+                      color: isFocused
+                          ? GruvboxColors.accent.withValues(alpha: 0.55)
+                          : GruvboxColors.subtleDivider,
+                      width: 0.6,
+                    ),
+                  ),
+                  child: Text(
+                    slot == EditorPaneSlot.primary ? 'L' : 'R',
+                    style: AppTypography.tabularMetric(
+                      isFocused ? GruvboxColors.accent : GruvboxColors.fgMuted,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: PopupMenuButton<int>(
+                    tooltip: 'Switch document in ${slot == EditorPaneSlot.primary ? "left" : "right"} pane',
+                    padding: EdgeInsets.zero,
+                    color: GruvboxColors.bg1,
+                    onSelected: (idx) =>
+                        ref.read(editorProvider.notifier).openTabInSlot(idx, slot),
+                    itemBuilder: (_) => tabs.asMap().entries.map((entry) {
+                      final idx = entry.key;
+                      final t = entry.value;
+                      final isThisTab = tab != null && t.uri == tab.uri;
+                      return PopupMenuItem<int>(
+                        value: idx,
+                        height: 32,
+                        child: Row(
+                          children: [
+                            Icon(
+                              isThisTab ? Icons.check_rounded : Icons.article_outlined,
+                              size: 13.5,
+                              color: isThisTab ? GruvboxColors.accent : GruvboxColors.fgMuted,
+                            ),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                t.fileName,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.uiLabel(
+                                  isThisTab ? GruvboxColors.accent : GruvboxColors.fg,
+                                  fontSize: 12,
+                                  fontWeight: isThisTab ? FontWeight.w600 : FontWeight.w400,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            tab?.fileName ?? 'No document',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.uiLabel(
+                              isFocused ? GruvboxColors.fg : GruvboxColors.fgMuted,
+                              fontSize: 11.5,
+                              fontWeight: isFocused ? FontWeight.w600 : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        if (tab?.isDirty == true) ...[
+                          const SizedBox(width: 5),
+                          Container(
+                            width: 5,
+                            height: 5,
+                            decoration: BoxDecoration(
+                              color: GruvboxColors.orange,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 2),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 13,
+                          color: GruvboxColors.fgMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (tab != null && !tab.isBinaryViewer) ...[
+                  _MiniPaneModeButton(
+                    icon: Icons.edit_note_rounded,
+                    tooltip: 'Live View',
+                    isActive: viewMode == EditorViewMode.live,
+                    onTap: () {
+                      ref.read(editorProvider.notifier).setFocusedSlot(slot);
+                      ref.read(editorProvider.notifier).setViewModeForSlot(slot, EditorViewMode.live);
+                    },
+                  ),
+                  _MiniPaneModeButton(
+                    icon: Icons.notes_rounded,
+                    tooltip: 'Source View',
+                    isActive: viewMode == EditorViewMode.source,
+                    onTap: () {
+                      ref.read(editorProvider.notifier).setFocusedSlot(slot);
+                      ref.read(editorProvider.notifier).setViewModeForSlot(slot, EditorViewMode.source);
+                    },
+                  ),
+                  _MiniPaneModeButton(
+                    icon: Icons.auto_stories_outlined,
+                    tooltip: 'Preview View',
+                    isActive: viewMode == EditorViewMode.preview,
+                    onTap: () {
+                      ref.read(editorProvider.notifier).setFocusedSlot(slot);
+                      ref.read(editorProvider.notifier).setViewModeForSlot(slot, EditorViewMode.preview);
+                    },
+                  ),
+                  const SizedBox(width: 2),
+                ],
+                if (slot == EditorPaneSlot.primary)
+                  TactilePressable(
+                    tooltip: 'Swap Left & Right Documents',
+                    pressedScale: 0.9,
+                    onTap: () => ref.read(editorProvider.notifier).swapPanes(),
+                    child: Padding(
+                      padding: const EdgeInsets.all(3),
+                      child: Icon(
+                        Icons.swap_horiz_rounded,
+                        size: 14,
+                        color: GruvboxColors.fgMuted,
+                      ),
+                    ),
+                  )
+                else
+                  TactilePressable(
+                    tooltip: 'Close Split (Keep File Open)',
+                    pressedScale: 0.9,
+                    onTap: () => ref.read(editorProvider.notifier).closeSecondaryPane(),
+                    child: Padding(
+                      padding: const EdgeInsets.all(3),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 14,
+                        color: GruvboxColors.fgMuted,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        InlineDiffWidget(slot: slot),
+        Expanded(child: body),
+      ],
     );
   }
 
@@ -1358,12 +1881,27 @@ class EditorPane extends ConsumerWidget {
     final editorState = ref.read(editorProvider);
     if (index < 0 || index >= editorState.tabs.length) return;
     final tab = editorState.tabs[index];
+    final size = MediaQuery.sizeOf(context);
+    final canOpenSideBySide =
+        size.width >= 680.0 && size.height >= 480.0 && editorState.tabs.length > 1;
 
     showMenu<String>(
       context: context,
       position: RelativeRect.fromLTRB(position.dx, position.dy, position.dx + 1, position.dy + 1),
       color: GruvboxColors.bg1,
       items: [
+        if (canOpenSideBySide)
+          PopupMenuItem(
+            value: 'open_to_side',
+            height: 32,
+            child: Row(
+              children: [
+                Icon(Icons.view_column_outlined, size: 14, color: GruvboxColors.accent),
+                const SizedBox(width: 8),
+                Text('Open to the Side', style: TextStyle(color: GruvboxColors.fg, fontSize: 12)),
+              ],
+            ),
+          ),
         PopupMenuItem(
           value: 'close',
           height: 32,
@@ -1414,7 +1952,9 @@ class EditorPane extends ConsumerWidget {
       ],
     ).then((choice) {
       if (!context.mounted) return;
-      if (choice == 'close') {
+      if (choice == 'open_to_side') {
+        ref.read(editorProvider.notifier).openTabInSlot(index, EditorPaneSlot.secondary);
+      } else if (choice == 'close') {
         ref.read(editorProvider.notifier).closeTab(index);
       } else if (choice == 'close_others') {
         ref.read(editorProvider.notifier).closeOtherTabs(index);
@@ -2047,6 +2587,7 @@ class EditorPane extends ConsumerWidget {
     );
   }
 
+
   Widget _buildSheetSectionHeader(String title) {
     return Padding(
       padding: const EdgeInsets.only(left: 4, top: 8, bottom: 4),
@@ -2345,6 +2886,45 @@ class _ZenFloatingHudState extends State<_ZenFloatingHud> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniPaneModeButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final bool isActive;
+  final VoidCallback onTap;
+
+  const _MiniPaneModeButton({
+    required this.icon,
+    required this.tooltip,
+    required this.isActive,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return TactilePressable(
+      tooltip: tooltip,
+      pressedScale: 0.92,
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 1),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        decoration: BoxDecoration(
+          color: isActive ? GruvboxColors.bg1 : Colors.transparent,
+          borderRadius: BorderRadius.circular(4),
+          border: isActive
+              ? Border.all(color: GruvboxColors.hairlineBorder, width: 0.6)
+              : null,
+        ),
+        child: Icon(
+          icon,
+          size: 13,
+          color: isActive ? GruvboxColors.accent : GruvboxColors.fgMuted,
         ),
       ),
     );

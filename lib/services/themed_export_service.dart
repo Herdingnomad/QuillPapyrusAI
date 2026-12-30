@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:quill_papyrus_ai/models/app_theme_data.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
+import 'package:quill_papyrus_ai/services/mermaid_service.dart';
 
 class ThemedExportService {
   ThemedExportService._();
@@ -16,10 +17,14 @@ class ThemedExportService {
     required AppThemeData theme,
   }) {
     final cleanMarkdown = FrontMatterService.stripFrontMatter(markdownContent);
-    // Parse Markdown to HTML using GFM extensions
-    final htmlBody = md.markdownToHtml(
+    // Parse Markdown to HTML using GFM extensions and inline offline Mermaid SVGs
+    final rawHtmlBody = md.markdownToHtml(
       cleanMarkdown,
       extensionSet: md.ExtensionSet.gitHubFlavored,
+    );
+    final htmlBody = MermaidService.replaceMermaidCodeBlocksWithSvgHtml(
+      rawHtmlBody,
+      theme: theme,
     );
     final safeTitle = _htmlEscape.convert(title);
     final safeThemeName = _htmlEscape.convert(theme.name);
@@ -145,6 +150,35 @@ class ThemedExportService {
       background: transparent;
       padding: 0;
       color: var(--fg);
+    }
+
+    .mermaid-diagram {
+      margin: 18px 0;
+      padding: 14px;
+      background-color: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow-x: auto;
+      text-align: center;
+    }
+
+    .mermaid-diagram svg {
+      max-width: 100%;
+      height: auto;
+    }
+
+    details {
+      margin: 14px 0;
+      padding: 10px 14px;
+      background-color: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+
+    details summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--accent);
     }
 
     blockquote {

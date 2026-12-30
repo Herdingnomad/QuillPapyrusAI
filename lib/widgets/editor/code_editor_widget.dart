@@ -30,7 +30,23 @@ import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 export 'package:quill_papyrus_ai/widgets/editor/live_markdown_controller.dart';
 
 class CodeEditorWidget extends ConsumerStatefulWidget {
-  const CodeEditorWidget({super.key});
+  final EditorPaneSlot slot;
+  final bool showToolbar;
+  final bool showMobileAccessoryBar;
+  final void Function(
+    TextEditingController controller,
+    UndoHistoryController undoController,
+  )? onToolbarTargetReady;
+  final void Function(TextEditingController disposedController)? onToolbarTargetDisposed;
+
+  const CodeEditorWidget({
+    super.key,
+    this.slot = EditorPaneSlot.primary,
+    this.showToolbar = true,
+    this.showMobileAccessoryBar = true,
+    this.onToolbarTargetReady,
+    this.onToolbarTargetDisposed,
+  });
 
   @override
   ConsumerState<CodeEditorWidget> createState() => _CodeEditorWidgetState();
@@ -73,12 +89,43 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _syncFromProvider();
+        _notifyToolbarTarget();
       }
     });
   }
 
+  void _notifyToolbarTarget() {
+    final activeCtrl = _activeSegmentController ?? _controller;
+    widget.onToolbarTargetReady?.call(activeCtrl, _undoController);
+  }
+
+  void _focusThisSlot() {
+    final editorState = ref.read(editorProvider);
+    if (editorState.isDualPaneOpen && editorState.focusedSlot != widget.slot) {
+      ref.read(editorProvider.notifier).setFocusedSlot(widget.slot);
+    }
+    _notifyToolbarTarget();
+  }
+
+  void _updateSlotContent(String text, {bool recordUndo = true}) {
+    final slotTab = ref.read(editorProvider).tabForSlot(widget.slot);
+    if (slotTab != null) {
+      ref.read(editorProvider.notifier).updateContentForUri(
+            slotTab.uri,
+            text,
+            recordUndo: recordUndo,
+          );
+    } else {
+      ref.read(editorProvider.notifier).updateContent(text, recordUndo: recordUndo);
+    }
+  }
+
   @override
   void dispose() {
+    widget.onToolbarTargetDisposed?.call(_controller);
+    if (_activeSegmentController != null) {
+      widget.onToolbarTargetDisposed?.call(_activeSegmentController!);
+    }
     _highlightTimer?.cancel();
     _controller.removeListener(_onTextChanged);
     _controller.dispose();
@@ -168,18 +215,22 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
 
   void _syncFromProvider() {
     final editorState = ref.read(editorProvider);
-    final activeTab = editorState.activeTab;
-    if (activeTab != null && activeTab.uri != _lastLoadedUri) {
-      _lastLoadedUri = activeTab.uri;
-      if (_controller.text != activeTab.content) {
+    final slotTab = editorState.tabForSlot(widget.slot);
+    if (slotTab != null && slotTab.uri != _lastLoadedUri) {
+      _lastLoadedUri = slotTab.uri;
+      if (_controller.text != slotTab.content) {
         _isUpdatingFromProvider = true;
-        _controller.text = activeTab.content;
-        _controller.grammarIssues = GrammarService.instance.analyze(activeTab.content);
-        _lastWordCount = activeTab.content.trim().isEmpty ? 0 : activeTab.content.trim().split(RegExp(r'\s+')).length;
+        _controller.text = slotTab.content;
+        _controller.grammarIssues = GrammarService.instance.analyze(slotTab.content);
+        _lastWordCount = slotTab.content.trim().isEmpty
+            ? 0
+            : slotTab.content.trim().split(RegExp(r'\s+')).length;
         _isUpdatingFromProvider = false;
       }
     }
-    if (editorState.activeHighlightRange != null) {
+    final isTargetedHighlight = editorState.activeHighlightSlot == null ||
+        editorState.activeHighlightSlot == widget.slot;
+    if (editorState.activeHighlightRange != null && isTargetedHighlight) {
       _applyActiveHighlight(editorState);
     }
   }
@@ -219,8 +270,8 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
     // Refresh grammar & spelling issues as author types
     _controller.grammarIssues = GrammarService.instance.analyze(text);
 
-    ref.read(editorProvider.notifier).updateContent(text);
-    ref.read(editorProvider.notifier).updateCursor(line, column);
+    _updateSlotContent(text);
+    ref.read(editorProvider.notifier).updateCursorForSlot(widget.slot, line, column);
   }
 
   void _indent() {
@@ -235,7 +286,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
         text: newText,
         selection: TextSelection.collapsed(offset: offset + 2),
       );
-      ref.read(editorProvider.notifier).updateContent(newText);
+      _updateSlotContent(newText);
     } else {
       final text = _controller.text;
       final start = selection.start;
@@ -257,7 +308,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
           extentOffset: startLineIdx + indentedLines.length,
         ),
       );
-      ref.read(editorProvider.notifier).updateContent(newText);
+      _updateSlotContent(newText);
     }
   }
 
@@ -290,7 +341,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
         extentOffset: startLineIdx + outdentedLines.length,
       ),
     );
-    ref.read(editorProvider.notifier).updateContent(newText);
+    _updateSlotContent(newText);
   }
 
   void _toggleCheckboxOrQuote() {
@@ -320,7 +371,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
       text: newText,
       selection: TextSelection.collapsed(offset: lineStart + newLine.length),
     );
-    ref.read(editorProvider.notifier).updateContent(newText);
+    _updateSlotContent(newText);
   }
 
   Future<void> _runAiAction(String action, {TextEditingController? sourceController}) async {
@@ -330,7 +381,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
 
     final selectedText = targetCtrl.text.substring(selection.start, selection.end);
     final fullText = _controller.text;
-    final activeTab = ref.read(editorProvider).activeTab;
+    final activeTab = ref.read(editorProvider).tabForSlot(widget.slot);
 
     // Locate the exact offset inside fullText (handles both single TextField & LiveDocumentEditor segments)
     int docStart = selection.start;
@@ -411,8 +462,8 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
   Widget build(BuildContext context) {
     // Listen for tab switches, external content modifications, or grammar highlight navigation
     ref.listen<EditorState>(editorProvider, (previous, next) {
-      final prevTab = previous?.activeTab;
-      final nextTab = next.activeTab;
+      final prevTab = previous?.tabForSlot(widget.slot);
+      final nextTab = next.tabForSlot(widget.slot);
       if (nextTab != null) {
         final isUriChanged = prevTab?.uri != nextTab.uri || _lastLoadedUri != nextTab.uri;
         if (isUriChanged || _controller.text != nextTab.content) {
@@ -422,7 +473,9 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
             final currentSelection = _controller.selection;
             _controller.text = nextTab.content;
             _controller.grammarIssues = GrammarService.instance.analyze(nextTab.content);
-            if (currentSelection.isValid && currentSelection.end <= nextTab.content.length) {
+            if (!isUriChanged &&
+                currentSelection.isValid &&
+                currentSelection.end <= nextTab.content.length) {
               _controller.selection = currentSelection;
             }
             _isUpdatingFromProvider = false;
@@ -430,8 +483,12 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
         }
       }
 
-      // Highlight and jump to target issue/change range
-      if (next.highlightVersion != previous?.highlightVersion && next.activeHighlightRange != null) {
+      // Highlight and jump to target issue/change range when targeted to this slot
+      final isTargetedHighlight =
+          next.activeHighlightSlot == null || next.activeHighlightSlot == widget.slot;
+      if (next.highlightVersion != previous?.highlightVersion &&
+          next.activeHighlightRange != null &&
+          isTargetedHighlight) {
         _applyActiveHighlight(next);
       } else if (next.activeHighlightRange == null && previous?.activeHighlightRange != null) {
         _highlightTimer?.cancel();
@@ -439,9 +496,9 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
       }
     });
 
-    // Listen for Find & Replace in-document search matches and arrows navigation
+    // Listen for Find & Replace in-document search matches and arrows navigation (scoped to this slot)
     ref.listen<FindReplaceState>(findReplaceProvider, (previous, next) {
-      if (next.isVisible && next.matches.isNotEmpty) {
+      if (next.isVisible && next.targetSlot == widget.slot && next.matches.isNotEmpty) {
         final match = next.currentMatch;
         if (match != null) {
           _scrollToOffset(match.startOffset);
@@ -460,9 +517,12 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
 
     ref.watch(themeProvider);
     final editorFont = ref.watch(layoutProvider.select((s) => s.editorFont));
-    final isLivePreview = ref.watch(editorProvider.select((s) => s.viewMode == EditorViewMode.live));
-    final activeDocUri = ref.watch(editorProvider.select((s) => s.activeTab?.uri));
-    final activeContent = ref.watch(editorProvider.select((s) => s.activeTab?.content ?? _controller.text));
+    final isLivePreview =
+        ref.watch(editorProvider.select((s) => s.viewModeForSlot(widget.slot) == EditorViewMode.live));
+    final activeDocUri = ref.watch(editorProvider.select((s) => s.tabForSlot(widget.slot)?.uri));
+    final activeContent = ref.watch(
+      editorProvider.select((s) => s.tabForSlot(widget.slot)?.content ?? _controller.text),
+    );
     final useInterleavedAssets = isLivePreview && LiveAssetParser.hasLiveBlocks(activeContent);
     if (!useInterleavedAssets) {
       _activeSegmentController = null;
@@ -477,31 +537,44 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
         ? editorFont.previewBodyStyle(color: GruvboxColors.fg)
         : editorFont.editorStyle(color: GruvboxColors.fg);
 
-    return CallbackShortcuts(
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _focusThisSlot(),
+      child: Focus(
+        onFocusChange: (hasFocus) {
+          if (hasFocus) _focusThisSlot();
+        },
+        child: CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () {
-          if (ref.read(editorProvider).activeTab?.canUndo == true) {
-            ref.read(editorProvider.notifier).undo();
+          final slotTab = ref.read(editorProvider).tabForSlot(widget.slot);
+          if (slotTab?.canUndo == true) {
+            ref.read(editorProvider.notifier).undoForUri(slotTab!.uri);
           } else if (_undoController.value.canUndo) {
             _undoController.undo();
           }
         },
         const SingleActivator(LogicalKeyboardKey.keyY, control: true): () {
-          if (ref.read(editorProvider).activeTab?.canRedo == true) {
-            ref.read(editorProvider.notifier).redo();
+          final slotTab = ref.read(editorProvider).tabForSlot(widget.slot);
+          if (slotTab?.canRedo == true) {
+            ref.read(editorProvider.notifier).redoForUri(slotTab!.uri);
           } else if (_undoController.value.canRedo) {
             _undoController.redo();
           }
         },
         const SingleActivator(LogicalKeyboardKey.keyZ, control: true, shift: true): () {
-          if (ref.read(editorProvider).activeTab?.canRedo == true) {
-            ref.read(editorProvider.notifier).redo();
+          final slotTab = ref.read(editorProvider).tabForSlot(widget.slot);
+          if (slotTab?.canRedo == true) {
+            ref.read(editorProvider.notifier).redoForUri(slotTab!.uri);
           } else if (_undoController.value.canRedo) {
             _undoController.redo();
           }
         },
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
-          ref.read(editorProvider.notifier).saveActiveFile();
+          final slotTab = ref.read(editorProvider).tabForSlot(widget.slot);
+          if (slotTab != null) {
+            ref.read(editorProvider.notifier).saveFileByUri(slotTab.uri);
+          }
         },
         // Quick Open: Ctrl+P / Cmd+P & Ctrl+O / Cmd+O
         const SingleActivator(LogicalKeyboardKey.keyP, control: true): () {
@@ -530,31 +603,31 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
         const SingleActivator(LogicalKeyboardKey.keyB, control: true): () {
           MarkdownFormattingHelper.wrapSelection(toolbarController, '**', '**');
           if (toolbarController == _controller) {
-            ref.read(editorProvider.notifier).updateContent(_controller.text);
+            _updateSlotContent(_controller.text);
           }
         },
         const SingleActivator(LogicalKeyboardKey.keyB, meta: true): () {
           MarkdownFormattingHelper.wrapSelection(toolbarController, '**', '**');
           if (toolbarController == _controller) {
-            ref.read(editorProvider.notifier).updateContent(_controller.text);
+            _updateSlotContent(_controller.text);
           }
         },
         const SingleActivator(LogicalKeyboardKey.keyI, control: true): () {
           MarkdownFormattingHelper.wrapSelection(toolbarController, '*', '*');
           if (toolbarController == _controller) {
-            ref.read(editorProvider.notifier).updateContent(_controller.text);
+            _updateSlotContent(_controller.text);
           }
         },
         const SingleActivator(LogicalKeyboardKey.keyI, meta: true): () {
           MarkdownFormattingHelper.wrapSelection(toolbarController, '*', '*');
           if (toolbarController == _controller) {
-            ref.read(editorProvider.notifier).updateContent(_controller.text);
+            _updateSlotContent(_controller.text);
           }
         },
         const SingleActivator(LogicalKeyboardKey.keyK, control: true): () {
           MarkdownFormattingHelper.wrapSelection(toolbarController, '[', '](url)');
           if (toolbarController == _controller) {
-            ref.read(editorProvider.notifier).updateContent(_controller.text);
+            _updateSlotContent(_controller.text);
           }
         },
         // Toggle File Explorer Sidebar: Ctrl+Shift+E / Cmd+Shift+E
@@ -565,24 +638,30 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
           ref.read(layoutProvider.notifier).toggleRightPane();
         },
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
+          final slotTab = ref.read(editorProvider).tabForSlot(widget.slot);
           ref.read(findReplaceProvider.notifier).openFind(
                 replaceMode: false,
                 currentBuffer: _controller.text,
+                targetSlot: widget.slot,
+                targetUri: slotTab?.uri,
               );
         },
         const SingleActivator(LogicalKeyboardKey.keyH, control: true): () {
+          final slotTab = ref.read(editorProvider).tabForSlot(widget.slot);
           ref.read(findReplaceProvider.notifier).openFind(
                 replaceMode: true,
                 currentBuffer: _controller.text,
+                targetSlot: widget.slot,
+                targetUri: slotTab?.uri,
               );
         },
         const SingleActivator(LogicalKeyboardKey.keyS, control: true, shift: true): () {
-          final activeTab = ref.read(editorProvider).activeTab;
-          if (activeTab != null) {
+          final slotTab = ref.read(editorProvider).tabForSlot(widget.slot);
+          if (slotTab != null) {
             SnapshotManagerDialog.show(
               context,
-              fileUri: activeTab.uri,
-              fileName: activeTab.fileName,
+              fileUri: slotTab.uri,
+              fileName: slotTab.fileName,
               currentContent: _controller.text,
             );
           }
@@ -607,16 +686,16 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
             color: isZenMode ? Colors.transparent : GruvboxColors.bg,
             child: Column(
               children: [
-                // Find & Replace Docked Bar
+                // Find & Replace Docked Bar (scoped to this slot)
                 FindReplaceBar(
+                  slot: widget.slot,
                   editorController: _controller,
                   onScrollToMatch: (start, end) {
                     _scrollToOffset(start);
                   },
                 ),
-                // Typesetter's Ribbon (isolated Builder so viewInsets animation ticks
-                // never rebuild CodeEditorWidget or LiveDocumentEditor)
-                if (!isZenMode)
+                // Typesetter's Ribbon (hidden when hoisted to shared dual-pane toolbar)
+                if (!isZenMode && widget.showToolbar)
                   Builder(
                     builder: (toolbarCtx) {
                       final hideForPhoneKeyboard =
@@ -633,16 +712,18 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                   controller: toolbarController,
                                   undoController: _undoController,
                                   onSave: () {
-                                    ref.read(editorProvider.notifier).saveActiveFile();
-                                    final activeTab = ref.read(editorProvider).activeTab;
-                                    if (activeTab != null && context.mounted) {
+                                    final slotTab = ref.read(editorProvider).tabForSlot(widget.slot);
+                                    if (slotTab != null) {
+                                      ref.read(editorProvider.notifier).saveFileByUri(slotTab.uri);
+                                    }
+                                    if (slotTab != null && context.mounted) {
                                       ScaffoldMessenger.of(context).hideCurrentSnackBar();
                                       ScaffoldMessenger.of(context).showSnackBar(
                                         SnackBar(
                                           backgroundColor: GruvboxColors.bg1,
                                           duration: const Duration(seconds: 1),
                                           content: Text(
-                                            'Saved ${activeTab.fileName}',
+                                            'Saved ${slotTab.fileName}',
                                             style: TextStyle(color: GruvboxColors.green),
                                           ),
                                         ),
@@ -763,6 +844,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                           setState(() {
                                             _activeSegmentController = segCtrl;
                                           });
+                                          _notifyToolbarTarget();
                                         }
                                       },
                                       onDocumentChanged: (newFullText) {
@@ -780,7 +862,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                         _controller.grammarIssues =
                                             GrammarService.instance.analyze(newFullText);
                                         _isUpdatingFromProvider = false;
-                                        ref.read(editorProvider.notifier).updateContent(newFullText);
+                                        _updateSlotContent(newFullText);
                                       },
                                       onCursorChanged: (line, col) {
                                         if (_currentLine != line && mounted) {
@@ -788,7 +870,11 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                             _currentLine = line;
                                           });
                                         }
-                                        ref.read(editorProvider.notifier).updateCursor(line, col);
+                                        ref.read(editorProvider.notifier).updateCursorForSlot(
+                                              widget.slot,
+                                              line,
+                                              col,
+                                            );
                                       },
                                       contextMenuBuilder: (context, editableTextState) {
                                         final List<ContextMenuButtonItem> buttonItems =
@@ -930,9 +1016,8 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
               ),
 
                 // Docked Mobile Keyboard Accessory Bar on mobile / narrow screens
-                // (isolated Builder so viewInsets animation ticks only update the dismiss icon,
-                // never rebuilding the editor canvas above it)
-                if (!isZenMode)
+                // (gated by showMobileAccessoryBar so dual-pane never renders two bars)
+                if (!isZenMode && widget.showMobileAccessoryBar)
                   Builder(
                     builder: (barCtx) {
                       final isMobileDevice = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
@@ -956,6 +1041,8 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
             ),
           );
         },
+      ),
+        ),
       ),
     );
   }

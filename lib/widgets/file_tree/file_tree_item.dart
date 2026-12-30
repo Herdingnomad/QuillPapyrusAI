@@ -39,13 +39,24 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
     final node = widget.node;
     final indentLevel = widget.indentLevel;
 
-    final activeFileUri = ref.watch(editorProvider).activeFileUri;
+    final editorState = ref.watch(editorProvider);
+    final activeFileUri = editorState.activeFileUri;
     final isTextBundle = node.isTextBundle;
     final isDirectory = node.isDirectory && !isTextBundle;
     final isSelected = activeFileUri == node.uri ||
         (isTextBundle &&
             activeFileUri != null &&
             TextBundleService.bundleRootForFile(activeFileUri) == node.uri);
+    final secondaryFileUri = editorState.isDualPaneOpen
+        ? (editorState.focusedSlot == EditorPaneSlot.primary
+            ? editorState.secondaryTab?.uri
+            : editorState.primaryTab?.uri)
+        : null;
+    final isVisibleInOtherSplit = !isSelected &&
+        secondaryFileUri != null &&
+        (secondaryFileUri == node.uri ||
+            (isTextBundle &&
+                TextBundleService.bundleRootForFile(secondaryFileUri) == node.uri));
     final isFolderSelected = isDirectory && ref.watch(workspaceProvider).selectedFolderUri == node.uri;
     final isExpanded = isDirectory && ref.watch(workspaceProvider).expandedDirs.contains(node.uri);
     final isMd = node.name.toLowerCase().endsWith('.md');
@@ -71,7 +82,14 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
                 ? Border(
                     left: BorderSide(color: GruvboxColors.accent, width: 2.2),
                   )
-                : null),
+                : (isVisibleInOtherSplit
+                    ? Border(
+                        left: BorderSide(
+                          color: GruvboxColors.aqua.withValues(alpha: 0.75),
+                          width: 2.0,
+                        ),
+                      )
+                    : null)),
         borderRadius: BorderRadius.circular(5.0),
       ),
       padding: const EdgeInsets.symmetric(vertical: 4.0, horizontal: 4.0),
@@ -419,7 +437,16 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
         ),
       );
     } else {
+      final size = MediaQuery.sizeOf(context);
+      final canOpenSideBySide = size.width >= 680.0 && size.height >= 480.0;
       final docActions = <_FileItemAction>[
+        if (canOpenSideBySide)
+          _FileItemAction(
+            id: 'open_to_side',
+            label: 'Open to the Side',
+            icon: Icons.vertical_split_rounded,
+            iconColor: GruvboxColors.accent,
+          ),
         if (widget.node.isArchive) ...[
           _FileItemAction(
             id: 'open_archive',
@@ -547,7 +574,7 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
     return sections;
   }
 
-  void _handleContextMenuAction(String value, WidgetRef ref) {
+  Future<void> _handleContextMenuAction(String value, WidgetRef ref) async {
     if (!mounted) return;
     if (value == 'new_file') {
       _showCreateDialog(context, ref, isFolder: false);
@@ -577,6 +604,19 @@ class _FileTreeItemState extends ConsumerState<FileTreeItem> {
       _shareNode(context, ref, textBundleFormat: TextBundleShareFormat.textpack);
     } else if (value == 'share_textbundle_zip') {
       _shareNode(context, ref, textBundleFormat: TextBundleShareFormat.zip);
+    } else if (value == 'open_to_side') {
+      if (widget.node.isTextBundle) {
+        final mdFile = await TextBundleService.findMarkdownFile(widget.node.uri);
+        if (mdFile != null) {
+          await ref
+              .read(editorProvider.notifier)
+              .openFileInSecondary(mdFile.path, widget.node.name);
+        }
+      } else {
+        await ref
+            .read(editorProvider.notifier)
+            .openFileInSecondary(widget.node.uri, widget.node.name);
+      }
     } else if (value == 'share_textbundle_md') {
       _shareNode(context, ref, textBundleFormat: TextBundleShareFormat.markdown);
     } else if (value == 'move_to') {

@@ -11,6 +11,7 @@ import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
+import 'package:quill_papyrus_ai/services/mermaid_service.dart';
 import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/theme/app_motion.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
@@ -521,6 +522,15 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
           case 'link':
             _wrapSelection('[', '](url)');
             break;
+          case 'reference_link':
+            _insertReferenceLink();
+            break;
+          case 'expandable_section':
+            _insertExpandableSection();
+            break;
+          case 'footnote':
+            _insertFootnote();
+            break;
           case 'image':
             _pickAndInsertAttachment(context, imagesOnly: true);
             break;
@@ -535,6 +545,9 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
             break;
           case 'code_block':
             _insertCodeBlock();
+            break;
+          case 'mermaid_diagram':
+            _showMermaidTemplateDialog(context);
             break;
           case 'frontmatter':
             _showFrontMatterDialog(context);
@@ -616,6 +629,36 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
           ),
         ),
         PopupMenuItem(
+          value: 'reference_link',
+          child: Row(
+            children: [
+              Icon(Icons.bookmark_add_outlined, size: 16, color: GruvboxColors.blue),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Reference Link ([text][1])', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'footnote',
+          child: Row(
+            children: [
+              Icon(Icons.superscript_rounded, size: 16, color: GruvboxColors.purple),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Footnote ([^1])', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'expandable_section',
+          child: Row(
+            children: [
+              Icon(Icons.unfold_more_rounded, size: 16, color: GruvboxColors.green),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Expandable Section (<details>)', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
+            ],
+          ),
+        ),
+        PopupMenuItem(
           value: 'table',
           child: Row(
             children: [
@@ -632,6 +675,16 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
               Icon(Icons.integration_instructions, size: 16, color: GruvboxColors.yellow),
               const SizedBox(width: 8),
               Expanded(child: Text('Code Block (```)', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'mermaid_diagram',
+          child: Row(
+            children: [
+              Icon(Icons.account_tree_outlined, size: 16, color: GruvboxColors.aqua),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Mermaid Diagram...', style: TextStyle(color: GruvboxColors.fg, fontSize: 12.5))),
             ],
           ),
         ),
@@ -1334,6 +1387,207 @@ class _MarkdownToolbarState extends ConsumerState<MarkdownToolbar> {
 
   void _insertCodeBlock() {
     _insertText('\n```\n\n```\n');
+  }
+
+  int _nextNumberedMarker(String fullText, RegExp pattern) {
+    int maxNum = 0;
+    for (final m in pattern.allMatches(fullText)) {
+      final parsed = int.tryParse(m.group(1) ?? '');
+      if (parsed != null && parsed > maxNum) {
+        maxNum = parsed;
+      }
+    }
+    return maxNum + 1;
+  }
+
+  void _insertExpandableSection() {
+    final text = widget.controller.text;
+    final selection = widget.controller.selection;
+    final hasSelection = selection.isValid && !selection.isCollapsed;
+    final start = selection.isValid ? selection.start : text.length;
+    final end = selection.isValid ? selection.end : text.length;
+    final body = hasSelection ? text.substring(start, end) : 'Details content here...';
+
+    final leadingNewline = start > 0 && !text.substring(0, start).endsWith('\n') ? '\n\n' : '';
+    const summaryPlaceholder = 'Section title';
+    final prefix = '$leadingNewline<details>\n<summary>';
+    final snippet = '$prefix$summaryPlaceholder</summary>\n\n$body\n\n</details>\n';
+
+    final newText = text.replaceRange(start, end, snippet);
+    final titleStart = start + prefix.length;
+    widget.controller.value = TextEditingValue(
+      text: newText,
+      selection: TextSelection(
+        baseOffset: titleStart,
+        extentOffset: titleStart + summaryPlaceholder.length,
+      ),
+    );
+  }
+
+  void _insertFootnote() {
+    final text = widget.controller.text;
+    final docText = ref.read(editorProvider).activeTab?.content ?? text;
+    final nextNum = _nextNumberedMarker(docText, RegExp(r'\[\^(\d+)\]'));
+    final selection = widget.controller.selection;
+    final insertAt = selection.isValid ? selection.end : text.length;
+
+    final marker = '[^$nextNum]';
+    final withMarker = text.replaceRange(insertAt, insertAt, marker);
+
+    const defPlaceholder = 'Footnote text';
+    final separator = withMarker.endsWith('\n\n')
+        ? ''
+        : (withMarker.endsWith('\n') ? '\n' : '\n\n');
+    final defPrefix = '$separator[^$nextNum]: ';
+    final newText = '$withMarker$defPrefix$defPlaceholder\n';
+    final placeholderStart = withMarker.length + defPrefix.length;
+
+    widget.controller.value = TextEditingValue(
+      text: newText,
+      selection: TextSelection(
+        baseOffset: placeholderStart,
+        extentOffset: placeholderStart + defPlaceholder.length,
+      ),
+    );
+  }
+
+  void _insertReferenceLink() {
+    final text = widget.controller.text;
+    final docText = ref.read(editorProvider).activeTab?.content ?? text;
+    final nextRef = _nextNumberedMarker(
+      docText,
+      RegExp(r'^\s*\[(\d+)\]:', multiLine: true),
+    );
+    final selection = widget.controller.selection;
+    final hasSelection = selection.isValid && !selection.isCollapsed;
+    final start = selection.isValid ? selection.start : text.length;
+    final end = selection.isValid ? selection.end : text.length;
+
+    const labelPlaceholder = 'link text';
+    const urlPlaceholder = 'https://example.com';
+    final label = hasSelection ? text.substring(start, end) : labelPlaceholder;
+    final inlineRef = '[$label][$nextRef]';
+    final withInline = text.replaceRange(start, end, inlineRef);
+
+    final separator = withInline.endsWith('\n\n')
+        ? ''
+        : (withInline.endsWith('\n') ? '\n' : '\n\n');
+    final defPrefix = '$separator[$nextRef]: ';
+    final newText = '$withInline$defPrefix$urlPlaceholder\n';
+
+    if (hasSelection) {
+      final urlStart = withInline.length + defPrefix.length;
+      widget.controller.value = TextEditingValue(
+        text: newText,
+        selection: TextSelection(
+          baseOffset: urlStart,
+          extentOffset: urlStart + urlPlaceholder.length,
+        ),
+      );
+    } else {
+      final labelStart = start + 1;
+      widget.controller.value = TextEditingValue(
+        text: newText,
+        selection: TextSelection(
+          baseOffset: labelStart,
+          extentOffset: labelStart + labelPlaceholder.length,
+        ),
+      );
+    }
+  }
+
+  void _showMermaidTemplateDialog(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: GruvboxColors.bg1,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: GruvboxColors.hairlineBorder),
+        ),
+        title: Row(
+          children: [
+            Icon(Icons.account_tree_outlined, size: 18, color: GruvboxColors.accent),
+            const SizedBox(width: 8),
+            Text(
+              'Insert Mermaid Diagram',
+              style: AppTypography.sectionTitle(GruvboxColors.fg, fontSize: 16),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: MermaidService.templates.map((tpl) {
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Material(
+                    color: GruvboxColors.bgHard.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(8),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () {
+                        Navigator.of(dialogCtx).pop();
+                        _insertText('\n${tpl.fencedMarkdown}\n');
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 30,
+                              height: 30,
+                              decoration: BoxDecoration(
+                                color: GruvboxColors.accent.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(tpl.icon, size: 16, color: GruvboxColors.accent),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    tpl.title,
+                                    style: AppTypography.uiLabel(
+                                      GruvboxColors.fg,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    tpl.subtitle,
+                                    style: AppTypography.uiLabel(
+                                      GruvboxColors.fgMuted,
+                                      fontSize: 11.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(Icons.add_rounded, size: 16, color: GruvboxColors.fgMuted),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: Text('Cancel', style: TextStyle(color: GruvboxColors.fgMuted)),
+          ),
+        ],
+      ),
+    );
   }
 
   void _insertTable() {

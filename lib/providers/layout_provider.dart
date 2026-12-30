@@ -33,6 +33,7 @@ class LayoutState with Equatable {
   final bool isReadableLineLength;
   final EditorFontFamily editorFont;
   final PaperGrainIntensity paperGrain;
+  final double dualPaneSplitRatio;
 
   const LayoutState({
     this.isLeftPaneVisible = true,
@@ -43,6 +44,7 @@ class LayoutState with Equatable {
     this.isReadableLineLength = false,
     this.editorFont = EditorFontFamily.literaryProse,
     this.paperGrain = PaperGrainIntensity.medium,
+    this.dualPaneSplitRatio = LayoutNotifier.defaultDualPaneSplitRatio,
   });
 
   bool get isFocusMode => !isLeftPaneVisible && !isRightPaneVisible && !isZenMode;
@@ -56,6 +58,7 @@ class LayoutState with Equatable {
     bool? isReadableLineLength,
     EditorFontFamily? editorFont,
     PaperGrainIntensity? paperGrain,
+    double? dualPaneSplitRatio,
   }) {
     return LayoutState(
       isLeftPaneVisible: isLeftPaneVisible ?? this.isLeftPaneVisible,
@@ -66,6 +69,7 @@ class LayoutState with Equatable {
       isReadableLineLength: isReadableLineLength ?? this.isReadableLineLength,
       editorFont: editorFont ?? this.editorFont,
       paperGrain: paperGrain ?? this.paperGrain,
+      dualPaneSplitRatio: dualPaneSplitRatio ?? this.dualPaneSplitRatio,
     );
   }
 
@@ -79,6 +83,7 @@ class LayoutState with Equatable {
         isReadableLineLength,
         editorFont,
         paperGrain,
+        dualPaneSplitRatio,
       ];
 }
 
@@ -89,9 +94,15 @@ class LayoutNotifier extends StateNotifier<LayoutState> {
   static const double maxLeftWidth = 640.0;
   static const double minRightWidth = 180.0;
   static const double maxRightWidth = 760.0;
+  static const double defaultDualPaneSplitRatio = 0.5;
+  static const double minDualPaneSplitRatio = 0.25;
+  static const double maxDualPaneSplitRatio = 0.75;
 
   bool _preZenLeftVisible = true;
   bool _preZenRightVisible = false;
+  bool _hasSavedDualSidebarState = false;
+  bool _preDualLeftVisible = true;
+  bool _preDualRightVisible = false;
 
   LayoutNotifier() : super(const LayoutState()) {
     _loadPersistedSettings();
@@ -104,6 +115,7 @@ class LayoutNotifier extends StateNotifier<LayoutState> {
       final readableStr = await DatabaseService.instance.getSetting('readable_line_length');
       final fontStr = await DatabaseService.instance.getSetting('editor_font_family');
       final grainStr = await DatabaseService.instance.getSetting('paper_grain_intensity');
+      final splitRatioStr = await DatabaseService.instance.getSetting('dual_pane_split_ratio');
 
       double? leftW = leftWidthStr != null ? double.tryParse(leftWidthStr) : null;
       double? rightW = rightWidthStr != null ? double.tryParse(rightWidthStr) : null;
@@ -127,14 +139,23 @@ class LayoutNotifier extends StateNotifier<LayoutState> {
       final bool? persistedReadable = readableStr == null ? null : (readableStr == 'true');
       final persistedFont = fontStr != null ? EditorFontFamily.fromId(fontStr) : null;
       final persistedGrain = grainStr != null ? PaperGrainIntensity.fromId(grainStr) : null;
+      final persistedSplitRatio =
+          splitRatioStr != null ? double.tryParse(splitRatioStr) : null;
 
-      if (leftW != null || rightW != null || persistedReadable != null || persistedFont != null || persistedGrain != null) {
+      if (leftW != null ||
+          rightW != null ||
+          persistedReadable != null ||
+          persistedFont != null ||
+          persistedGrain != null ||
+          persistedSplitRatio != null) {
         state = state.copyWith(
           leftPaneWidth: leftW?.clamp(minLeftWidth, maxLeftWidth),
           rightPaneWidth: rightW?.clamp(minRightWidth, maxRightWidth),
           isReadableLineLength: persistedReadable,
           editorFont: persistedFont,
           paperGrain: persistedGrain,
+          dualPaneSplitRatio:
+              persistedSplitRatio?.clamp(minDualPaneSplitRatio, maxDualPaneSplitRatio),
         );
       }
     } catch (_) {}
@@ -167,19 +188,70 @@ class LayoutNotifier extends StateNotifier<LayoutState> {
   }
 
   void toggleLeftPane() {
+    _hasSavedDualSidebarState = false;
     state = state.copyWith(isLeftPaneVisible: !state.isLeftPaneVisible);
   }
 
   void toggleRightPane() {
+    _hasSavedDualSidebarState = false;
     state = state.copyWith(isRightPaneVisible: !state.isRightPaneVisible);
   }
 
   void setLeftPaneVisible(bool visible) {
+    _hasSavedDualSidebarState = false;
     state = state.copyWith(isLeftPaneVisible: visible);
   }
 
   void setRightPaneVisible(bool visible) {
+    _hasSavedDualSidebarState = false;
     state = state.copyWith(isRightPaneVisible: visible);
+  }
+
+  /// Automatically collapses open sidebars when entering dual-pane split on
+  /// medium-width screens (680–1100dp), saving prior visibility so it restores on exit.
+  void collapseSidebarsForDualPane() {
+    if (state.isZenMode) return;
+    if (!state.isLeftPaneVisible && !state.isRightPaneVisible) return;
+    if (!_hasSavedDualSidebarState) {
+      _preDualLeftVisible = state.isLeftPaneVisible;
+      _preDualRightVisible = state.isRightPaneVisible;
+      _hasSavedDualSidebarState = true;
+    }
+    state = state.copyWith(
+      isLeftPaneVisible: false,
+      isRightPaneVisible: false,
+    );
+  }
+
+  /// Restores sidebars that were automatically collapsed for dual-pane split,
+  /// unless the user manually toggled them or entered Zen Mode.
+  void restoreSidebarsAfterDualPane() {
+    if (!_hasSavedDualSidebarState) return;
+    _hasSavedDualSidebarState = false;
+    if (state.isZenMode) return;
+    state = state.copyWith(
+      isLeftPaneVisible: _preDualLeftVisible,
+      isRightPaneVisible: _preDualRightVisible,
+    );
+  }
+
+  void updateDualPaneSplitRatio(double ratio) {
+    final clamped = ratio.clamp(minDualPaneSplitRatio, maxDualPaneSplitRatio);
+    state = state.copyWith(dualPaneSplitRatio: clamped);
+  }
+
+  Future<void> persistDualPaneSplitRatio() async {
+    try {
+      await DatabaseService.instance.setSetting(
+        'dual_pane_split_ratio',
+        state.dualPaneSplitRatio.toString(),
+      );
+    } catch (_) {}
+  }
+
+  void resetDualPaneSplitRatio() {
+    state = state.copyWith(dualPaneSplitRatio: defaultDualPaneSplitRatio);
+    persistDualPaneSplitRatio();
   }
 
   void toggleReadableLineLength() {

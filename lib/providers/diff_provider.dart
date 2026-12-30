@@ -48,6 +48,14 @@ class DiffNotifier extends StateNotifier<DiffState> {
     final editor = _ref.read(editorProvider);
     if (editor.activeTab?.uri == targetUri) return true;
 
+    // If the target file is already visible in one of the dual panes, focus that pane
+    // rather than replacing the focused pane's document.
+    final visibleSlot = editor.slotForUri(targetUri);
+    if (visibleSlot != null) {
+      _ref.read(editorProvider.notifier).setFocusedSlot(visibleSlot);
+      return true;
+    }
+
     final idx = editor.tabs.indexWhere((t) => t.uri == targetUri);
     if (idx == -1) return false;
 
@@ -77,24 +85,26 @@ class DiffNotifier extends StateNotifier<DiffState> {
         proposal.selectionEnd,
         proposal.proposedText,
       );
-      _ref.read(editorProvider.notifier).updateContent(updatedContent);
+      _ref.read(editorProvider.notifier).updateContentForUri(activeTab.uri, updatedContent);
       if (proposal.proposedText.isNotEmpty) {
         _ref.read(editorProvider.notifier).highlightRange(
           offset: proposal.selectionStart,
           length: proposal.proposedText.length,
           isReplacement: true,
+          targetSlot: _ref.read(editorProvider).slotForUri(activeTab.uri),
         );
       }
     } else {
       // Fallback: replace target substring if range shifted
       final fallbackIdx = content.indexOf(proposal.originalText);
       final updatedContent = content.replaceFirst(proposal.originalText, proposal.proposedText);
-      _ref.read(editorProvider.notifier).updateContent(updatedContent);
+      _ref.read(editorProvider.notifier).updateContentForUri(activeTab.uri, updatedContent);
       if (fallbackIdx != -1 && proposal.proposedText.isNotEmpty) {
         _ref.read(editorProvider.notifier).highlightRange(
           offset: fallbackIdx,
           length: proposal.proposedText.length,
           isReplacement: true,
+          targetSlot: _ref.read(editorProvider).slotForUri(activeTab.uri),
         );
       }
     }
@@ -127,7 +137,7 @@ class DiffNotifier extends StateNotifier<DiffState> {
     final insertion = '$prefix${proposal.proposedText}\n';
 
     final updatedContent = content.replaceRange(insertPos, insertPos, insertion);
-    _ref.read(editorProvider.notifier).updateContent(updatedContent);
+    _ref.read(editorProvider.notifier).updateContentForUri(activeTab.uri, updatedContent);
 
     clearProposal();
   }

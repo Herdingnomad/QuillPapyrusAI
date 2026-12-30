@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/theme/app_motion.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
+import 'package:quill_papyrus_ai/widgets/common/pane_resize_divider.dart';
 import 'package:quill_papyrus_ai/widgets/common/tactile_pressable.dart';
 
 class ThreePaneLayout extends ConsumerStatefulWidget {
@@ -27,6 +29,7 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
   static const Duration _animationDuration = AppMotion.paneTransition;
   static const Curve _animationCurve = AppMotion.snappyEaseOut;
   static const double _minCenterPx = 280.0;
+  static const double _minDualCenterPx = 560.0;
 
   bool _isDraggingLeft = false;
   bool _isDraggingRight = false;
@@ -41,10 +44,18 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
   Widget build(BuildContext context) {
     ref.watch(themeProvider);
     final layoutState = ref.watch(layoutProvider);
+    final isDualPaneOpen = ref.watch(editorProvider.select((s) => s.isDualPaneOpen));
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final totalWidth = constraints.maxWidth;
+        final mediaSize = MediaQuery.sizeOf(context);
+        final isDualEligible = isDualPaneOpen &&
+            mediaSize.width >= 680.0 &&
+            mediaSize.height >= 480.0;
+        final effectiveMinCenterPx = isDualEligible
+            ? _minDualCenterPx.clamp(_minCenterPx, totalWidth)
+            : _minCenterPx;
 
         const minLeftPx = LayoutNotifier.minLeftWidth;
         const minRightPx = LayoutNotifier.minRightWidth;
@@ -68,7 +79,8 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
             ? 10.0
             : (layoutState.isZenMode ? 0.0 : 24.0);
         final double availableForSidebars =
-            (totalWidth - leftChrome - rightChrome - _minCenterPx).clamp(0.0, totalWidth);
+            (totalWidth - leftChrome - rightChrome - effectiveMinCenterPx)
+                .clamp(0.0, totalWidth);
 
         // On compact 3-pane screens (e.g. 650–850dp tablets/foldables), compress
         // open sidebars proportionally so the center pane always retains generous space.
@@ -165,7 +177,7 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
 
             // Left Ergonomic Resize Divider (10px hit target, quiet architectural seam)
             if (layoutState.isLeftPaneVisible)
-              _PaneResizeDivider(
+              PaneResizeDivider(
                 isDragging: _isDraggingLeft,
                 onDoubleTap: () => ref.read(layoutProvider.notifier).resetLeftWidth(),
                 onDragStart: (_) {
@@ -212,7 +224,7 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
 
             // Right Ergonomic Resize Divider
             if (layoutState.isRightPaneVisible)
-              _PaneResizeDivider(
+              PaneResizeDivider(
                 isDragging: _isDraggingRight,
                 onDoubleTap: () => ref.read(layoutProvider.notifier).resetRightWidth(),
                 onDragStart: (_) {
@@ -312,83 +324,6 @@ class _ThreePaneLayoutState extends ConsumerState<ThreePaneLayout> {
           ],
         );
       },
-    );
-  }
-}
-
-/// Quiet architectural seam between panes. Sits almost invisible at rest as a warm
-/// tone-step hairline, revealing a crisp burnished capsule only on hover or drag.
-class _PaneResizeDivider extends StatefulWidget {
-  final bool isDragging;
-  final void Function(DragStartDetails) onDragStart;
-  final void Function(DragUpdateDetails) onDragUpdate;
-  final void Function(DragEndDetails) onDragEnd;
-  final VoidCallback onDragCancel;
-  final VoidCallback onDoubleTap;
-
-  const _PaneResizeDivider({
-    required this.isDragging,
-    required this.onDragStart,
-    required this.onDragUpdate,
-    required this.onDragEnd,
-    required this.onDragCancel,
-    required this.onDoubleTap,
-  });
-
-  @override
-  State<_PaneResizeDivider> createState() => _PaneResizeDividerState();
-}
-
-class _PaneResizeDividerState extends State<_PaneResizeDivider> {
-  bool _isHovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    Theme.of(context);
-    final active = _isHovered || widget.isDragging;
-
-    return MouseRegion(
-      cursor: SystemMouseCursors.resizeLeftRight,
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onDoubleTap: widget.onDoubleTap,
-        onHorizontalDragStart: widget.onDragStart,
-        onHorizontalDragUpdate: widget.onDragUpdate,
-        onHorizontalDragEnd: widget.onDragEnd,
-        onHorizontalDragCancel: widget.onDragCancel,
-        child: Tooltip(
-          message: 'Drag to adjust width • Double-click to reset',
-          waitDuration: const Duration(milliseconds: 650),
-          child: SizedBox(
-            width: 10.0,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 140),
-                  curve: AppMotion.snappyEaseOut,
-                  width: active ? 2.0 : 0.75,
-                  color: active ? GruvboxColors.accent : GruvboxColors.subtleDivider,
-                ),
-                AnimatedOpacity(
-                  duration: const Duration(milliseconds: 140),
-                  opacity: active ? 1.0 : 0.0,
-                  child: Container(
-                    width: 4.0,
-                    height: 32.0,
-                    decoration: BoxDecoration(
-                      color: GruvboxColors.accent,
-                      borderRadius: BorderRadius.circular(2.0),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
