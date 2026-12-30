@@ -17,7 +17,7 @@ android {
     defaultConfig {
         applicationId = "com.jessiejensen.quill_papyrus_ai"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }

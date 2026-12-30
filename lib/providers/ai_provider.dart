@@ -6,6 +6,7 @@ import 'package:quill_papyrus_ai/models/chat.dart';
 import 'package:quill_papyrus_ai/services/ai_service.dart';
 import 'package:quill_papyrus_ai/services/database_service.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
+import 'package:quill_papyrus_ai/services/secure_secret_service.dart';
 import 'package:quill_papyrus_ai/services/workspace_tool_executor.dart';
 import 'package:uuid/uuid.dart';
 
@@ -90,10 +91,17 @@ final aiProvider = StateNotifierProvider<AiNotifier, AiState>((ref) {
 
 class AiNotifier extends StateNotifier<AiState> {
   final AiService _aiService;
-  final DatabaseService _dbService = DatabaseService.instance;
+  final DatabaseService _dbService;
+  final SecureSecretService _secretService;
   final Uuid _uuid = const Uuid();
 
-  AiNotifier(this._aiService) : super(const AiState()) {
+  AiNotifier(
+    this._aiService, {
+    DatabaseService? dbService,
+    SecureSecretService? secretService,
+  })  : _dbService = dbService ?? DatabaseService.instance,
+        _secretService = secretService ?? SecureSecretService.instance,
+        super(const AiState()) {
     initChats();
   }
 
@@ -165,12 +173,40 @@ class AiNotifier extends StateNotifier<AiState> {
 
       final lmEnabledStr = await _dbService.getSetting('lm_studio_enabled');
       final lmUrlStr = await _dbService.getSetting('lm_studio_base_url');
-      final lmKeyStr = await _dbService.getSetting('lm_studio_api_key');
+      final legacyLmKeyStr = await _dbService.getSetting('lm_studio_api_key');
       final lmModelStr = await _dbService.getSetting('lm_studio_model_id');
       final savedEndpointsJson = await _dbService.getSetting('saved_openai_endpoints');
-      if (!mounted) return;
 
-      final savedEndpoints = SavedEndpointProfile.decodeList(savedEndpointsJson);
+      // Load active API key from platform secure storage and migrate any legacy plaintext SQLite value.
+      var lmKeyStr = await _secretService.read(SecureSecretService.lmStudioApiKey);
+      if (legacyLmKeyStr != null && legacyLmKeyStr.trim().isNotEmpty) {
+        if (lmKeyStr == null || lmKeyStr.trim().isEmpty) {
+          lmKeyStr = legacyLmKeyStr.trim();
+          await _secretService.write(SecureSecretService.lmStudioApiKey, lmKeyStr);
+        }
+        await _dbService.setSetting('lm_studio_api_key', '');
+      }
+
+      // Hydrate saved endpoint API keys from secure storage and scrub any legacy plaintext keys from SQLite.
+      final rawEndpoints = SavedEndpointProfile.decodeList(savedEndpointsJson);
+      final savedEndpoints = <SavedEndpointProfile>[];
+      var scrubLegacyEndpointKeys = false;
+      for (final profile in rawEndpoints) {
+        final secretKey = SecureSecretService.endpointApiKey(profile.id);
+        var resolvedKey = await _secretService.read(secretKey) ?? '';
+        if (profile.apiKey.trim().isNotEmpty) {
+          scrubLegacyEndpointKeys = true;
+          if (resolvedKey.trim().isEmpty) {
+            resolvedKey = profile.apiKey.trim();
+            await _secretService.write(secretKey, resolvedKey);
+          }
+        }
+        savedEndpoints.add(profile.copyWith(apiKey: resolvedKey));
+      }
+      if (scrubLegacyEndpointKeys) {
+        await _persistStrippedEndpoints(savedEndpoints);
+      }
+      if (!mounted) return;
 
       final restoredConfig = state.config.copyWith(
         modelType: defType,
@@ -352,7 +388,8 @@ class AiNotifier extends StateNotifier<AiState> {
 
     await _dbService.setSetting('lm_studio_enabled', enabled.toString());
     await _dbService.setSetting('lm_studio_base_url', normalizedUrl);
-    await _dbService.setSetting('lm_studio_api_key', apiKey.trim());
+    await _dbService.setSetting('lm_studio_api_key', '');
+    await _secretService.write(SecureSecretService.lmStudioApiKey, apiKey.trim());
     await _dbService.setSetting('lm_studio_model_id', modelId.trim());
 
     if (!mounted) {
@@ -414,10 +451,11 @@ class AiNotifier extends StateNotifier<AiState> {
       updated.add(profile);
     }
 
-    await _dbService.setSetting(
-      'saved_openai_endpoints',
-      SavedEndpointProfile.encodeList(updated),
+    await _secretService.write(
+      SecureSecretService.endpointApiKey(profile.id),
+      profile.apiKey,
     );
+    await _persistStrippedEndpoints(updated);
     if (mounted) {
       state = state.copyWith(savedEndpoints: updated);
     }
@@ -427,13 +465,19 @@ class AiNotifier extends StateNotifier<AiState> {
   /// Removes a saved OpenAI-compatible server profile by ID.
   Future<void> deleteEndpointProfile(String id) async {
     final updated = state.savedEndpoints.where((p) => p.id != id).toList();
-    await _dbService.setSetting(
-      'saved_openai_endpoints',
-      SavedEndpointProfile.encodeList(updated),
-    );
+    await _secretService.delete(SecureSecretService.endpointApiKey(id));
+    await _persistStrippedEndpoints(updated);
     if (mounted) {
       state = state.copyWith(savedEndpoints: updated);
     }
+  }
+
+  Future<void> _persistStrippedEndpoints(List<SavedEndpointProfile> profiles) {
+    final stripped = profiles.map((p) => p.copyWith(apiKey: '')).toList();
+    return _dbService.setSetting(
+      'saved_openai_endpoints',
+      SavedEndpointProfile.encodeList(stripped),
+    );
   }
 
   /// Activates a saved endpoint profile and immediately tests/connects to it.

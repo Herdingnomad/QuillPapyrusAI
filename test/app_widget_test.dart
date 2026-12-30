@@ -192,6 +192,35 @@ void main() {
       expect(find.byTooltip('Show Files Explorer (Ctrl+B) • Click or drag to open'), findsNothing);
       expect(find.byTooltip('Show AI Assistant & Sidecar (Ctrl+J) • Click or drag to open'), findsNothing);
     });
+
+    testWidgets('SinglePaneNav keeps floating bottom nav bar above edge-to-edge system bottom insets', (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: Size(412, 915),
+                padding: EdgeInsets.only(top: 36, bottom: 24),
+              ),
+              child: SinglePaneNav(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final navBarFinder = find.byType(BottomNavigationBar);
+      expect(navBarFinder, findsOneWidget);
+
+      final navRect = tester.getRect(navBarFinder);
+      // Floating bottom bar must sit strictly above the 24px bottom gesture inset (+ 12px margin)
+      expect(navRect.bottom, lessThanOrEqualTo(915 - 24));
+    });
   });
 }
 

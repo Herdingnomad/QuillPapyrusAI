@@ -164,9 +164,19 @@ Observed the pasture ridge at dawn.''';
       }
       await flushRealIo();
 
+      Future<void> waitForFileExists(File target) async {
+        for (int i = 0; i < 40; i++) {
+          if (target.existsSync()) return;
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
       expect(fakePicker.callCount, 1);
+      final copiedSketch = File(p.join(vaultDir.path, 'Assets', 'Images', 'sketch.png'));
+      await waitForFileExists(copiedSketch);
       expect(
-        File(p.join(vaultDir.path, 'Assets', 'Images', 'sketch.png')).existsSync(),
+        copiedSketch.existsSync(),
         isTrue,
         reason: 'Attachment should have been copied into Assets/Images',
       );

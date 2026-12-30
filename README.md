@@ -24,7 +24,7 @@ Most modern "AI writing" apps are thin wrappers around cloud APIs: they require 
 * **Android (Mobile, Foldables, Tablets & Samsung DeX):** Powered directly by **Google LiteRT-LM** (`com.google.ai.edge.litertlm:litertlm-android:0.21.0` + native `LiteRtLmBridge.kt`) running `.litertlm` / `.task` bundles with **Auto GPU → CPU** backend switching, OpenCL GPU / XNNPACK CPU acceleration, native Gemma 4 turn formatting, and streaming multimodal (vision/audio) support.
 * **Windows & Linux Desktop (Ubuntu / Linux Mint):** Powered by local `llama-server` (Vulkan / CUDA / AVX2) or any **OpenAI-compatible endpoint** (LM Studio, Ollama, `llama-server` over localhost, LAN, or Tailscale) running `.gguf` weights.
 * 🚫 **No subscriptions or accounts:** Completely free and open-source.
-* 🔒 **Local-first privacy:** Runs 100% on-device with zero telemetry or cloud accounts; optional OpenAI-compatible LAN/Tailscale endpoints stay strictly on your own machines.
+* 🔒 **Local-first privacy:** Runs on-device with zero telemetry or cloud accounts. Core writing, search, and AI features work fully offline; optional OpenAI-compatible LAN/Tailscale endpoints are only contacted when you configure them.
 * ⚡ **Private Document Intelligence:** Your prose, notes, journals, and manuscripts stay under your control.
 
 ---
@@ -66,6 +66,9 @@ Most modern "AI writing" apps are thin wrappers around cloud APIs: they require 
   * Run the companion [`scripts/ingest.py`](scripts/ingest.py) pipeline with **Gemma 4 E2B** to detect and crop hand-drawn artwork bounding boxes (`[ymin, xmin, ymax, xmax]`) from Kindle Scribe or paper journal pages while transcribing handwritten notes into Markdown.
   * In-app PDF reading and side-by-side `SourceOcrCard` reference preview.
 * **📁 Android Storage Access Framework (SAF) & Windows Filesystem:** Open and edit standard Markdown directories on device storage or SD cards without proprietary file silos or database lock-in.
+* **Offline Mermaid Diagrams & Side-by-Side Editor:** Fenced ```` ```mermaid ```` blocks render natively in Live, Split, and Preview modes with pure-Dart `mermaid_flutter` (no WebView, no network), and a dual-pane editor lets you work on two documents at once.
+* **Sharing & Quick Capture:** Share `.md`, `.textpack`, and `.zip` files natively, and capture notes from the Android home-screen Quick Note widget, notification, or launcher shortcut.
+* **Privacy & Network Policy:** No telemetry, no accounts, and no built-in cloud AI. The app declares the Android `INTERNET` permission and allows cleartext HTTP solely so you can reach your own LAN, localhost, or Tailscale model servers; nothing is sent anywhere you did not configure.
 
 ---
 
@@ -171,7 +174,7 @@ Because the application is local-first with zero cloud accounts or built-in mode
 * Visual Studio with C++ Desktop Development tools (if building for Windows)
 * Linux GTK3/SQLite/GStreamer dev packages (if building on Ubuntu / Linux Mint):
   ```bash
-  sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libsqlite3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev zenity
+  sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libsecret-1-dev libsqlite3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev zenity
   ```
 
 ### Quickstart
@@ -206,13 +209,13 @@ build/app/outputs/flutter-apk/app-release.apk
 
 ## 🧪 Testing & Quality Checks
 
-Run the 30 automated test suites with Flutter:
+Run the 43 automated test suites with Flutter:
 
 ```bash
 # Static analysis and linting
 flutter analyze
 
-# Run all 30 unit, widget, and service test suites
+# Run all 43 unit, widget, and service test suites
 flutter test --no-pub
 
 # Run specific targeted service tests

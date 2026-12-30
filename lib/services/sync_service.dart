@@ -11,7 +11,6 @@ class SyncService {
   SyncService._();
   static final SyncService instance = SyncService._();
 
-  static const String defaultWindowsSyncPath = r'C:\Users\jessi\OneDrive\Autosync\Journal-Log';
   static const String primaryAndroidSyncPath = '/storage/emulated/0/Autosync/Journal-Log';
   static const String fallbackAndroidSyncPath = '/storage/emulated/0/Documents/Journal-Log';
   static const String defaultAndroidSyncPath = primaryAndroidSyncPath;
@@ -46,7 +45,7 @@ class SyncService {
     if (userProfile != null && userProfile.isNotEmpty) {
       return p.join(userProfile, 'OneDrive', 'Autosync', 'Journal-Log');
     }
-    return defaultWindowsSyncPath;
+    return p.join(Directory.current.path, 'Journal-Log');
   }
 
   String get effectiveSyncPath {
@@ -91,8 +90,9 @@ class SyncService {
         if (userProfile != null && userProfile.isNotEmpty) ...[
           p.join(userProfile, 'OneDrive', 'Autosync', 'Journal-Log'),
           p.join(userProfile, 'OneDrive', 'Documents', 'Journal-Log'),
+          p.join(userProfile, 'Documents', 'QuillPapyrus', 'Journal-Log'),
+          p.join(userProfile, 'Documents', 'Journal-Log'),
         ],
-        defaultWindowsSyncPath,
       };
       for (final c in candidates) {
         if (Directory(c).existsSync()) paths.add(c);

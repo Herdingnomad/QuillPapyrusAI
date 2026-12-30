@@ -6,10 +6,10 @@ Thank you for your interest in contributing to **Quill & Papyrus AI**! We welcom
 
 ## Core Guiding Principles
 
-1. **Strictly Air-Gapped & Offline-First:**
-   Quill & Papyrus AI will **never** send document data, telemetry, or user queries to external cloud endpoints. Any proposed feature must work completely offline without internet connectivity.
+1. **Local-First & Privacy-Respecting (ADR-0003):**
+   Quill & Papyrus AI sends no telemetry and requires no accounts. Core features must work fully offline. Network access is allowed only for features the user configures or starts (for example a LAN, localhost or Tailscale OpenAI-compatible model server). Never send document content, prompts or API keys anywhere the user did not choose.
 2. **Local AI Independence:**
-   Inference is executed strictly on the device using native `llama.cpp` C++ binaries and local `.gguf` weights.
+   Inference runs on hardware you control: LiteRT-LM (`.litertlm` / `.task`) on Android, and a local `llama-server` (`.gguf`) or a user-supplied OpenAI-compatible endpoint (LM Studio, Ollama, LAN, Tailscale) on Windows and Linux. A deterministic offline fallback must keep working when no model is loaded.
 3. **Respect System Resources:**
    Mobile hardware has strict RAM, thermals, and battery constraints. AI pipelines should properly manage controller lifecycles and avoid memory leaks.
 
@@ -44,7 +44,7 @@ Thank you for your interest in contributing to **Quill & Papyrus AI**! We welcom
    ```bash
    flutter run
    ```
-   > **Note:** For testing on-device LLM inference with Vulkan GPU acceleration, a physical Android device with at least 6 GB RAM is recommended.
+   > **Note:** For testing on-device LLM inference with GPU acceleration (LiteRT-LM), a physical Android device with at least 6 GB RAM is recommended.
 
 ---
 
@@ -55,7 +55,7 @@ lib/
 ├── models/         # Data structures (Chat, Message, DocumentNode, AiModelConfig)
 ├── providers/      # Riverpod state notifiers (Workspace, Editor, AI)
 ├── services/       # Core business & native services
-│   ├── ai_service.dart          # Native llama.cpp GGUF loader & inference stream
+│   ├── ai_service.dart          # LiteRT-LM (Android) / llama-server & OpenAI-compatible (desktop) inference
 │   ├── rag_service.dart         # Heading-aware document context extraction
 │   ├── indexer_service.dart     # SQLite full-text search & workspace indexing
 │   ├── saf_storage_service.dart # Android Storage Access Framework bridge

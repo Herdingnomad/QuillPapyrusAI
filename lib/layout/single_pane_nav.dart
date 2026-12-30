@@ -294,70 +294,77 @@ class _SinglePaneNavState extends ConsumerState<SinglePaneNav> {
       // max(viewInsets.bottom, bottomNavHeight) without a frame-1 downward snap.
       bottomNavigationBar: isZen
           ? null
-          : RepaintBoundary(
-              child: Container(
-              margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: AppMaterials.paperSheetShadows(
-                  isDark: GruvboxColors.activeTheme.isDark,
-                  elevationScale: 1.1,
-                ),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(20),
-                child: FrostedChrome(
-                  backgroundColor: GruvboxColors.bgHard.withValues(alpha: 0.92),
-                  blur: 22.0,
-                  border: Border.all(
-                    color: GruvboxColors.hairlineBorder,
-                    width: 0.75,
-                  ),
-                  child: Theme(
-                    data: Theme.of(context).copyWith(
-                      splashColor: Colors.transparent,
-                      highlightColor: Colors.transparent,
+          : SafeArea(
+              top: false,
+              child: RepaintBoundary(
+                child: Container(
+                  margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: AppMaterials.paperSheetShadows(
+                      isDark: GruvboxColors.activeTheme.isDark,
+                      elevationScale: 1.1,
                     ),
-                    child: BottomNavigationBar(
-                      currentIndex: _currentIndex,
-                      backgroundColor: Colors.transparent,
-                      elevation: 0,
-                      selectedItemColor: GruvboxColors.accent,
-                      unselectedItemColor: GruvboxColors.fgMuted,
-                      selectedLabelStyle: AppTypography.uiLabel(
-                        GruvboxColors.accent,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: FrostedChrome(
+                      backgroundColor: GruvboxColors.bgHard.withValues(alpha: 0.92),
+                      blur: 22.0,
+                      border: Border.all(
+                        color: GruvboxColors.hairlineBorder,
+                        width: 0.75,
                       ),
-                      unselectedLabelStyle: AppTypography.uiLabel(
-                        GruvboxColors.fgMuted,
-                        fontSize: 11.5,
+                      child: MediaQuery.removePadding(
+                        context: context,
+                        removeBottom: true,
+                        child: Theme(
+                          data: Theme.of(context).copyWith(
+                            splashColor: Colors.transparent,
+                            highlightColor: Colors.transparent,
+                          ),
+                          child: BottomNavigationBar(
+                            currentIndex: _currentIndex,
+                            backgroundColor: Colors.transparent,
+                            elevation: 0,
+                            selectedItemColor: GruvboxColors.accent,
+                            unselectedItemColor: GruvboxColors.fgMuted,
+                            selectedLabelStyle: AppTypography.uiLabel(
+                              GruvboxColors.accent,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            unselectedLabelStyle: AppTypography.uiLabel(
+                              GruvboxColors.fgMuted,
+                              fontSize: 11.5,
+                            ),
+                            type: BottomNavigationBarType.fixed,
+                            onTap: _goToPage,
+                            items: [
+                              const BottomNavigationBarItem(
+                                icon: Icon(Icons.folder_outlined, size: 20),
+                                activeIcon: Icon(Icons.folder_rounded, size: 20),
+                                label: 'Files',
+                              ),
+                              BottomNavigationBarItem(
+                                icon: FountainNibMark(size: 19, color: GruvboxColors.fgMuted),
+                                activeIcon: FountainNibMark(size: 19, color: GruvboxColors.accent),
+                                label: 'Editor',
+                              ),
+                              BottomNavigationBarItem(
+                                icon: InkQuillSparkMark(size: 19, color: GruvboxColors.fgMuted),
+                                activeIcon: InkQuillSparkMark(size: 19, color: GruvboxColors.accent),
+                                label: 'Studio',
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                      type: BottomNavigationBarType.fixed,
-                      onTap: _goToPage,
-                      items: [
-                        const BottomNavigationBarItem(
-                          icon: Icon(Icons.folder_outlined, size: 20),
-                          activeIcon: Icon(Icons.folder_rounded, size: 20),
-                          label: 'Files',
-                        ),
-                        BottomNavigationBarItem(
-                          icon: FountainNibMark(size: 19, color: GruvboxColors.fgMuted),
-                          activeIcon: FountainNibMark(size: 19, color: GruvboxColors.accent),
-                          label: 'Editor',
-                        ),
-                        BottomNavigationBarItem(
-                          icon: InkQuillSparkMark(size: 19, color: GruvboxColors.fgMuted),
-                          activeIcon: InkQuillSparkMark(size: 19, color: GruvboxColors.accent),
-                          label: 'Studio',
-                        ),
-                      ],
                     ),
                   ),
                 ),
               ),
             ),
-          ),
     );
   }
 }

@@ -54,6 +54,11 @@ class AiService {
 
   static bool get _isDesktopLocalServer => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
 
+  /// Avoid silently reaching out to a live desktop LM Studio server on localhost
+  /// during automated `flutter test` runs unless the test explicitly enables `useLmStudio`.
+  static bool get _allowImplicitLocalhostProbe =>
+      !Platform.environment.containsKey('FLUTTER_TEST');
+
   bool get isModelLoaded {
     if (Platform.isAndroid) return _nativeEngineId != null || _isLmStudioConnected;
     if (_isDesktopLocalServer) return _windowsServerProcess != null || _isLmStudioConnected;
@@ -689,6 +694,7 @@ class AiService {
         [
           '-m', modelPath,
           if (mmprojPath != null) ...['--mmproj', mmprojPath],
+          '--host', '127.0.0.1',
           '--port', '$_windowsServerPort',
           '-c', '$contextSize',
           '-ngl', '99',
@@ -850,6 +856,7 @@ class AiService {
           await _checkPortResponding(_windowsServerPort, '/health')) {
         endpointBase = 'http://127.0.0.1:$_windowsServerPort';
       } else if (_isDesktopLocalServer &&
+          _allowImplicitLocalhostProbe &&
           await _checkEndpointResponding(Uri.parse('$lmUrl/v1/models'), apiKey: lmKey)) {
         endpointBase = lmUrl;
         apiKey = lmKey;
@@ -987,6 +994,7 @@ class AiService {
           await _checkPortResponding(_windowsServerPort, '/health')) {
         endpointBase = 'http://127.0.0.1:$_windowsServerPort';
       } else if (_isDesktopLocalServer &&
+          _allowImplicitLocalhostProbe &&
           await _checkEndpointResponding(Uri.parse('$lmUrl/v1/models'), apiKey: lmKey)) {
         endpointBase = lmUrl;
         apiKey = lmKey;
@@ -1395,6 +1403,7 @@ class AiService {
           await _checkPortResponding(_windowsServerPort, '/health')) {
         endpointBase = 'http://127.0.0.1:$_windowsServerPort';
       } else if (_isDesktopLocalServer &&
+          _allowImplicitLocalhostProbe &&
           await _checkEndpointResponding(Uri.parse('$lmUrl/v1/models'), apiKey: lmKey)) {
         endpointBase = lmUrl;
         apiKey = lmKey;
@@ -2065,7 +2074,7 @@ class AiService {
       }
 
       // 3. Fallback: auto-detect external LM Studio on configured URL (Desktop only, default 127.0.0.1:1234)
-      if (!serverReady && _isDesktopLocalServer) {
+      if (!serverReady && _isDesktopLocalServer && _allowImplicitLocalhostProbe) {
         final extReady = await _checkEndpointResponding(
           Uri.parse('$lmBaseUrl/v1/models'),
           apiKey: config.lmStudioApiKey,
@@ -2660,7 +2669,7 @@ class AiService {
     bool ready = isModelLoaded;
     if (!ready) {
       final lmBaseUrl = AiModelConfig.normalizeLmStudioUrl(config.lmStudioBaseUrl);
-      if ((_isDesktopLocalServer || config.useLmStudio) &&
+      if ((config.useLmStudio || (_isDesktopLocalServer && _allowImplicitLocalhostProbe)) &&
           await _checkEndpointResponding(Uri.parse('$lmBaseUrl/v1/models'), apiKey: config.lmStudioApiKey)) {
         ready = true;
       } else {
