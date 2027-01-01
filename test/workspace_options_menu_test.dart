@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quill_papyrus_ai/layout/single_pane_nav.dart';
@@ -17,7 +17,7 @@ import 'package:quill_papyrus_ai/widgets/file_tree/workspace_options_menu.dart';
 
 void main() {
   group('WorkspaceOptionsMenu contract & completeness', () {
-    test('covers all 20 WorkspaceOptionAction values on Android with fallback vault and has zero duplicates', () {
+    test('covers all 21 WorkspaceOptionAction values on Android with fallback vault and has zero duplicates', () {
       final quick = buildWorkspaceQuickActions();
       final groups = buildWorkspaceMenuGroups(
         selectedFolderLabel: 'Chapters',
@@ -53,6 +53,11 @@ void main() {
       final importGroup = groups.firstWhere((g) => g.id == 'import_open');
       expect(
         importGroup.items.any((i) => i.label == 'Scan Document to PDF...'),
+        isTrue,
+      );
+      final vaultGroup = groups.firstWhere((g) => g.id == 'vault_sync');
+      expect(
+        vaultGroup.items.any((i) => i.action == WorkspaceOptionAction.backupRestore),
         isTrue,
       );
     });

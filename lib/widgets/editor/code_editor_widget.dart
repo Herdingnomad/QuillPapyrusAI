@@ -1,7 +1,7 @@
 import 'dart:async' show Timer;
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/providers/ai_provider.dart';
@@ -9,8 +9,10 @@ import 'package:quill_papyrus_ai/providers/diff_provider.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 import 'package:quill_papyrus_ai/providers/layout_provider.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
+import 'package:quill_papyrus_ai/services/external_link_service.dart';
 import 'package:quill_papyrus_ai/services/grammar_service.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
+import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/quick_open_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/global_search_dialog.dart';
@@ -78,6 +80,215 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
   bool _isUpdatingFromProvider = false;
   int _lastWordCount = 0;
   Timer? _highlightTimer;
+  DetectedWebLink? _activeWebLink;
+  String? _dismissedWebLinkKey;
+
+  String _webLinkKey(DetectedWebLink link) =>
+      '${link.start}:${link.end}:${link.urlString}';
+
+  void _updateActiveWebLink(DetectedWebLink? link) {
+    final prev = _activeWebLink;
+    final changed = prev?.urlString != link?.urlString ||
+        prev?.start != link?.start ||
+        prev?.end != link?.end;
+    if (!changed) return;
+    if (!mounted) return;
+    setState(() {
+      _activeWebLink = link;
+      if (link == null || _dismissedWebLinkKey != _webLinkKey(link)) {
+        _dismissedWebLinkKey = null;
+      }
+    });
+  }
+
+  DetectedWebLink? _detectWebLinkForController(
+    TextEditingController ctrl, {
+    String? fullDocumentText,
+  }) {
+    final sel = ctrl.selection;
+    final text = ctrl.text;
+    if (sel.isValid && !sel.isCollapsed) {
+      final start = sel.start.clamp(0, text.length);
+      final end = sel.end.clamp(0, text.length);
+      final selectedText = text.substring(start, end).trim();
+      final directUri = ExternalLinkService.parseWebUrl(selectedText);
+      if (directUri != null) {
+        return DetectedWebLink(
+          uri: directUri,
+          displayLabel: directUri.host,
+          start: start,
+          end: end,
+        );
+      }
+    }
+    if (sel.isValid && sel.baseOffset >= 0) {
+      final localFound = ExternalLinkService.findWebLinkAtOffset(
+        text,
+        sel.baseOffset.clamp(0, text.length),
+      );
+      if (localFound != null) return localFound;
+    }
+    if (fullDocumentText != null && _activeWebLink != null) {
+      return _activeWebLink;
+    }
+    return null;
+  }
+
+  List<ContextMenuButtonItem> _buildWebLinkContextMenuItems(
+    DetectedWebLink? link,
+  ) {
+    if (link == null) return const [];
+    return [
+      ContextMenuButtonItem(
+        label: 'Open Link in Browser',
+        onPressed: () {
+          ContextMenuController.removeAny();
+          ExternalLinkService.confirmAndOpenUrl(
+            context,
+            link.urlString,
+            linkLabel: link.displayLabel,
+          );
+        },
+      ),
+      ContextMenuButtonItem(
+        label: 'Copy Link URL',
+        onPressed: () {
+          ContextMenuController.removeAny();
+          Clipboard.setData(ClipboardData(text: link.urlString));
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                backgroundColor: GruvboxColors.bg1,
+                content: Text(
+                  'Link URL copied to clipboard',
+                  style: TextStyle(color: GruvboxColors.green),
+                ),
+                duration: const Duration(seconds: 2),
+              ),
+            );
+          }
+        },
+      ),
+    ];
+  }
+
+  void _handleSourceTextFieldTap() {
+    _requestKeyboardForSource();
+    final isModifierHeld = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    if (!isModifierHeld) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final link = _detectWebLinkForController(_controller);
+      if (link != null) {
+        ExternalLinkService.confirmAndOpenUrl(
+          context,
+          link.urlString,
+          linkLabel: link.displayLabel,
+        );
+      }
+    });
+  }
+
+  Widget _buildOpenUrlPill(DetectedWebLink link) {
+    return Container(
+      key: const ValueKey('editor_open_url_pill'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: GruvboxColors.bg1,
+        border: Border(
+          top: BorderSide(color: GruvboxColors.subtleDivider, width: 0.8),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            link.uri.scheme == 'https'
+                ? Icons.lock_outline_rounded
+                : Icons.public_rounded,
+            size: 14,
+            color: GruvboxColors.aqua,
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              link.urlString,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.codeMono(GruvboxColors.aqua, fontSize: 11.5),
+            ),
+          ),
+          const SizedBox(width: 8),
+          InkWell(
+            key: const ValueKey('editor_open_url_action'),
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => ExternalLinkService.confirmAndOpenUrl(
+              context,
+              link.urlString,
+              linkLabel: link.displayLabel,
+            ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: GruvboxColors.aqua.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: GruvboxColors.aqua.withValues(alpha: 0.5),
+                  width: 0.8,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.open_in_new_rounded, size: 12, color: GruvboxColors.aqua),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Open',
+                    style: AppTypography.uiLabel(
+                      GruvboxColors.aqua,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            tooltip: 'Copy Link URL',
+            icon: Icon(Icons.copy_rounded, size: 14, color: GruvboxColors.fgMuted),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: link.urlString));
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  backgroundColor: GruvboxColors.bg1,
+                  content: Text(
+                    'Link URL copied to clipboard',
+                    style: TextStyle(color: GruvboxColors.green),
+                  ),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            },
+          ),
+          IconButton(
+            tooltip: 'Dismiss Link Bar',
+            icon: Icon(Icons.close_rounded, size: 14, color: GruvboxColors.fgMuted),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+            onPressed: () {
+              setState(() => _dismissedWebLinkKey = _webLinkKey(link));
+            },
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -218,6 +429,8 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
     final slotTab = editorState.tabForSlot(widget.slot);
     if (slotTab != null && slotTab.uri != _lastLoadedUri) {
       _lastLoadedUri = slotTab.uri;
+      _activeWebLink = null;
+      _dismissedWebLinkKey = null;
       if (_controller.text != slotTab.content) {
         _isUpdatingFromProvider = true;
         _controller.text = slotTab.content;
@@ -259,6 +472,11 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
 
       final lastNewLineIndex = textBeforeCursor.lastIndexOf('\n');
       column = safeOffset - (lastNewLineIndex == -1 ? 0 : lastNewLineIndex + 1) + 1;
+      _updateActiveWebLink(
+        ExternalLinkService.findWebLinkAtOffset(text, safeOffset),
+      );
+    } else {
+      _updateActiveWebLink(null);
     }
 
     if (_currentLine != line) {
@@ -876,10 +1094,28 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                               col,
                                             );
                                       },
+                                      onCursorWebLinkChanged: _updateActiveWebLink,
+                                      onCtrlClickWebLink: (link) {
+                                        ExternalLinkService.confirmAndOpenUrl(
+                                          context,
+                                          link.urlString,
+                                          linkLabel: link.displayLabel,
+                                        );
+                                      },
                                       contextMenuBuilder: (context, editableTextState) {
                                         final List<ContextMenuButtonItem> buttonItems =
                                             editableTextState.contextMenuButtonItems;
                                         final segCtrl = _activeSegmentController;
+                                        final link = segCtrl != null
+                                            ? _detectWebLinkForController(
+                                                segCtrl,
+                                                fullDocumentText: activeContent,
+                                              )
+                                            : _activeWebLink;
+                                        final linkItems = _buildWebLinkContextMenuItems(link);
+                                        if (linkItems.isNotEmpty) {
+                                          buttonItems.insertAll(0, linkItems);
+                                        }
                                         final sel = segCtrl?.selection;
                                         if (segCtrl != null && sel != null && sel.isValid && !sel.isCollapsed) {
                                           buttonItems.addAll([
@@ -939,7 +1175,7 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                           expands: true,
                                           textAlignVertical: TextAlignVertical.top,
                                           onTapAlwaysCalled: true,
-                                          onTap: _requestKeyboardForSource,
+                                          onTap: _handleSourceTextFieldTap,
                                           style: textStyle,
                                           cursorColor: GruvboxColors.accent,
                                           cursorWidth: 1.75,
@@ -960,6 +1196,12 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                                         contextMenuBuilder: (context, editableTextState) {
                                           final List<ContextMenuButtonItem> buttonItems =
                                               editableTextState.contextMenuButtonItems;
+
+                                          final link = _detectWebLinkForController(_controller);
+                                          final linkItems = _buildWebLinkContextMenuItems(link);
+                                          if (linkItems.isNotEmpty) {
+                                            buttonItems.insertAll(0, linkItems);
+                                          }
 
                                           final selection = _controller.selection;
                                           final hasSelection =
@@ -1014,6 +1256,11 @@ class _CodeEditorWidgetState extends ConsumerState<CodeEditorWidget> {
                   ),
                 ),
               ),
+
+                // Cursor-detected web hyperlink bar (mobile- and desktop-friendly)
+                if (_activeWebLink != null &&
+                    _dismissedWebLinkKey != _webLinkKey(_activeWebLink!))
+                  _buildOpenUrlPill(_activeWebLink!),
 
                 // Docked Mobile Keyboard Accessory Bar on mobile / narrow screens
                 // (gated by showMobileAccessoryBar so dual-pane never renders two bars)

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:quill_papyrus_ai/models/search_models.dart';
 import 'package:quill_papyrus_ai/services/grammar_service.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';

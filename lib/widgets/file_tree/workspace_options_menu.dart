@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:quill_papyrus_ai/theme/app_motion.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
@@ -23,6 +23,7 @@ enum WorkspaceOptionAction {
   openDocumentsFallback,
   switchFolder,
   syncSettings,
+  backupRestore,
   permissions,
   compiler,
   folderGoal,
@@ -206,6 +207,12 @@ List<WorkspaceMenuGroup> buildWorkspaceMenuGroups({
           label: 'Sync Settings & Folders...',
           icon: Icons.settings_suggest_outlined,
           iconColor: GruvboxColors.orange,
+        ),
+        WorkspaceMenuItem(
+          action: WorkspaceOptionAction.backupRestore,
+          label: 'Backup & Restore...',
+          icon: Icons.settings_backup_restore_rounded,
+          iconColor: GruvboxColors.aqua,
         ),
         if (isAndroid)
           WorkspaceMenuItem(

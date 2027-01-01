@@ -10,7 +10,7 @@ import 'package:quill_papyrus_ai/services/audio_recording_service.dart';
 import 'package:quill_papyrus_ai/services/image_preprocess_service.dart';
 import 'package:quill_papyrus_ai/services/quick_note_service.dart';
 import 'package:quill_papyrus_ai/services/wikilink_service.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';

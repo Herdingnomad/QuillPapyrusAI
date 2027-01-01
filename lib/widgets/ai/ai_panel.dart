@@ -1,6 +1,6 @@
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,6 +22,7 @@ import 'package:quill_papyrus_ai/services/ai_service.dart';
 import 'package:quill_papyrus_ai/services/asset_resolver_service.dart';
 import 'package:quill_papyrus_ai/services/audio_recording_service.dart';
 import 'package:quill_papyrus_ai/services/diff_service.dart';
+import 'package:quill_papyrus_ai/services/external_link_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/pdf_service.dart';
 import 'package:quill_papyrus_ai/services/skill_service.dart';
@@ -30,6 +31,7 @@ import 'package:quill_papyrus_ai/services/workspace_tool_executor.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
 import 'package:quill_papyrus_ai/widgets/common/atelier_marks.dart';
+import 'package:quill_papyrus_ai/widgets/dialogs/backup_restore_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/native_picker_launcher_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/windows_camera_scan_dialog.dart';
 
@@ -832,8 +834,23 @@ class _AiPanelState extends ConsumerState<AiPanel> {
               data: cleanMsg,
               selectable: false,
               extensionSet: md.ExtensionSet.gitHubFlavored,
+              onTapLink: (text, href, title) async {
+                if (href == null || href.trim().isEmpty) return;
+                if (ExternalLinkService.parseWebUrl(href) != null && context.mounted) {
+                  await ExternalLinkService.confirmAndOpenUrl(
+                    context,
+                    href,
+                    linkLabel: text,
+                  );
+                }
+              },
               styleSheet: MarkdownStyleSheet(
                 p: TextStyle(color: GruvboxColors.fg, fontSize: 12, height: 1.4),
+                a: TextStyle(
+                  color: GruvboxColors.aqua,
+                  decoration: TextDecoration.underline,
+                  decorationColor: GruvboxColors.aqua.withValues(alpha: 0.6),
+                ),
                 code: TextStyle(color: GruvboxColors.orange, backgroundColor: GruvboxColors.bgHard, fontSize: 11),
                 codeblockDecoration: BoxDecoration(
                   color: GruvboxColors.bgHard,
@@ -1753,6 +1770,21 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                       ),
                     ),
                   ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: GruvboxColors.fg2,
+                      side: BorderSide(color: GruvboxColors.bg3),
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    ),
+                    icon: Icon(Icons.settings_backup_restore_rounded, size: 14, color: GruvboxColors.aqua),
+                    label: const Text('Backup', style: TextStyle(fontSize: 11)),
+                    onPressed: () {
+                      Navigator.pop(sheetCtx);
+                      BackupRestoreDialog.show(context);
+                    },
+                  ),
+                  const SizedBox(width: 6),
                   ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: GruvboxColors.bg2,

@@ -407,6 +407,41 @@ class DatabaseService {
     } catch (_) {}
   }
 
+  Future<List<ChatMessage>> getAllMessages() async {
+    try {
+      final db = await database;
+      final maps = await db.query('messages', orderBy: 'timestamp ASC');
+      return List.generate(maps.length, (i) {
+        final rawContent = maps[i]['content'] as String;
+        final cleanContent = DiffService.repairMissingSpaces(
+          DiffService.cleanSpecialTokens(rawContent),
+        );
+        return ChatMessage(
+          id: maps[i]['id'] as String,
+          chatId: maps[i]['chat_id'] as String,
+          sender: MessageSender.values.firstWhere(
+            (e) => e.name == maps[i]['sender'],
+            orElse: () => MessageSender.user,
+          ),
+          content: cleanContent,
+          timestamp: DateTime.fromMillisecondsSinceEpoch(maps[i]['timestamp'] as int),
+        );
+      });
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> clearChatsAndMessages() async {
+    try {
+      final db = await database;
+      await db.transaction((txn) async {
+        await txn.delete('messages');
+        await txn.delete('chats');
+      });
+    } catch (_) {}
+  }
+
   // Workspace Index
   Future<void> upsertWorkspaceIndex({
     required String fileUri,
@@ -546,6 +581,13 @@ class DatabaseService {
     } catch (_) {}
   }
 
+  Future<void> clearCustomThemes() async {
+    try {
+      final db = await database;
+      await db.delete('custom_themes');
+    } catch (_) {}
+  }
+
   // Templates CRUD
   Future<List<DocumentTemplate>> getTemplates() async {
     try {
@@ -575,6 +617,13 @@ class DatabaseService {
     } catch (_) {}
   }
 
+  Future<void> clearCustomTemplates() async {
+    try {
+      final db = await database;
+      await db.delete('templates', where: 'is_builtin = 0');
+    } catch (_) {}
+  }
+
   // App Settings (Key-Value)
   Future<String?> getSetting(String key) async {
     try {
@@ -598,6 +647,38 @@ class DatabaseService {
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
+    } catch (_) {}
+  }
+
+  Future<Map<String, String>> getAllSettings() async {
+    try {
+      final db = await database;
+      final maps = await db.query('app_settings', orderBy: 'key ASC');
+      final result = <String, String>{};
+      for (final row in maps) {
+        final key = row['key'] as String?;
+        final value = row['value'] as String?;
+        if (key != null && value != null) {
+          result[key] = value;
+        }
+      }
+      return result;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> deleteSetting(String key) async {
+    try {
+      final db = await database;
+      await db.delete('app_settings', where: 'key = ?', whereArgs: [key]);
+    } catch (_) {}
+  }
+
+  Future<void> clearAllSettings() async {
+    try {
+      final db = await database;
+      await db.delete('app_settings');
     } catch (_) {}
   }
 
@@ -771,6 +852,37 @@ class DatabaseService {
     } catch (_) {
       return [];
     }
+  }
+
+  Future<List<WritingSession>> getAllWritingSessions() async {
+    try {
+      final db = await database;
+      final maps = await db.query('writing_sessions', orderBy: 'date DESC');
+      return maps.map((m) => WritingSession.fromMap(m)).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> upsertWritingSession(WritingSession session) async {
+    try {
+      final db = await database;
+      await db.insert(
+        'writing_sessions',
+        session.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> clearPacingData() async {
+    try {
+      final db = await database;
+      await db.transaction((txn) async {
+        await txn.delete('manuscript_targets');
+        await txn.delete('writing_sessions');
+      });
+    } catch (_) {}
   }
 
   // --- Hot Exit Drafts Engine ---

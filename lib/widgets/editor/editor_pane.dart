@@ -1,6 +1,6 @@
-﻿import 'dart:io' show File, Platform;
+import 'dart:io' show File, Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1223,8 +1223,8 @@ class _EditorPaneState extends ConsumerState<EditorPane> {
                         ),
                         child: Text(
                           hasSaveError
-                              ? 'Save Error  â€¢  ${editorState.wordCount} words'
-                              : '${isDirty ? "Savingâ€¦" : "Saved"}  â€¢  ${editorState.wordCount} words',
+                              ? 'Save Error  •  ${editorState.wordCount} words'
+                              : '${isDirty ? "Saving…" : "Saved"}  •  ${editorState.wordCount} words',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           textAlign: TextAlign.right,
@@ -1416,7 +1416,7 @@ class _EditorPaneState extends ConsumerState<EditorPane> {
               PaneResizeDivider(
                 key: const ValueKey('dual_pane_resize_divider'),
                 isDragging: _isDraggingSplit,
-                tooltip: 'Drag to resize split â€¢ Double-click for 50/50',
+                tooltip: 'Drag to resize split • Double-click for 50/50',
                 onDoubleTap: () =>
                     ref.read(layoutProvider.notifier).resetDualPaneSplitRatio(),
                 onDragStart: (_) {

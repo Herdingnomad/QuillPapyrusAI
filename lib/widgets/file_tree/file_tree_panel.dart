@@ -1,6 +1,6 @@
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/models/file_node.dart';
@@ -20,6 +20,7 @@ import 'package:quill_papyrus_ai/widgets/file_tree/file_tree_item.dart';
 import 'package:quill_papyrus_ai/widgets/file_tree/workspace_options_menu.dart';
 import 'package:quill_papyrus_ai/services/sync_service.dart';
 import 'package:quill_papyrus_ai/providers/sync_provider.dart';
+import 'package:quill_papyrus_ai/widgets/dialogs/backup_restore_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/compiler_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/global_search_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/editor/sync_settings_dialog.dart';
@@ -192,6 +193,8 @@ class _FileTreePanelState extends ConsumerState<FileTreePanel> {
         _handleChangeFolder(context);
       case WorkspaceOptionAction.syncSettings:
         SyncSettingsDialog.show(context);
+      case WorkspaceOptionAction.backupRestore:
+        BackupRestoreDialog.show(context);
       case WorkspaceOptionAction.permissions:
         ref.read(safStorageServiceProvider).requestStoragePermission();
       case WorkspaceOptionAction.compiler:

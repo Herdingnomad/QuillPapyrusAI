@@ -1,8 +1,9 @@
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:quill_papyrus_ai/models/search_models.dart';
+import 'package:quill_papyrus_ai/services/external_link_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/grammar_service.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
@@ -37,6 +38,8 @@ class LiveDocumentEditor extends StatefulWidget {
   final ValueChanged<String> onDocumentChanged;
   final void Function(int line, int column) onCursorChanged;
   final ValueChanged<MarkdownTextEditingController> onActiveControllerChanged;
+  final ValueChanged<DetectedWebLink?>? onCursorWebLinkChanged;
+  final ValueChanged<DetectedWebLink>? onCtrlClickWebLink;
   final EditableTextContextMenuBuilder? contextMenuBuilder;
 
   const LiveDocumentEditor({
@@ -59,6 +62,8 @@ class LiveDocumentEditor extends StatefulWidget {
     required this.onDocumentChanged,
     required this.onCursorChanged,
     required this.onActiveControllerChanged,
+    this.onCursorWebLinkChanged,
+    this.onCtrlClickWebLink,
     this.contextMenuBuilder,
   });
 
@@ -497,6 +502,30 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     final lastNl = before.lastIndexOf('\n');
     final col = safeOffset - (lastNl == -1 ? 0 : lastNl + 1) + 1;
     widget.onCursorChanged(line, col);
+    widget.onCursorWebLinkChanged?.call(
+      ExternalLinkService.findWebLinkAtOffset(_currentFullText, safeOffset),
+    );
+  }
+
+  void _handleSegmentTap(int segIdx, LiveTextBlock block) {
+    _requestKeyboardForSegment(segIdx);
+    final isModifierHeld = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    if (!isModifierHeld || widget.onCtrlClickWebLink == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || segIdx < 0 || segIdx >= _textControllers.length) return;
+      final sel = _textControllers[segIdx].selection;
+      if (!sel.isValid || sel.baseOffset < 0) return;
+      final globalOffset = (block.startOffset + sel.baseOffset)
+          .clamp(0, _currentFullText.length);
+      final link = ExternalLinkService.findWebLinkAtOffset(
+        _currentFullText,
+        globalOffset,
+      );
+      if (link != null) {
+        widget.onCtrlClickWebLink?.call(link);
+      }
+    });
   }
 
   void _requestKeyboardForSegment(int segIdx) {
@@ -675,7 +704,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                   maxLines: null,
                   textAlignVertical: TextAlignVertical.top,
                   onTapAlwaysCalled: true,
-                  onTap: () => _requestKeyboardForSegment(segIdx),
+                  onTap: () => _handleSegmentTap(segIdx, block),
                   style: widget.textStyle,
                   cursorColor: GruvboxColors.accent,
                   cursorWidth: 1.75,

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// User-selectable writing typefaces for the manuscript editor and live preview.
 /// All options include bundled offline font assets so they render crisply

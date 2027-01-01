@@ -1,5 +1,5 @@
 import 'package:equatable/equatable.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:quill_papyrus_ai/services/database_service.dart';
 import 'package:quill_papyrus_ai/theme/app_typography.dart';
 
@@ -107,6 +107,9 @@ class LayoutNotifier extends StateNotifier<LayoutState> {
   LayoutNotifier() : super(const LayoutState()) {
     _loadPersistedSettings();
   }
+
+  /// Reloads persisted layout & typography preferences from SQLite (e.g. after backup restore).
+  Future<void> reloadFromDatabase() => _loadPersistedSettings();
 
   Future<void> _loadPersistedSettings() async {
     try {

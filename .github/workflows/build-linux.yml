@@ -40,7 +40,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-          flutter-version: '3.47.9'
+          flutter-version: '3.50.4'
           cache: true
 
       - name: Enable Linux desktop and fetch dependencies
@@ -67,6 +67,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/quill-papyrus-ai-linux-x64.tar.gz
-          generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:mermaid_flutter/mermaid_flutter.dart';
 import 'package:quill_papyrus_ai/services/mermaid_service.dart';

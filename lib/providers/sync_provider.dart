@@ -1,5 +1,6 @@
 import 'package:equatable/equatable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:quill_papyrus_ai/models/sync_models.dart';
 import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
@@ -84,6 +85,12 @@ class SyncNotifier extends StateNotifier<SyncState> {
         ));
 
   Future<void> initialize() async {
+    await reloadSavedSyncFolder();
+    _startWatcher();
+  }
+
+  /// Reloads the saved sync folder setting from SQLite (e.g. after backup restore).
+  Future<void> reloadSavedSyncFolder() async {
     try {
       final savedPath = await DatabaseService.instance.getSetting('sync_folder_path');
       if (savedPath != null && savedPath.isNotEmpty) {
@@ -96,7 +103,6 @@ class SyncNotifier extends StateNotifier<SyncState> {
       syncFolderPath: _service.effectiveSyncPath,
       discoveredSyncPaths: discovered,
     );
-    _startWatcher();
   }
 
   void _startWatcher() {

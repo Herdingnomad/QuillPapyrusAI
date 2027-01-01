@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:quill_papyrus_ai/models/diff_model.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
 

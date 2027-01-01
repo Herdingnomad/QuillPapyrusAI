@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:quill_papyrus_ai/models/ai_model_config.dart';
 import 'package:quill_papyrus_ai/models/ai_skill.dart';
 import 'package:quill_papyrus_ai/models/chat.dart';

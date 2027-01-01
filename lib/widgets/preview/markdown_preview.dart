@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -10,6 +10,7 @@ import 'package:quill_papyrus_ai/providers/tag_provider.dart';
 import 'package:quill_papyrus_ai/providers/theme_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/asset_resolver_service.dart';
+import 'package:quill_papyrus_ai/services/external_link_service.dart';
 import 'package:quill_papyrus_ai/services/frontmatter_service.dart';
 import 'package:quill_papyrus_ai/services/textbundle_service.dart';
 import 'package:quill_papyrus_ai/theme/app_materials.dart';
@@ -101,11 +102,19 @@ class MarkdownPreview extends ConsumerWidget {
                 data: content.isEmpty ? '*Empty document*' : content,
                 padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 20.0),
                 selectable: false,
+                extensionSet: md.ExtensionSet.gitHubFlavored,
                 onTapLink: (text, href, title) async {
                   if (href == null || href.trim().isEmpty) return;
                   final trimmed = href.trim();
-                  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-                    return; // Air-gapped app: do not auto-launch external URLs silently
+                  if (ExternalLinkService.parseWebUrl(trimmed) != null) {
+                    if (context.mounted) {
+                      await ExternalLinkService.confirmAndOpenUrl(
+                        context,
+                        trimmed,
+                        linkLabel: text,
+                      );
+                    }
+                    return;
                   }
                   final resolved = AssetResolverService.resolvePath(
                     rawPath: Uri.decodeFull(trimmed),
@@ -753,6 +762,17 @@ class _ExpandableDetailsCardState extends State<_ExpandableDetailsCard> {
               padding: const EdgeInsets.fromLTRB(14.0, 10.0, 14.0, 12.0),
               child: MarkdownBody(
                 data: widget.bodyMarkdown.isEmpty ? '*Empty section*' : widget.bodyMarkdown,
+                extensionSet: md.ExtensionSet.gitHubFlavored,
+                onTapLink: (text, href, title) async {
+                  if (href == null || href.trim().isEmpty) return;
+                  if (ExternalLinkService.parseWebUrl(href) != null && context.mounted) {
+                    await ExternalLinkService.confirmAndOpenUrl(
+                      context,
+                      href,
+                      linkLabel: text,
+                    );
+                  }
+                },
                 styleSheet: MarkdownStyleSheet(
                   p: AppTypography.uiLabel(GruvboxColors.fg, fontSize: 13.5).copyWith(height: 1.55),
                   code: AppTypography.codeMono(

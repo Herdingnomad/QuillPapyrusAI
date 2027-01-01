@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Custom-authored geometric vector marks for Quill & Papyrus AI's handmade identity.
 /// Replaces generic Material robot/note icons with crisp calligraphic & nib geometry.

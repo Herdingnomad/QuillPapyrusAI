@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quill_papyrus_ai/models/sync_models.dart';
 import 'package:quill_papyrus_ai/providers/editor_provider.dart';
@@ -7,6 +7,7 @@ import 'package:quill_papyrus_ai/providers/sync_provider.dart';
 import 'package:quill_papyrus_ai/providers/workspace_provider.dart';
 import 'package:quill_papyrus_ai/services/sync_service.dart';
 import 'package:quill_papyrus_ai/theme/gruvbox_theme.dart';
+import 'package:quill_papyrus_ai/widgets/dialogs/backup_restore_dialog.dart';
 import 'package:quill_papyrus_ai/widgets/dialogs/native_picker_launcher_dialog.dart';
 
 class SyncSettingsDialog extends ConsumerStatefulWidget {
@@ -171,6 +172,55 @@ class _SyncSettingsDialogState extends ConsumerState<SyncSettingsDialog> {
                       const SizedBox(height: 16),
                       _buildConflictsSection(syncState.conflicts),
                     ],
+
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: GruvboxColors.bg1,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: GruvboxColors.bg3),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.settings_backup_restore_rounded,
+                            color: GruvboxColors.aqua,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'App Settings & AI Chats Backup',
+                                  style: TextStyle(
+                                    color: GruvboxColors.fg,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                Text(
+                                  'Export or restore settings, chats, themes, templates & pacing (API keys excluded).',
+                                  style: TextStyle(color: GruvboxColors.gray, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: GruvboxColors.aqua,
+                              side: BorderSide(color: GruvboxColors.aqua.withValues(alpha: 0.6)),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () => BackupRestoreDialog.show(context),
+                            child: const Text('Backup / Restore', style: TextStyle(fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),

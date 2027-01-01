@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Translucent materials, cached cotton/parchment fiber surfaces, and subtle
 /// tone-step depth for Quill & Papyrus AI's handmade studio aesthetic.

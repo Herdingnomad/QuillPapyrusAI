@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:path/path.dart' as p;
 import 'package:quill_papyrus_ai/models/app_theme_data.dart';
 import 'package:quill_papyrus_ai/services/database_service.dart';
@@ -58,7 +58,7 @@ class ThemeNotifier extends StateNotifier<ThemeState> {
     loadThemes();
   }
 
-  Future<void> loadThemes() async {
+  Future<void> loadThemes({bool syncCloud = true}) async {
     state = state.copyWith(isLoading: true);
     final customList = await _db.getCustomThemes();
     final savedThemeId = await _db.getSetting('active_theme_id');
@@ -82,7 +82,9 @@ class ThemeNotifier extends StateNotifier<ThemeState> {
     );
 
     // Sync with cloud settings if available
-    await syncFromCloud();
+    if (syncCloud) {
+      await syncFromCloud();
+    }
   }
 
   Future<void> selectTheme(String themeId) async {

@@ -1,4 +1,4 @@
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:quill_papyrus_ai/models/document_template.dart';
 import 'package:quill_papyrus_ai/services/database_service.dart';
 import 'package:uuid/uuid.dart';
